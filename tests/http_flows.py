@@ -208,6 +208,14 @@ def run(base, database):
     owner.settings(ws,"dm",{"users":[mid,gid]},code=403)
     group_url=f"{endpoint}/c/{group_dm}"
     owner.call(group_url+"/messages/send",{"body":"Private group fixture"})
+    owner.call(group_url+"/details/hide",{})
+    assert all(row["id"]!=group_dm for row in owner.call(endpoint+"/state")["channels"])
+    assert any(row["id"]==group_dm for row in member.call(endpoint+"/state")["channels"])
+    assert owner.settings(ws,"dm",{"users":[sso_id,mid]})["id"]==group_dm
+    assert b"Private group fixture" in owner.call(group_url+"/timeline")
+    owner.call(group_url+"/details/hide",{})
+    member.call(group_url+"/messages/send",{"body":"Incoming group message"})
+    assert any(row["id"]==group_dm for row in owner.call(endpoint+"/state")["channels"])
     details=sso.call(group_url+"/details/details")
     assert details["member_count"]==3 and details["can_convert"]
     guest.call(group_url+"/timeline",code=404)
@@ -277,6 +285,8 @@ def run(base, database):
     profile=member.call("/account/profile",{"first_name":"Member","last_name":"Two","display_name":"Atlas","job_title":"Engineer"})
     assert profile["display_name"]=="Atlas" and profile["name"]=="Member Two"
     assert b"Geist and Geist Mono" in member.call("/preferences/appearance")
+    assert member.call("/account/appearance",{"theme":"dark","font":"geist","accent":"ocean"})["accent"]=="ocean"
+    assert owner.call("/state")["me"]["accent"]=="workspace"
     member.call("/account/messages",{"show_display":True,"previews":True})
     member.call("/account/presence",{"presence":"away"})
     member.call("/account/status",{"emoji":"☕","status":"Break","until":int(time.time())+600})
@@ -299,6 +309,14 @@ def run(base, database):
     full=send("Good morning @Member Two")
     canonical=send(f"Hello @[Atlas](user:{mid})")
     assert all(activity(member, msg)["reason"]==6 for msg in [direct,full,canonical])
+    assert b'data-do="mention-profile"' in owner.call(chat+f"/timeline?around={direct}")
+    contact_channel=owner.settings(ws,"channel",{"name":"contact-share","private":True})["id"]
+    stranger_chat=f"{endpoint}/c/{contact_channel}"
+    assert b"Atlas" in owner.call(stranger_chat+"/mentions?q=Atlas")
+    assert all(text in owner.call(f"{endpoint}/profiles/{mid}") for text in (b"Atlas",b"Engineer",b"Message"))
+    private_mention=owner.call(stranger_chat+"/messages/send",{"body":"Contact @Atlas."})["id"]
+    assert b'data-do="mention-profile"' in owner.call(stranger_chat+f"/timeline?around={private_mention}")
+    assert not activity(member,private_mention)
     group_msg=send("Project update for @team.")
     assert activity(member,group_msg)["reason"]==5 and not activity(guest,group_msg)
     active=send("Ready for @here?")
@@ -338,10 +356,27 @@ def run(base, database):
     queued=owner.call(chat+"/scheduled",payload,code=201)["id"]
     assert owner.call(chat+"/scheduled",payload,code=201)["id"]==queued
     assert owner.call(endpoint+"/scheduled")[0]["id"]==queued
+    assert b"Edit or reschedule" in owner.call(chat+"/scheduled?fragment=1")
+    assert b"Durable scheduled message" in owner.call(endpoint+f"/scheduled/{queued}")
+    assert not member.call(chat+"/scheduled")
+    member.call(endpoint+f"/scheduled/{queued}",code=404)
+    edited={"id":queued,"generation":1,"body":"Edited durable scheduled message","due":due+4}
+    assert owner.call(chat+"/scheduled",edited)["id"]==queued
+    assert owner.call(chat+"/scheduled",edited)["id"]==queued
+    owner.call(chat+"/scheduled",dict(edited,body="Stale scheduled edit"),code=409)
+    owner.call(endpoint+"/scheduled",{"id":queued,"generation":1},code=404)
     cancelled=owner.call(chat+"/scheduled",dict(payload,body="Cancelled message",nonce="cancel-http"),code=201)["id"]
     owner.call(endpoint+"/scheduled",{"id":cancelled})
-    expired=time.monotonic()+10
-    while b"Durable scheduled message" not in owner.call(chat+"/timeline"):
+    scheduled_reply=owner.call(chat+"/scheduled",dict(payload,body="Queued thread reply",nonce="scheduled-reply",
+        due=due+120,thread=root_message),code=201)["id"]
+    assert b"Queued thread reply" not in owner.call(chat+"/scheduled?fragment=1")
+    assert b"Queued thread reply" in owner.call(chat+f"/scheduled?fragment=1&thread={root_message}")
+    owner.call(endpoint+"/scheduled",{"id":scheduled_reply,"generation":1})
+    expired=time.monotonic()+16
+    while time.time()<due+2:
+        assert b"Edited durable scheduled message" not in owner.call(chat+"/timeline")
+        time.sleep(.25)
+    while b"Edited durable scheduled message" not in owner.call(chat+"/timeline"):
         assert time.monotonic()<expired, "bare worker missed the scheduled job"
         time.sleep(.25)
     assert b"Cancelled message" not in owner.call(chat+"/timeline")

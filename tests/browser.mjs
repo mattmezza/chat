@@ -242,6 +242,8 @@ try {
     await owner.goto(base+`/?w=${ws}&c=${dm}`);
     await member.goto(base+`/?w=${ws}&c=${dm}`);
     await owner.getByRole('heading',{name:'Browser Member',level:1,exact:true}).waitFor(timeout);
+    await post(owner,'One-to-one history survives closing');
+    await message(owner,'One-to-one history survives closing');
     await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
     await start(owner,'voice'); await joinCall(member);
     await Promise.all([connected(owner,1),connected(member,1)]);
@@ -268,6 +270,20 @@ try {
     await openRole(owner,'Open conversation').click();
     await owner.getByRole('heading',{name:'Browser Member, Browser Third',level:1,exact:true}).waitFor(timeout);
     await post(owner,'Group history follows this conversation.');
+    await message(owner,'Group history follows this conversation.');
+    const groupId=new URL(owner.url()).searchParams.get('c');
+    const closeDm=async()=>{
+        const close=owner.locator('.drawer [data-do=hide-chat]');
+        if(!await close.isVisible()) await owner.locator('#channel-title').click();
+        await close.click();
+        await owner.locator('#dialog').getByRole('button',{name:'Close direct message',exact:true}).click();
+    };
+    await closeDm();
+    await owner.locator(`#sidebar-groups [data-channel="${groupId}"]`).waitFor({state:'detached',...timeout});
+    await openRole(owner,'Profile menu').click();
+    await openRole(owner,'Archived conversations').click();
+    await owner.locator('#panel-page .feature-row').filter({hasText:'Browser Member, Browser Third'})
+        .getByRole('button',{name:'Reopen',exact:true}).click();
     await message(owner,'Group history follows this conversation.');
     const mobile=await pageFor({width:320,height:780},true);
     const session=await owner.context().storageState();
@@ -410,29 +426,81 @@ try {
     await owner.getByText('Preferences saved.',{exact:true}).waitFor(timeout);
     await owner.locator('[data-preference-tab=appearance]').click();
     await owner.getByLabel('Font',{exact:true}).selectOption('geist');
+    await owner.getByLabel('Color palette').selectOption('ocean');
     await openRole(owner,'Save preferences').click();
     await owner.waitForFunction(()=>document.documentElement.dataset.font==='geist',{},timeout);
+    assert.equal(await owner.locator('html').getAttribute('data-accent'),'ocean');
+    assert.equal(await member.locator('html').getAttribute('data-accent'),'violet');
+    assert.equal(await owner.locator('#top-search').evaluate(el=>{
+        const {left,right}=el.getBoundingClientRect();
+        return Math.abs((left+right)/2-window.innerWidth/2)<2;
+    }),true);
     if (process.env.CHAT_SCREENSHOTS) await owner.screenshot({path:'build/chat-preferences-v030.png'});
+    await owner.locator('[data-preference-tab=notifications]').click();
+    await owner.locator('[data-account=notifications] .preference-check').first().waitFor(timeout);
+    assert.equal(await owner.locator('[data-account=notifications] .preference-check').evaluateAll(labels=>
+        labels.length===3 && labels.every(label=>{
+            const check=label.querySelector('input').getBoundingClientRect();
+            const text=label.querySelector('span').getBoundingClientRect();
+            return check.width===16 && text.left-check.right<15 && text.right<=label.getBoundingClientRect().right;
+        })
+    ),true);
+    await owner.locator('[data-preference-tab=profile]').click();
+    await owner.locator('[data-status-emoji="🎧"]').click();
+    await openRole(owner,'Save status').click();
+    await owner.locator('#profile-toggle .profile-status-badge').getByText('🎧').waitFor(timeout);
     await owner.locator('[data-preference-tab=advanced]').click();
     await owner.getByLabel('Show the formatting toolbar above message fields').uncheck();
     await openRole(owner,'Save preferences').click();
     await owner.waitForFunction(()=>document.documentElement.dataset.format==='false',{},timeout);
+    assert.equal(await owner.evaluate(()=>{
+        const event=new Event('beforeinstallprompt',{cancelable:true});
+        event.prompt=async()=>{ window.chatInstallPrompted=true; };
+        return window.dispatchEvent(event);
+    }),true);
+    await openRole(owner,'Profile menu').click();
+    await openRole(owner,'Install Chat').click();
+    await owner.waitForFunction(()=>window.chatInstallPrompted,{},timeout);
     await owner.locator('.rail [data-do=chat]').click();
     assert.equal(await owner.locator('.composer-format').isVisible(),false);
     await owner.locator('#message-body').fill('Do not send this now');
     await openRole(owner,'Schedule send').click();
-    await owner.getByRole('dialog',{name:'Schedule message'}).getByRole('button',{name:'Schedule send'}).click();
+    const scheduling=owner.getByRole('dialog',{name:'Schedule message'});
+    await scheduling.getByRole('button',{name:/Tomorrow at/}).click();
+    assert.equal(await scheduling.locator('[name=send_at]').inputValue().then(value=>value.slice(-5)),'09:00');
+    await scheduling.getByRole('button',{name:'Schedule send'}).click();
     await owner.getByText('Message scheduled.',{exact:true}).waitFor(timeout);
+    const inline=owner.locator('#conversation-scheduled');
+    await inline.getByText('Do not send this now',{exact:true}).waitFor(timeout);
+    await inline.getByRole('button',{name:'Edit or reschedule',exact:true}).click();
+    const scheduleEdit=owner.getByRole('dialog',{name:'Edit scheduled message'});
+    await scheduleEdit.getByLabel('Message',{exact:true}).fill('Updated scheduled text');
+    await scheduleEdit.getByRole('button',{name:'Save scheduled message',exact:true}).click();
+    await inline.getByText('Updated scheduled text',{exact:true}).waitFor(timeout);
     await openRole(owner,'Profile menu').click();
     await openRole(owner,'Scheduled messages').click();
-    await owner.locator('#panel-page').getByText('Do not send this now',{exact:true}).waitFor(timeout);
+    await owner.locator('#panel-page').getByText('Updated scheduled text',{exact:true}).waitFor(timeout);
+    await owner.locator('#panel-page').getByRole('button',{name:'Cancel',exact:true}).click();
+    await owner.getByRole('dialog',{name:'Cancel scheduled message'}).getByRole('button',{name:'Cancel message',exact:true}).click();
+    await owner.locator('#panel-page').getByText('No messages are scheduled.',{exact:true}).waitFor(timeout);
 
     await owner.goto(base+'/?w='+ws+'&c='+channel);
     await owner.locator('#message-body').fill('Pipeline update @Browser Member');
     await owner.locator('.mention-menu [data-mention]').first().waitFor(timeout);
-    await owner.locator('.mention-menu [data-mention]').first().click();
     await openRole(owner,'Send message').click();
-    await owner.locator('.message .mention').getByText('@Browser Member',{exact:true}).waitFor(timeout);
+    const mention=(await message(owner,'Pipeline update')).getByRole('button',{name:'@Browser Member',exact:true});
+    await mention.click();
+    const contact=owner.getByRole('dialog',{name:'Profile'});
+    await contact.getByRole('heading',{name:'Browser Member'}).waitFor(timeout);
+    await contact.getByRole('button',{name:'Message',exact:true}).click();
+    await message(owner,'One-to-one history survives closing');
+    await closeDm();
+    await owner.locator(`#sidebar-groups [data-channel="${dm}"]`).waitFor({state:'detached',...timeout});
+    await openRole(owner,'DMs').click();
+    await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Member');
+    await owner.locator('[data-pick]').getByText('Browser Member').click();
+    await openRole(owner,'Open conversation').click();
+    await message(owner,'One-to-one history survives closing');
     const bell=member.locator('#activity-button');
     await bell.locator('[data-activity-count]').waitFor(timeout);
     await bell.click();
