@@ -17,6 +17,7 @@ bare_response *view_insights(Context *, Json *, const char *, Id days);
 bare_response *view_panel(bare_request *);
 bare_response *view_dialog(bare_request *);
 bare_response *view_sidebar(Context *, Json *state);
+bare_response *view_recent_chats(bare_request *);
 Json *view_channel(const Context *);
 bare_response *view_details(Context *, Json *channel, Json *details);
 #endif

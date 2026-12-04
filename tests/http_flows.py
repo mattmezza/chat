@@ -112,6 +112,11 @@ def run(base, database):
     dm=owner.settings(ws,"dm",{"user":mid})["id"]
     guest.call(f"{endpoint}/c/{dm}/timeline",code=404)
     member.call(f"{endpoint}/c/{dm}/timeline")
+    recents="/recent-chats?"+parse.urlencode({"channels":json.dumps([dm,private,general])})
+    assert [int(i) for i in re.findall(rb'data-channel="(\d+)"', owner.call(recents))] == [dm,private,general]
+    assert [int(i) for i in re.findall(rb'data-channel="(\d+)"', guest.call(recents))] == [general]
+    outsider.call(recents,code=401)
+    owner.call("/recent-chats?channels=broken",code=400)
 
     chat=f"{endpoint}/c/{general}"
     owner.call(chat+"/messages/send",{"body":"Should fail CSRF"},csrf=False,code=403)

@@ -46,8 +46,8 @@ function displayFixture() {
         return stream;
     };
 }
-async function pageFor(viewport={width:1440,height:900}) {
-    const context=await browser.newContext({viewport,permissions:['camera','microphone'],acceptDownloads:true});
+async function pageFor(viewport={width:1440,height:900},mobile=false) {
+    const context=await browser.newContext({viewport,isMobile:mobile,hasTouch:mobile,permissions:['camera','microphone'],acceptDownloads:true});
     contexts.push(context);
     if (!realScreen) await context.addInitScript(displayFixture);
     const page=await context.newPage();
@@ -168,7 +168,7 @@ try {
     await owner.locator('#dialog').getByRole('button',{name:'Create section'}).click();
     await owner.getByRole('button',{name:'Browser projects',exact:true}).waitFor(timeout);
     await owner.locator('[data-do=move-channel]').click();
-    await owner.getByLabel('Section').selectOption({label:'Browser projects'});
+    await owner.getByRole('combobox',{name:'Section',exact:true}).selectOption({label:'Browser projects'});
     await owner.locator('#dialog').getByRole('button',{name:'Move',exact:true}).click();
     const custom=owner.locator('.side-section').filter({hasText:'Browser projects'});
     await custom.locator('.side-row').getByText('browser-lab',{exact:true}).waitFor(timeout);
@@ -269,6 +269,29 @@ try {
     await owner.getByRole('heading',{name:'Browser Member, Browser Third',level:1,exact:true}).waitFor(timeout);
     await post(owner,'Group history follows this conversation.');
     await message(owner,'Group history follows this conversation.');
+    const mobile=await pageFor({width:320,height:780},true);
+    const session=await owner.context().storageState();
+    await mobile.context().addCookies(session.cookies);
+    await mobile.goto(owner.url());
+    await mobile.getByRole('heading',{name:'Browser Member, Browser Third',level:1,exact:true}).waitFor(timeout);
+    await mobile.locator('#channel-badge .i-users').waitFor(timeout);
+    assert.equal(await mobile.evaluate(()=>{
+        const badge=document.querySelector('#channel-badge').getBoundingClientRect();
+        const title=document.querySelector('#channel-title').getBoundingClientRect();
+        const call=document.querySelector('#call-button').getBoundingClientRect();
+        return title.left>badge.right && title.right<call.left && Math.abs((badge.top+badge.bottom)-(title.top+title.bottom))<2;
+    }),true);
+    assert.equal(await mobile.locator('#channel-name').evaluate(el=>el.scrollWidth>el.clientWidth),true);
+    const dmLink=owner.locator('#sidebar-groups').getByRole('link',{name:/Browser Member$/});
+    await mobile.goto(new URL(await dmLink.getAttribute('href'),base).href);
+    await mobile.locator('#channel-badge .avatar').waitFor(timeout);
+    assert.equal(await mobile.evaluate(()=>{
+        const badge=document.querySelector('#channel-badge').getBoundingClientRect();
+        const avatar=document.querySelector('#channel-badge .avatar').getBoundingClientRect();
+        return badge.x===avatar.x && badge.y===avatar.y && badge.width===avatar.width && badge.height===avatar.height;
+    }),true);
+    await openRole(mobile,'Start call').waitFor(timeout);
+    if (process.env.CHAT_SCREENSHOTS) await mobile.screenshot({path:'build/chat-mobile-dm.png'});
     const convert=owner.getByRole('button',{name:'Convert to private channel',exact:true});
     if (!await convert.isVisible()) await openRole(owner,'Browser Member, Browser Third').click();
     await convert.click();
@@ -281,12 +304,39 @@ try {
     await owner.locator('[data-person]').getByText('Browser Third').waitFor(timeout);
     await owner.keyboard.press('Escape');
 
-    const mobile=await pageFor({width:390,height:844});
-    const session=await owner.context().storageState();
-    await mobile.context().addCookies(session.cookies);
+    const second=(await json(owner,endpoint+'/workspace',{name:'Browser Second Workspace'})).id;
+    await owner.goto(base+'/?w='+second);
+    await owner.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
+    const recent=owner.getByRole('dialog',{name:'Recent chats'});
+    await openRole(owner,'Recent chats').click();
+    await recent.getByRole('link',{name:/group-browser/}).waitFor(timeout);
+    assert.match(await recent.getByRole('link').first().textContent(),/group-browser/);
+    assert.equal(await recent.getByText('Browser Second Workspace',{exact:true}).count(),0);
+    if (process.env.CHAT_SCREENSHOTS) await owner.screenshot({path:'build/chat-recent-desktop.png'});
+    await owner.keyboard.press('Escape');
+    await recent.waitFor({state:'hidden'});
+    assert.equal(await openRole(owner,'Recent chats').evaluate(el=>document.activeElement===el),true);
+    await owner.keyboard.press('Enter');
+    await recent.waitFor(timeout);
+    await owner.mouse.click(16,100);
+    await recent.waitFor({state:'hidden'});
+    await owner.keyboard.press('Enter');
+    await recent.getByRole('link',{name:/group-browser/}).click();
+    await owner.getByRole('heading',{name:'group-browser',level:1}).waitFor(timeout);
+    await recent.waitFor({state:'hidden'});
+    assert.equal(new URL(owner.url()).searchParams.get('w'),String(ws));
+    await openRole(owner,'Go back').click();
+    await owner.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
+    assert.equal(new URL(owner.url()).searchParams.get('w'),String(second));
+    await openRole(owner,'Go forward').click();
+    await owner.getByRole('heading',{name:'group-browser',level:1}).waitFor(timeout);
+
+    await mobile.setViewportSize({width:390,height:844});
     await mobile.goto(base+'/?w='+ws+'&c='+channel);
     await mobile.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
     assert.equal(await mobile.locator('#top-search').isVisible(),false);
+    assert.equal(await mobile.locator('.top .brand').isVisible(),false);
+    assert.equal(await mobile.locator('#mobile-workspace-name').textContent(),root.workspaces[0].name);
     assert.equal(await mobile.locator('#channel-topic').isVisible(),false);
     await openRole(mobile,'Search workspace').click();
     await mobile.getByRole('searchbox').waitFor(timeout);
@@ -311,6 +361,7 @@ try {
     await mobile.locator('#mobile-sidebar').click();
     await mobile.getByRole('link',{name:'browser-lab',exact:true}).click();
     assert.equal(await mobile.locator('.sidebar').isVisible(),false);
+    assert.equal(await mobile.locator('#mobile-sidebar').getAttribute('aria-expanded'),'false');
     assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
     if (process.env.CHAT_SCREENSHOTS) {
         await mobile.screenshot({path:'build/chat-mobile.png'});
@@ -329,6 +380,12 @@ try {
     await mobile.context().setOffline(false);
     await mobile.getByRole('link',{name:'Try again'}).click();
     await mobile.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
+    await mobile.locator('#mobile-sidebar').click();
+    await openRole(mobile,'Recent chats').click();
+    const mobileRecent=mobile.getByRole('dialog',{name:'Recent chats'});
+    await mobileRecent.getByRole('link',{name:/browser-lab/}).click();
+    await mobile.getByRole('heading',{name:'browser-lab',level:1}).waitFor(timeout);
+    assert.equal(await mobile.locator('.sidebar').isVisible(),false);
     assert.deepEqual(errors,[]);
     console.log('Browser workflows passed, including three-peer video, screen annotations, recording, and one-to-one voice');
 } catch(error) {

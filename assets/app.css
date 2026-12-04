@@ -207,7 +207,7 @@ a {
 .top {
   height: 60px;
   display: grid;
-  grid-template-columns: 153px 106px minmax(180px, 500px) 1fr;
+  grid-template-columns: 153px max-content minmax(180px, 500px) 1fr;
   align-items: center;
   gap: 12px;
   padding: 0 19px 0 21px;
@@ -279,6 +279,7 @@ a {
   align-items: center;
   gap: 7px;
 }
+.top-nav { gap: 5px; }
 .top-right {
   justify-content: flex-end;
   gap: 11px;
@@ -290,7 +291,16 @@ a {
   background: var(--rail-tint);
   color: white;
 }
-#mobile-sidebar {
+.recent-trigger {
+  display: inline-flex;
+  width: auto;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 8px;
+  font-size: 12px;
+  font-weight: 650;
+}
+#mobile-sidebar, .side-primary .sidebar-recent {
   display: none;
 }
 .search-trigger {
@@ -666,6 +676,9 @@ a {
 .channel-heading > div,
 .channel-heading p {
   min-width: 0;
+}
+.channel-heading p,
+#channel-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -683,6 +696,13 @@ a {
 .channel-badge .icon {
   font-size: 22px;
 }
+.channel-badge .avatar-wrap,
+.channel-badge .avatar {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+.channel-badge .presence-indicator { outline-color: var(--canvas); }
 .channel-heading h1 {
   font-family: Manrope, sans-serif;
   font-size: 23px;
@@ -690,16 +710,15 @@ a {
   margin: 0;
   font-weight: 800;
   line-height: 1.22;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .channel-heading h1 button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
   text-align: start;
 }
+.channel-heading h1 .icon { display: none; }
 .channel-heading h1 button:hover { color: var(--brand-ink); }
 .mobile-search,
 .pop-menu .mobile-profile-action { display: none; }
@@ -1569,6 +1588,38 @@ a {
   font-size: 13px;
   margin: 0 0 12px;
 }
+.dialog:has(.recent-chats) {
+  inset: 66px auto auto clamp(130px, 20vw, 255px);
+  width: min(380px, calc(100vw - 24px));
+  max-height: calc(100dvh - 80px);
+  margin: 0;
+}
+.dialog:has(.recent-chats)::backdrop { background: #170c2c38; backdrop-filter: none; }
+.dialog:has(.recent-chats) .dialog-head { padding-block: 6px; }
+.dialog-content:has(.recent-chats) { padding: 6px; }
+.recent-chats .recent-status { margin: 0; padding: 11px 13px; }
+.recent-list { margin: 0; padding: 0; list-style: none; }
+.recent-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+.recent-link:hover { background: var(--soft-2); }
+.recent-link:focus-visible { outline-offset: -2px; }
+.recent-link .channel-badge { width: 32px; height: 32px; border-radius: 8px; }
+.recent-link .channel-badge .icon { font-size: 16px; }
+.recent-link .avatar { font-size: 10px; }
+.recent-label { flex: 1; min-width: 0; }
+.recent-label strong, .recent-label small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-label small { color: var(--muted); }
+.recent-link > .icon { color: var(--muted); font-size: 14px; }
 .dialog-content form,
 .form-stack {
   display: grid;
@@ -2074,7 +2125,7 @@ a {
     display: none;
   }
   .top {
-    grid-template-columns: 150px 92px minmax(160px, 470px) 1fr;
+    grid-template-columns: 150px max-content minmax(160px, 470px) 1fr;
   }
 }
 @media (max-width: 920px) {
@@ -2095,13 +2146,16 @@ a {
     box-shadow: var(--shadow);
   }
   .top {
-    grid-template-columns: 123px 74px minmax(130px, 420px) 1fr;
+    grid-template-columns: 123px max-content minmax(130px, 420px) 1fr;
     gap: 7px;
     padding: 0 13px;
   }
   .top-right {
     gap: 4px;
   }
+  .top-nav { gap: 2px; }
+  .recent-trigger { width: 34px; justify-content: center; padding: 0; }
+  .recent-trigger span { display: none; }
   .workspace-head {
     padding: 0 10px 0 11px;
   }
@@ -2113,42 +2167,47 @@ a {
   }
 }
 @media (max-width: 620px) {
-  .shell { grid-template-rows: 46px minmax(0, 1fr); }
+  .shell { grid-template-rows: 44px minmax(0, 1fr); }
   .top {
-    height: 46px;
-    grid-template-columns: 36px minmax(0, 1fr) auto;
-    gap: 4px;
-    padding-inline: 6px 10px;
+    height: 44px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    padding-inline: 4px;
   }
-  .top-nav { grid-column: 1; grid-row: 1; }
-  .brand {
-    grid-column: 2;
-    grid-row: 1;
-    font-size: 17px;
-    gap: 7px;
-    width: max-content;
-  }
-  .brand-mark { height: 23px; width: 23px; border-radius: 6px; }
-  .top .history,
+  .top .brand, .top-nav,
   .top-right > .top-button,
   #top-search { display: none; }
-  #mobile-sidebar, .mobile-search {
-    display: grid;
-    width: 36px;
-    height: 36px;
-    color: var(--rail-fg);
+  #mobile-sidebar {
+    display: flex;
+    align-items: center;
+    justify-self: start;
+    gap: 8px;
+    max-width: 100%;
+    min-height: 42px;
+    padding-inline: 8px;
+    border-radius: 8px;
+    color: inherit;
+    font: 800 15px Manrope, sans-serif;
   }
+  #mobile-sidebar .icon { color: var(--rail-fg); }
+  #mobile-sidebar[aria-expanded="true"], #mobile-sidebar:hover, .mobile-search:hover {
+    background: var(--rail-tint);
+  }
+  #mobile-workspace-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-search, .top-profile { display: grid; width: 42px; height: 42px; }
+  .mobile-search { color: var(--rail-fg); }
   .pop-menu .mobile-profile-action { display: flex; }
-  .top-right { grid-column: 3; grid-row: 1; gap: 5px; }
-  .top-profile .avatar { width: 27px; height: 27px; }
+  .top-right { gap: 0; }
+  .top-profile .avatar { width: 26px; height: 26px; }
   .network { font-size: 0; }
+  .side-primary .sidebar-recent { display: flex; }
   .body-grid,
   .body-grid.no-drawer {
     grid-template-columns: 1fr;
   }
   .rail {
     position: absolute;
-    top: 46px;
+    top: 44px;
     bottom: 0;
     left: 0;
     width: 59px;
@@ -2159,7 +2218,7 @@ a {
     display: none;
     position: absolute;
     left: 59px;
-    top: 46px;
+    top: 44px;
     bottom: 0;
     width: var(--sidebar-width, min(245px, calc(100vw - 59px)));
     z-index: 11;
@@ -2172,19 +2231,22 @@ a {
     display: flex;
   }
   .drawer {
-    top: 46px;
+    top: 44px;
   }
   .drawer-head { height: 53px; }
-  .channel-header { height: 48px; padding: 0 11px; gap: 6px; }
-  .channel-heading { gap: 8px; }
-  .channel-heading h1 { font-size: 17px; }
-  .channel-heading h1 button { min-height: 36px; }
+  .channel-header { height: 50px; padding: 0 10px 0 12px; gap: 8px; }
+  .channel-heading { gap: 9px; }
+  .channel-heading h1 { font-size: 17px; letter-spacing: -0.35px; }
+  .channel-heading h1 button { min-height: 40px; }
+  .channel-heading h1 .icon { display: inline-grid; color: var(--muted); font-size: 13px; }
   .channel-heading p, .channel-header .details-button { display: none; }
-  .channel-badge { width: 25px; height: 25px; border-radius: 7px; }
-  .channel-badge .icon { font-size: 15px; }
+  .channel-heading .channel-badge { width: 29px; height: 29px; border-radius: 8px; }
+  .channel-heading .channel-badge .icon { font-size: 16px; }
+  .channel-heading .avatar { font-size: 10px; }
   .channel-tools { gap: 0; }
   .call-button { width: 36px; height: 36px; justify-content: center; padding: 0; }
   .call-button span, .call-button > .icon:last-child { display: none; }
+  .dialog:has(.recent-chats) { inset: 50px 0 auto; margin: 0 auto; max-height: calc(100dvh - 62px); }
   .message {
     padding: 9px 9px;
   }

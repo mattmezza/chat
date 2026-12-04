@@ -14,17 +14,18 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=2"></script>
+<script type="module" src="/assets/chat/app.js?v=3"></script>
 {{{reload}}}
 </head>
 <body>
 <div id="shell" class="shell" x-data="{ profile: false, workspace: false }" @chat-close-profile.window="profile=false" @chat-close-workspace.window="workspace=false">
 <header class="top">
     <a class="brand" href="/" aria-label="Chat home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>Chat</strong></a>
+    <button id="mobile-sidebar" type="button" data-do="sidebar" aria-controls="workspace-sidebar" aria-expanded="false"><i class="icon i-menu" aria-hidden="true"></i><span id="mobile-workspace-name">Workspace</span><span class="sr-only"> navigation</span></button>
     <div class="top-nav">
-        <button class="icon-button top-button" id="mobile-sidebar" data-do="sidebar" aria-label="Toggle channels">{{>panel_icon}}</button>
-        <button class="icon-button history top-button" data-do="back" aria-label="Go back"><i class="icon i-arrow-left" aria-hidden="true"></i></button>
-        <button class="icon-button history top-button" data-do="forward" aria-label="Go forward"><i class="icon i-arrow-right" aria-hidden="true"></i></button>
+        <button class="icon-button top-button" type="button" data-do="back" title="Go back" aria-label="Go back"><i class="icon i-arrow-left" aria-hidden="true"></i></button>
+        <button class="icon-button top-button" type="button" data-do="forward" title="Go forward" aria-label="Go forward"><i class="icon i-arrow-right" aria-hidden="true"></i></button>
+        <button class="icon-button top-button recent-trigger" type="button" data-do="recent" title="Recent chats" aria-label="Recent chats" aria-haspopup="dialog"><i class="icon i-clock" aria-hidden="true"></i><span>Recent</span></button>
     </div>
     <button id="top-search" class="search-trigger" type="button" data-do="search"><i class="icon i-search" aria-hidden="true"></i><span>Search in workspace</span><kbd>⌘ K</kbd></button>
     <div class="top-right">
@@ -66,6 +67,7 @@
         </div>
         <div class="side-scroll" id="side-scroll">
             <div class="side-primary">
+                <button class="sidebar-recent" type="button" data-do="recent" aria-haspopup="dialog"><i class="icon i-clock" aria-hidden="true"></i> Recent chats</button>
                 <button data-do="threads"><i class="icon i-messages-square" aria-hidden="true"></i> Threads</button>
                 <button data-do="people"><i class="icon i-users" aria-hidden="true"></i> People</button>
             </div>
@@ -76,13 +78,13 @@
     <section class="content" id="content">
         <section class="conversation" id="conversation" aria-label="Conversation">
             <header class="channel-header">
-                <div class="channel-heading"><span id="channel-badge" class="channel-badge"><i class="icon i-hash" aria-hidden="true"></i></span>
-                    <div><h1><button id="channel-title" type="button" data-do="details" aria-controls="drawer" aria-expanded="false">Loading…</button></h1><p id="channel-topic"></p></div>
+                <div class="channel-heading"><span id="channel-badge" class="channel-badge" aria-hidden="true"><i class="icon i-hash" aria-hidden="true"></i></span>
+                    <div><h1><button id="channel-title" type="button" data-do="details" aria-controls="drawer" aria-expanded="false"><span id="channel-name">Loading…</span><i class="icon i-chevron-down" aria-hidden="true"></i></button></h1><p id="channel-topic"></p></div>
                 </div>
                 <div class="channel-tools">
                     <button class="face-stack" id="face-stack" data-do="details" title="Channel members" aria-label="Channel members"></button>
                     <span class="header-divider"></span>
-                    <button class="call-button" data-do="call" id="call-button"><i class="icon i-video" aria-hidden="true"></i><span>Start call</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
+                    <button class="call-button" type="button" data-do="call" id="call-button" aria-label="Start call"><i class="icon i-video" aria-hidden="true"></i><span>Start call</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
                     <button class="icon-button details-button selected" data-do="details" aria-label="Toggle channel details" title="Channel details">{{>panel_icon}}</button>
                 </div>
             </header>
@@ -150,6 +152,7 @@
     <p><strong>⌘ / Ctrl + K</strong> searches your workspace. <strong>Enter</strong> sends a message and <strong>Shift + Enter</strong> adds a line.</p>
     <p>Use the controls on a message to quote, react, reply in a thread, or save it. Open a call to share your screen.</p>
 </template>
+<template id="template-recent"><div class="recent-chats" aria-live="polite" aria-busy="true"><p class="recent-status">Loading recent chats…</p></div></template>
 <template id="template-install"><p>Use your browser’s Install app or Add to Home Screen command. Chat opens in its own window when installed.</p></template>
 <template id="template-empty-workspace">
     <div class="page-head"><h1 tabindex="-1">Your workspace</h1></div>

@@ -121,8 +121,8 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "(c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%')) group_dm,"
             "coalesce(u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
             "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
-            "(SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
-            "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?) unread,"
+            "CASE WHEN ?=0 THEN (SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
+            "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?) ELSE 0 END unread,"
             "(SELECT coalesce(max(x.id),0) FROM messages x WHERE x.channel_id=c.id) latest,"
             "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL) room "
             "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=? "
@@ -135,7 +135,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "WHERE c.workspace_id=? AND c.id>? AND (?=0 OR c.id=?) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
             "OR "
             "(c.kind='private' AND c.members_only=0 AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT ?",
-            "iiiiiiiissi", a, a, a, a, c->workspace, after, only, only, c->role, c->role, limit);
+            "iiiiiiiiissi", only, a, a, a, a, c->workspace, after, only, only, c->role, c->role, limit);
 }
 
 #ifdef APP_HTML

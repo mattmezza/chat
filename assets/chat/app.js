@@ -75,6 +75,8 @@ const path = (channel = state.channel, ws = state.workspace) =>
   `/w/${ws}/c/${channel}`;
 const workspacePath = () => `/w/${state.workspace}`;
 const onlineLabel = $("#network");
+const recentLimit = 12;
+const recentKey = () => `chat-recent-${state.data.me.id}`;
 let toastTimer, installPrompt, focused, refreshTask, viewEpoch = 0;
 let selectedGeneration = 0,
   workspaceNavigation = 0;
@@ -203,6 +205,11 @@ function openDialog(content, options = {}) {
   if (!dialog.open) focused = document.activeElement;
   modalOptions = options;
   dialogBody.replaceChildren(content);
+  const heading = $("h2", dialogBody);
+  if (heading) {
+    heading.id ||= "dialog-heading";
+    dialog.setAttribute("aria-labelledby", heading.id);
+  } else dialog.removeAttribute("aria-labelledby");
   if (!dialog.open) dialog.showModal();
   queueMicrotask(() => dialogBody.querySelector("[data-focus]")?.focus());
   return dialogBody;
@@ -255,6 +262,7 @@ dialog.addEventListener("close", () => {
 });
 dialog.addEventListener("click", (event) => {
   if (event.target.closest("[data-close-dialog]")) dialog.close();
+  else if (event.target === dialog && $(".recent-chats", dialog)) dialog.close();
 });
 function confirmAction(title, body, label, callback) {
   const fields = template("confirm");
@@ -324,6 +332,7 @@ async function syncSidebar() {
   const name = work?.name || "Chat";
   document.documentElement.dataset.accent = work?.color || "violet";
   $(".workspace-title span").textContent = name;
+  $("#mobile-workspace-name").textContent = name;
   $("#rail-workspace").textContent = initials(name);
   $("#top-search span").textContent = `Search in ${name}`;
   $("[data-do=analytics].rail-button").hidden = !isAdmin();
@@ -362,15 +371,19 @@ function refreshHeader() {
   const channel = selected();
   if (!channel) return;
   const dm = channel.kind === "dm";
-  $("#channel-title").textContent = channel.name;
+  $("#channel-name").textContent = channel.name;
   $("#channel-topic").textContent =
     (dm ? (channel.group_dm ? "Group message" : "Direct message") : channel.topic) || "Channel conversation";
   composer.placeholder = `Message ${dm ? channel.name : "#" + channel.name}`;
-  $("#call-button span").textContent = channel.room
-    ? "Join call"
-    : "Start call";
+  const callLabel = channel.room ? "Join call" : "Start call";
+  $("#call-button span").textContent = callLabel;
+  $("#call-button").setAttribute("aria-label", callLabel);
   $("#call-banner").hidden = !channel.room;
   document.title = `${dm ? "" : "#"}${channel.name} · ${workspace()?.name || "Chat"}`;
+}
+function sidebarOpen(open) {
+  grid.classList.toggle("side-open", open);
+  $("#mobile-sidebar").setAttribute("aria-expanded", String(open));
 }
 function drawerOpen(open) {
   grid.classList.toggle("no-drawer", !open);
@@ -406,6 +419,39 @@ async function loadDetails() {
 }
 
 const openAt = new URLSearchParams(location.search);
+function recentChannels() {
+  try {
+    const ids = JSON.parse(local.get(recentKey(), "[]"));
+    return Array.isArray(ids)
+      ? ids.filter((id) => Number.isSafeInteger(id) && id > 0).slice(0, recentLimit)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberConversation(id) {
+  const visited = recentChannels();
+  if (visited[0] === id) return;
+  const updated = [id, ...visited.filter((other) => other !== id)].slice(0, recentLimit);
+  local.set(recentKey(), JSON.stringify(updated));
+}
+
+async function showRecent() {
+  const body = popup("Recent chats", template("recent"));
+  const list = $(".recent-chats", body);
+  const ids = recentChannels().filter((id) => state.view !== "chat" || id !== state.channel);
+  try {
+    if (!navigator.onLine) throw Error("Reconnect to load recent chats.");
+    const content = await fragment(`/recent-chats?${new URLSearchParams({ channels: JSON.stringify(ids) })}`);
+    if (list.isConnected) list.replaceChildren(content);
+  } catch (error) {
+    $(".recent-status", list).textContent = error.message;
+  } finally {
+    list.removeAttribute("aria-busy");
+  }
+}
+
 function setUrl(push = true) {
   if (push === null) return;
   const params = new URLSearchParams({ w: state.workspace, c: state.channel });
@@ -542,7 +588,7 @@ function showPanel(nav, content, { history: updateHistory = true } = {}) {
   panel.hidden = false;
   panel.replaceChildren(content);
   panel.scrollTop = 0;
-  grid.classList.remove("side-open");
+  sidebarOpen(false);
   drawerOpen(false);
   document
     .querySelectorAll(".rail-button.active")
@@ -577,7 +623,8 @@ async function selectChannel(
     clearContext(true);
   }
   showChat();
-  grid.classList.remove("side-open");
+  sidebarOpen(false);
+  if (push !== null) rememberConversation(id);
   setUrl(push);
   refreshHeader();
   const revealDetails = innerWidth > 920 && local.get("chat-drawer", "1") === "1";
@@ -1095,9 +1142,10 @@ const panels = createPanels({
 });
 
 const operations = {
-  sidebar: () => grid.classList.toggle("side-open"),
+  sidebar: () => sidebarOpen(!grid.classList.contains("side-open")),
   back: () => history.back(),
   forward: () => history.forward(),
+  recent: showRecent,
   theme: () =>
     setTheme(
       document.documentElement.dataset.theme === "dark" ? "light" : "dark",
@@ -1170,7 +1218,13 @@ document.addEventListener("click", async (event) => {
     if (data.channel) {
       if (event.metaKey || event.ctrlKey || event.shiftKey) return;
       event.preventDefault();
-      await selectChannel(+data.channel);
+      const recentWorkspace = +data.recentWorkspace;
+      if (recentWorkspace && recentWorkspace !== state.workspace) await switchWorkspace(recentWorkspace, +data.channel);
+      else await selectChannel(+data.channel);
+      if (recentWorkspace && target.isConnected && dialog.open) {
+        focused = $("#channel-title");
+        dialog.close();
+      }
       return;
     }
     if (data.switch) {

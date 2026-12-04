@@ -1,4 +1,4 @@
-const SHELL = "chat-shell-v2";
+const SHELL = "chat-shell-v3";
 const files = [
   "/offline",
   "/manifest.webmanifest",
@@ -6,7 +6,7 @@ const files = [
   "/assets/htmx.js",
   "/assets/alpine.js",
   "/assets/chat/theme.js",
-  "/assets/chat/app.js?v=2",
+  "/assets/chat/app.js?v=3",
   "/assets/chat/layout.js",
   "/assets/chat/panels.js?v=2",
   "/assets/chat/register.js",

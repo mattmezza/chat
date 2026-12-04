@@ -24,6 +24,13 @@ static const char *channel_icon(Json *channel)
     return !strcmp(str(channel, "kind"), "private") ? "lock" : "hash";
 }
 
+static void conversation_badge(Buffer *b, Json *channel)
+{
+    if (strcmp(str(channel, "kind"), "dm")) view_icon(b, channel_icon(channel));
+    else if (flag(channel, "group_dm")) view_icon(b, "users");
+    else view_avatar(b, channel, val(channel, "online") > (Id)time(NULL) - 180 ? "online" : NULL);
+}
+
 static void nav_row(Buffer *b, Id ws, Json *channel)
 {
     Id id = val(channel, "id"), unread = val(channel, "unread");
@@ -139,6 +146,53 @@ bare_response *view_sidebar(Context *c, Json *state)
     return html(c->req, &b, 200);
 }
 
+bare_response *view_recent_chats(bare_request *r)
+{
+    enum { limit = 12 };
+    const char *ids = query(r, "channels");
+    size_t size = strlen(ids);
+    Json *requested = size <= limit * 21 + 2 ? read_json((bare_str){.data = ids, .len = size}) : NULL;
+    if (!json_object_is_type(requested, json_type_array) || view_count(requested) > limit) {
+        json_object_put(requested);
+        return problem(r, 400, "Invalid recent conversations.");
+    }
+    Context c;
+    if (!context_open(&c, r, false)) {
+        json_object_put(requested);
+        return problem(r, 503, "Recent chats are unavailable.");
+    }
+    Buffer b = {0};
+    for (size_t i = 0; i < view_count(requested); ++i) {
+        Json *id = view_row(requested, i);
+        if (!json_object_is_type(id, json_type_int)) continue;
+        c.channel = json_object_get_int64(id);
+        if (c.channel <= 0 || !channel_access(c.db, c.channel, c.actor->id, &c.workspace, &c.role)) continue;
+        Json *channel = view_channel(&c);
+        if (!channel) continue;
+        sqlite3_stmt *work = sql(c.db, "SELECT name FROM workspaces WHERE id=?", "i", c.workspace);
+        const char *name = work && sqlite3_step(work) == SQLITE_ROW ? col(work, 0) : "";
+        if (!b.len) buf(&b, "<ul class=\"recent-list\" role=\"list\">");
+        buf(&b, "<li><a class=\"recent-link\" href=\"/?w=%lld&amp;c=%lld\" data-channel=\"%lld\" "
+                "data-recent-workspace=\"%lld\"><span class=\"channel-badge\" aria-hidden=\"true\">",
+            c.workspace, c.channel, c.channel, c.workspace);
+        conversation_badge(&b, channel);
+        buf(&b, "</span><span class=\"recent-label\"><strong>");
+        escape(&b, str(channel, "name"));
+        buf(&b, "</strong><small>");
+        escape(&b, name);
+        buf(&b, "</small></span>");
+        view_icon(&b, "chevron-right");
+        buf(&b, "</a></li>");
+        sqlite3_finalize(work);
+        json_object_put(channel);
+    }
+    if (b.len) buf(&b, "</ul>");
+    else buf(&b, "<p class=\"recent-status\">Other conversations you open will appear here.</p>");
+    sqlite3_close(c.db);
+    json_object_put(requested);
+    return html(r, &b, 200);
+}
+
 static void drawer_link(Buffer *b, const char *icon, const char *label, const char *action, const char *href)
 {
     if (action) buf(b, "<button type=\"button\" class=\"drawer-link\" data-do=\"%s\">", action);
@@ -162,8 +216,7 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     Json *people = item(details, "members"), *recordings = item(details, "recordings");
     Id members = val(details, "member_count");
     buf(&b, "<template data-slot=\"channel-badge\">");
-    if (dm) view_avatar(&b, channel, val(channel, "online") > (Id)time(NULL) - 180 ? "online" : NULL);
-    else view_icon(&b, icon);
+    conversation_badge(&b, channel);
     buf(&b, "</template><template data-slot=\"face-stack\">");
     for (size_t i = 0; i < view_count(people) && i < 3; i++)
         view_avatar(&b, view_row(people, i), NULL);

@@ -119,6 +119,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/sw.js", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/manifest.webmanifest", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/offline", BARE_PUBLIC, asset),
+    ROUTE(BARE_GET, "/recent-chats", BARE_SESSION, view_recent_chats),
     ROUTE(BARE_GET, "/w/{workspace}/panels/{view}", BARE_SESSION, view_panel),
     ROUTE(BARE_GET, "/w/{workspace}/dialogs/{view}", BARE_SESSION, view_dialog),
 #ifdef BARE_DEV
