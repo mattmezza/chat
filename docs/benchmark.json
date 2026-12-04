@@ -1,0 +1,67 @@
+{
+  "fixture": {
+    "users": 10001,
+    "messages": 100000,
+    "requests_per_route": 100,
+    "concurrency": 8,
+    "platform": "x86_64",
+    "kernel": "7.2.11-arch1-1"
+  },
+  "memory_kib": {
+    "after_owner_setup": {
+      "VmRSS": 16780,
+      "VmHWM": 16780
+    }
+  },
+  "latencies": {
+    "workspace_state": {
+      "p50_ms": 64.84,
+      "p95_ms": 96.55,
+      "max_response_bytes": 577
+    },
+    "people_first_page": {
+      "p50_ms": 27.19,
+      "p95_ms": 32.58,
+      "max_response_bytes": 4615
+    },
+    "people_search": {
+      "p50_ms": 117.77,
+      "p95_ms": 131.05,
+      "max_response_bytes": 140
+    },
+    "channel_members": {
+      "p50_ms": 26.21,
+      "p95_ms": 29.57,
+      "max_response_bytes": 4623
+    },
+    "group_members": {
+      "p50_ms": 26.89,
+      "p95_ms": 31.98,
+      "max_response_bytes": 4623
+    },
+    "permissions": {
+      "p50_ms": 26.8,
+      "p95_ms": 29.3,
+      "max_response_bytes": 5528
+    },
+    "seat_storage": {
+      "p50_ms": 28.88,
+      "p95_ms": 33.68,
+      "max_response_bytes": 6303
+    },
+    "channel_details": {
+      "p50_ms": 33.46,
+      "p95_ms": 38.23,
+      "max_response_bytes": 720
+    },
+    "timeline": {
+      "p50_ms": 27.13,
+      "p95_ms": 30.83,
+      "max_response_bytes": 67818
+    }
+  },
+  "memory_after_workload_kib": {
+    "VmRSS": 19804,
+    "VmHWM": 34172
+  }
+}

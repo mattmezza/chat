@@ -1,0 +1,101 @@
+name: Release Chat
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to rebuild
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - name: Build, test, and extract the static executable
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker build --build-arg "CHAT_VERSION=$RELEASE_TAG" --tag chat-release .
+          docker run --rm chat-release version --json
+          container=$(docker create chat-release)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          mkdir artifacts
+          docker cp "$container:/chat" "artifacts/chat-linux-$ARCH"
+          file "artifacts/chat-linux-$ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chat-${{ matrix.arch }}
+          path: artifacts/chat-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          pattern: chat-*
+          merge-multiple: true
+      - name: Attach executables and SHA256 checksums to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          chmod +x artifacts/chat-linux-*
+          (cd artifacts && sha256sum chat-linux-* > SHA256SUMS)
+          cp -r licenses artifacts/licenses
+          cp LICENSE artifacts/licenses/Chat.txt
+          tar -C artifacts -czf artifacts/licenses.tar.gz licenses
+          gh release upload "$RELEASE_TAG" artifacts/chat-linux-amd64 artifacts/chat-linux-arm64 \
+            artifacts/SHA256SUMS artifacts/licenses.tar.gz --clobber
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the multi-architecture scratch image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cp /etc/ssl/certs/ca-certificates.crt artifacts/
+          mkdir artifacts/data
+          touch artifacts/data/.keep
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --file deploy/Dockerfile.release --build-arg "VERSION=$RELEASE_TAG" \
+            --tag "${IMAGE,,}:$RELEASE_TAG" artifacts
