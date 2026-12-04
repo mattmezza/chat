@@ -13,22 +13,29 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 
 </details>
 
+<details>
+<summary>New direct message screen</summary>
+
+![Recipient picker with searchable teammates and a dedicated selection area](docs/media/new-dm.webp)
+
+</details>
+
 ## Install on Linux
 
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.2.0/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.3.0/install.sh | sudo sh
 ```
 
-The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, and attachment storage. It needs `curl`, standard shell utilities, and a working CA bundle. Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
+The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, and attachment storage. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
 
-For automation pass `--non-interactive`. Use `--version v0.2.0` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
+For automation pass `--non-interactive`. Use `--version v0.3.0` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
 
 <details>
 <summary>Run with Docker</summary>
 
-The scratch image contains the static Chat executable and CA certificates. It runs as UID/GID 65532 and applies migrations at startup.
+The scratch image contains the static Chat executable, CA certificates, and IANA timezone data. It runs as UID/GID 65532 and applies migrations at startup.
 
 ```sh
 docker volume create chat-data
@@ -36,7 +43,7 @@ docker run -d --name chat --restart unless-stopped --read-only \
   -p 127.0.0.1:8080:8080 \
   -v chat-data:/data \
   -e CHAT_BLOB_DIR=/data/objects \
-  ghcr.io/mattmezza/chat:v0.2.0
+  ghcr.io/mattmezza/chat:v0.3.0
 ```
 
 Open [http://localhost:8080](http://localhost:8080). If you use a bind mount, give UID/GID 65532 write access to the data directory. For production, pass the S3 settings with `--env-file`. Set `BARE_HOST=chat.example.com` and `BARE_ORIGIN=https://chat.example.com` when using a public reverse proxy. Keep the backend port private.
@@ -60,6 +67,7 @@ chat.example.com {
 | `BARE_HOST` | `chat.example.com` |
 | `BARE_ORIGIN` | `https://chat.example.com` |
 | `BARE_STANDALONE` | `1` when serving a public origin or publishing a container port |
+| `CHAT_UPLOAD_MAX_BYTES` | Maximum request attachment size in bytes. Defaults to `33554432` (32 MiB). Allowed range is `1`–`67100672` (bare reserves 8 KiB for the multipart envelope). Match your proxy limit to the envelope size. |
 | `CHAT_UPLOAD_DIR` | `/var/lib/chat/uploads`, a private temporary spool for requests and exports |
 | `CHAT_BLOB_DIR` | Optional file-based backend for local deployments, or the previous local store when migrating to S3 |
 
@@ -76,9 +84,9 @@ Create a private bucket and give Chat credentials with permission to `PutObject`
 | `CHAT_S3_ACCESS_KEY`, `CHAT_S3_SECRET_KEY` | Credentials for the private bucket |
 | `CHAT_S3_CA_FILE` | PEM trust bundle for an endpoint signed by a private CA |
 
-When S3 is configured, new attachments, voice and video messages, and meeting recordings use the bucket. Chat checks conversation access before serving each download. SQLite records the filename, size, author, and object key. Retention and message deletion schedule object cleanup with retry. On versioned buckets, configure lifecycle rules for noncurrent versions if your retention policy requires physical deletion.
+When S3 is configured, new attachments, voice and video messages, meeting recordings, and profile avatars use the bucket. Chat checks conversation access before serving each download. SQLite records the filename, size, author, and object key. Retention and message deletion schedule object cleanup with retry. On versioned buckets, configure lifecycle rules for noncurrent versions if your retention policy requires physical deletion.
 
-Run `chat storage-migrate` with the same database, spool, bucket settings, and previous `CHAT_BLOB_DIR` to copy old disk objects and legacy database attachments to S3. The command is safe to rerun. Back up both SQLite and the bucket, or the local object directory. `chat backup /path/to/backup.db` snapshots SQLite. A workspace ZIP export includes the original files accessible to the exporting account.
+Run `chat storage-migrate` with the same database, spool, bucket settings, and previous `CHAT_BLOB_DIR` to copy disk attachments and avatars and legacy database attachments to S3. The command is safe to rerun. Back up both SQLite and the bucket, or the local object directory. `chat backup /path/to/backup.db` snapshots SQLite. A workspace ZIP export includes the original files accessible to the exporting account.
 
 ### Single sign-on
 
@@ -88,14 +96,66 @@ The example [Caddyfile](deploy/Caddyfile) connects Chat to an OIDC provider thro
 
 | Area | Chat includes | Current gaps and differences |
 | --- | --- | --- |
-| Messaging | Public and private channels, one-to-one and group DMs, private-channel conversion, threads, quotes, search, reactions, saved messages, custom sidebar sections, light and dark appearance, offline text queue | A group DM supports up to 9 people including you. Chat keeps channels and history without plan limits. Slack Connect, canvases, lists, scheduled sending, and native desktop and mobile clients are outside current coverage. |
-| Voice and video | Audio and video messages, one-to-one and group calls, screen sharing, live annotations, and recordings posted to the conversation | Calls use WebRTC mesh with up to 12 simultaneous connections. Uploads and recordings are capped at 32 MiB. Transcription, AI notes, dial-in, and large-room conferencing are outside current coverage. |
+| Messaging | Public and private channels, one-to-one and group DMs, private-channel conversion, scheduled sends, channel archiving, thread following, full-text search with modifiers, quotes, reactions, saved messages, custom sidebar sections, and an offline text queue | A group DM supports up to 9 people including you. Chat keeps channels and history without plan limits. Slack Connect, canvases, lists, and native desktop and mobile clients are outside current coverage. |
+| Voice and video | Audio and video messages, one-to-one and group calls, screen sharing, live annotations, and recordings posted to the conversation | Calls use WebRTC mesh with up to 12 simultaneous connections. Uploads and recordings default to 32 MiB and share the configured upload ceiling. Transcription, AI notes, dial-in, and large-room conferencing are outside current coverage. |
 | Migration | Slack JSON ZIP import for messages, authors, timestamps, threads, and file links. Workspace and channel ZIP export includes Chat attachment bytes. | Slack export file links keep their original access rules. Imported DMs require matching workspace accounts for all participants. Slack apps, workflows, and every Slack-specific metadata field are outside ZIP migration coverage. |
 | Administration | Workspace roles, guests, user groups, channel managers, OIDC through a broker, configurable retention, and an audit log | SCIM, custom roles, organization-wide policy enforcement, legal holds, eDiscovery, DLP, and compliance integrations are outside current coverage. |
 | Analytics | 7-, 30-, and 90-day workspace, organization, and channel views. Storage totals by workspace and seat, with search and pagination. | Organization figures cover workspaces the requester administers. Slack's read activity, admin analytics API, and enterprise reporting integrations are outside current coverage. |
-| Apps and automation | Any number of incoming message webhooks and signed outbound `message.created` webhooks with retries and delivery receipts | Slack's app marketplace, bot API, interactive blocks, and Workflow Builder are outside current coverage. |
+| Activity and preferences | Personal and group mentions, `@all`, `@here`, activity inbox, Web Push, daily email digest, presence overrides, expiring status, avatars, display names, built-in preferences, Geist and Geist Mono | Chat uses browser Web Push on supported platforms, including installed Home Screen apps on iOS and iPadOS. Preferences and delivery controls cover the Chat PWA. |
+| Apps and automation | Workspace bot tokens with explicit channel grants, incoming message webhooks, and signed outbound `message.created` webhooks with retries and delivery receipts | Chat has its own bot endpoints. Slack app manifests, interactive blocks, slash commands, and Workflow Builder are outside current coverage. |
 
 [Slack plans and features](https://slack.com/help/articles/115003205446-Slack-plans-and-features) · [Slack JSON export format](https://slack.com/help/articles/220556107-How-to-read-Slack-data-exports)
+
+### Sending, searching, and activity
+
+- Use the clock beside **Send** to choose a local date and time up to one year ahead. Scheduled messages and thread replies run through bare’s durable job queue. Open **Profile → Scheduled messages** to cancel a pending send. Chat rechecks conversation access at delivery time. A removed parent message or archived channel can make the scheduled message fail.
+- **Search** or **Ctrl / ⌘ + K** opens workspace search. Combine words and quoted phrases with `from:`, `in:`, `before:`, `after:`, `on:`, `has:file`, `is:saved`, `is:thread`, and `is:dm`. For example, search for `"launch notes" from:olivia in:general after:2026-01-01`. Dates use UTC boundaries. Search covers text in conversations you can access.
+- Use **Preferences** to set your font, identity, availability, message display, and time zone. Chat warns before sending DMs outside a recipient’s local hours, defined as 08:00 through 18:59. You can still send immediately.
+- Type `@` to search by full name, display name, or group handle. `@all` targets members of the conversation, and `@here` targets its currently online members. Guests can mention people they share a conversation with. Use the bell on a parent message to follow that thread and the bell in the top bar to open Activity.
+- Use **Conversation details** to archive a channel or close a DM. Archived channels keep their history and pause new messages and calls. Workspace admins can delete an archived channel and its history. Closing a DM hides it from your sidebar until you reopen it or a new message arrives. Find both from **Profile → Archived conversations**.
+
+### Notification delivery
+
+Activity works with the default install. Configure SMTP and Web Push on the server to deliver outside Chat.
+
+| Setting | Example or purpose |
+| --- | --- |
+| `CHAT_VAPID_KEY_FILE` | Path to a persistent P-256 private key in PEM format, readable only by the Chat service |
+| `CHAT_PUSH_SUBJECT` | Contact URI for your push sender, such as `mailto:admin@example.com` |
+| `CHAT_SMTP_URL` | `smtps://smtp.example.com:465` or `smtp://smtp.example.com:587` with mandatory STARTTLS |
+| `CHAT_MAIL_FROM` | Sender address accepted by your SMTP relay, such as `chat@example.com` |
+| `CHAT_SMTP_USER`, `CHAT_SMTP_PASSWORD` | SMTP credentials when required |
+| `CHAT_SMTP_CA_FILE` | PEM trust bundle for a private SMTP CA |
+| `CHAT_ZONEINFO_DIR` | Optional override for `/usr/share/zoneinfo` |
+
+```sh
+(umask 077 && chat push-keygen > chat-vapid.pem)
+```
+
+Keep the key stable across restarts. In Docker, mount it read-only at the configured path and give UID 65532 read access. On a systemd install, set the values in the existing Chat environment file and restart the service. For public deployments, set the HTTPS `BARE_ORIGIN` so email links open the right site.
+
+From **Preferences → Notifications**, enable push on each device. On iOS and iPadOS, add Chat to the Home Screen first. Chat batches unread activity, waits briefly before sending, and delivers at most one push per device per 90 seconds after successful delivery. New Chat activity replaces the previous system notification. Browser settings and device Focus modes still apply. [Apple’s Home Screen Web Push requirements](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
+
+The daily digest is enabled by default when SMTP is configured. It sends when there is unread activity, at the selected local time and IANA timezone. The default is 09:00 in the detected timezone, falling back to UTC. Messages contain a themed HTML version and a plain-text alternative. Disable the digest or pause delivery in **Preferences → Notifications**.
+
+### Bot API
+
+In **Workspace settings → Apps → Manage bots**, create a bot, copy its token, and grant explicit access to one or more channels. Bots can read and post in those channels. Rotate or disable tokens in the same screen. Bot credentials are independent of user sessions.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/api/v1/workspaces/{workspace}/channels` | Granted channels ordered by ID, up to 100. Pass `after` to paginate. |
+| GET | `/api/v1/workspaces/{workspace}/channels/{channel}/messages` | Up to 100 messages. Pass `before` for older history or `after` to poll forward in ascending ID order. |
+| POST | `/api/v1/workspaces/{workspace}/channels/{channel}/messages` | Post `text` and optionally `nonce`, `thread`, or `quote`. Returns the message ID. Retry with the same nonce and payload to avoid duplicates. |
+
+```sh
+curl -fsS https://chat.example.com/api/v1/workspaces/1/channels/2/messages \
+  -H "Authorization: Bearer $CHAT_BOT_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"Build finished","nonce":"build-214"}'
+```
+
+Ids are numeric. The feed includes bot messages, so agents polling it should avoid replying to their own postings. Use outbound webhooks for event-driven integrations.
 
 ### Webhooks
 
@@ -105,9 +165,9 @@ Create integrations in **Workspace settings → Integrations**. Send incoming me
 
 Chat uses one server process with eight request workers and one maintenance worker. Directory, permission, channel, group, and per-seat storage tables fetch up to 40 rows per page. Conversation details return six member previews and a count. Workspace refreshes carry conversation summaries and omit the full member directory.
 
-Chat renders timelines, the sidebar, directory pages, settings, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles media, browser interaction, and the offline send queue. The browser loads the WebRTC module when you start or join a call.
+Chat renders timelines, the sidebar, directory pages, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles media, browser interaction, and the offline send queue. The browser loads the WebRTC module when you start or join a call.
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 16.3 MiB RSS after initial owner setup and peaked at 32.8 MiB. Directory and permissions HTML pages took 30 and 33 ms at p95. A substring search for one member out of 10,001 took 130 ms at p95. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.3.0 server used 17.3 MiB RSS after initial owner setup and peaked at 34.5 MiB. Directory and permissions HTML pages took 47 and 48 ms at p95. A directory substring search took 221 ms at p95, and the indexed mention picker and selective message search took 47 and 51 ms. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -126,6 +186,7 @@ The demo runs at [http://127.0.0.1:8080](http://127.0.0.1:8080) in a separate se
 
 ```sh
 python3 tests/http_flows.py
+python3 tests/notification_delivery.py
 npm ci
 npx playwright install chromium
 npm run test:browser
@@ -138,6 +199,6 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. To ve
 
 ## Release
 
-With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.2.0`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
+With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.3.0`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)
