@@ -1,5 +1,6 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=2";
+import { createPanels } from "/assets/chat/panels.js?v=3";
+import { bindMentions, configurePush, localDateTime, mentionPayload } from "/assets/chat/account.js";
 import { resizePanels } from "/assets/chat/layout.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -160,7 +161,7 @@ async function fragment(url, signal) {
       el.dateTime = date.toISOString();
       el.textContent = date.toLocaleString(undefined, {
         month: "short", day: "numeric",
-        ...(el.hasAttribute("data-clock") ? { hour: "numeric", minute: "2-digit" } : {}),
+        ...(el.hasAttribute("data-clock") ? { hour: "numeric", minute: "2-digit", ...clockOptions() } : {}),
       });
     }
     response.append(...slot.childNodes);
@@ -170,12 +171,42 @@ async function fragment(url, signal) {
   }
 }
 
+function clockOptions() {
+  const clock = state.data?.me?.clock;
+  return clock === "12" || clock === "24" ? { hour12: clock === "12" } : {};
+}
+
+function applyPreferences(me = {}) {
+  const root = document.documentElement;
+  if (me.theme && me.theme !== "device") setTheme(me.theme);
+  root.dataset.font = me.font || "default";
+  local.set("chat-font", root.dataset.font);
+  for (const [attr, key, fallback] of [
+    ["format", "format_toolbar", true], ["compact", "compact", false],
+    ["previews", "previews", true], ["unreadOnly", "unread_only", false],
+    ["railLabels", "rail_labels", true], ["motion", "reduced_motion", false],
+    ["contrast", "high_contrast", false],
+  ]) root.dataset[attr] = String(me[key] == null ? fallback : Boolean(me[key]));
+  $("[data-do=toggle-format]").setAttribute("aria-pressed", root.dataset.format);
+  $(".composer-hint").hidden = me.send_enter === 0;
+}
+
+function updateActivity(count = 0) {
+  const button = $("#activity-button"), badge = $("[data-activity-count]", button);
+  badge.hidden = !count;
+  badge.textContent = count > 99 ? "99+" : String(count);
+  button.setAttribute("aria-label", count ? `Activity, ${count > 99 ? "99+" : count} unread` : "Activity");
+  if (navigator.setAppBadge && count) navigator.setAppBadge(count).catch(() => {});
+  else if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+}
+
 function prepareTimeline(target) {
   for (const el of target.querySelectorAll("[data-time]:empty")) {
     const date = new Date(+el.dataset.time * 1000);
     el.textContent = date.toLocaleTimeString(undefined, {
       hour: "numeric",
       minute: "2-digit",
+      ...clockOptions(),
     });
     el.dateTime = date.toISOString();
   }
@@ -329,6 +360,8 @@ async function syncSidebar() {
   const data = state.data;
   const ws = state.workspace;
   const work = workspace();
+  applyPreferences(data.me);
+  updateActivity(data.activity_unread);
   const name = work?.name || "Chat";
   document.documentElement.dataset.accent = work?.color || "violet";
   $(".workspace-title span").textContent = name;
@@ -338,8 +371,8 @@ async function syncSidebar() {
   $("[data-do=analytics].rail-button").hidden = !isAdmin();
   $("[data-do=settings].rail-button").hidden = !isAdmin();
   const signature = JSON.stringify([ws, data.me, data.workspaces, data.role, data.sections, data.placements,
-    data.channels?.map(({ id, name, kind, initials, color, online, unread }) =>
-      [id, name, kind, initials, color, online > Date.now() / 1000 - 180, unread])]);
+    data.channels?.map(({ id, name, kind, initials, color, online, unread, presence, avatar_version }) =>
+      [id, name, kind, initials, color, online > Date.now() / 1000 - 180, unread, presence, avatar_version])]);
   if (signature === sidebarSignature) {
     if (sidebarRequest?.signature !== signature) sidebarRequest?.abort();
     return;
@@ -371,6 +404,23 @@ function refreshHeader() {
   const channel = selected();
   if (!channel) return;
   const dm = channel.kind === "dm";
+  $("#composer-area").hidden = !!channel.archived;
+  $("#archived-notice").hidden = !channel.archived;
+  $("#call-button").hidden = !!channel.archived;
+  const warning = $("#timezone-notice");
+  warning.hidden = true;
+  if (dm && !channel.group_dm && channel.timezone && state.data.me.timezone_warning !== 0) {
+    try {
+      const hour = +new Intl.DateTimeFormat("en-US", { timeZone: channel.timezone, hour: "numeric", hourCycle: "h23" }).format(new Date());
+      if (hour < 8 || hour >= 19) {
+        const local = new Intl.DateTimeFormat(undefined, {
+          timeZone: channel.timezone, hour: "numeric", minute: "2-digit", ...clockOptions(),
+        }).format(new Date());
+        warning.textContent = `It’s ${local} for ${channel.name}. You can schedule this message for later.`;
+        warning.hidden = false;
+      }
+    } catch {}
+  }
   $("#channel-name").textContent = channel.name;
   $("#channel-topic").textContent =
     (dm ? (channel.group_dm ? "Group message" : "Direct message") : channel.topic) || "Channel conversation";
@@ -452,14 +502,17 @@ async function showRecent() {
   }
 }
 
-function setUrl(push = true) {
+const viewNames = { dms: "dm", preferences: "preferences", search: "search", activity: "activity", scheduled: "scheduled", archived: "archived" };
+function setUrl(push = true, extra = {}) {
   if (push === null) return;
   const params = new URLSearchParams({ w: state.workspace, c: state.channel });
   const dm = state.view === "dms";
-  if (dm) params.set("view", "dm");
+  if (viewNames[state.view]) params.set("view", viewNames[state.view]);
+  for (const [key, value] of Object.entries(extra))
+    if (value) params.set(key, value);
   const target = `/?${params}`;
   if (target !== location.pathname + location.search)
-    history[push ? "pushState" : "replaceState"]({ chat: true, dmFromChat: dm && push }, "", target);
+    history[push ? "pushState" : "replaceState"]({ chat: true, dmFromChat: dm && (push || history.state?.dmFromChat) }, "", target);
 }
 
 async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
@@ -581,7 +634,6 @@ function showChat() {
 }
 function showPanel(nav, content, { history: updateHistory = true } = {}) {
   ++viewEpoch;
-  const fromDM = state.view === "dms";
   state.view = nav;
   chat.hidden = true;
   const panel = $("#panel-page");
@@ -594,8 +646,7 @@ function showPanel(nav, content, { history: updateHistory = true } = {}) {
     .querySelectorAll(".rail-button.active")
     .forEach((el) => el.classList.remove("active"));
   $(`.rail-button[data-do="${nav}"]`)?.classList.add("active");
-  if (nav === "dms" && updateHistory) setUrl();
-  else if (fromDM && nav !== "dms") setUrl(false);
+  if (viewNames[nav] && updateHistory) setUrl();
   const heading = $("h1", panel);
   if (heading) {
     document.title = `${heading.textContent} · ${workspace()?.name || "Chat"}`;
@@ -607,7 +658,12 @@ async function selectChannel(
   id,
   { push = true, jump = 0, thread = 0, force = false } = {},
 ) {
-  if (!state.data.channels?.some((channel) => channel.id === id)) return;
+  if (!state.data.channels?.some((channel) => channel.id === id)) {
+    const ws = state.workspace;
+    const [channel] = await api(`/w/${ws}/state?conversation=${id}`);
+    if (ws !== state.workspace || !channel) return;
+    state.data.channels.push({ ...channel, pinnedConversation: true });
+  }
   const returning = state.view !== "chat";
   const change = id !== state.channel || force;
   if (change) {
@@ -657,8 +713,14 @@ async function switchWorkspace(id, target = 0, push = true) {
   if (navigation !== workspaceNavigation) return;
   state.data = dataset;
   state.workspace = id;
-  const channel =
-    dataset.channels.find((row) => row.id === target) || dataset.channels[0];
+  if (target && !dataset.channels.some((row) => row.id === target)) {
+    try {
+      const [channel] = await api(`/w/${id}/state?conversation=${target}`);
+      if (channel) dataset.channels.push({ ...channel, pinnedConversation: true });
+    } catch (reason) { if (reason.status !== 404) throw reason; }
+    if (navigation !== workspaceNavigation) return;
+  }
+  const channel = dataset.channels.find((row) => row.id === target) || dataset.channels[0];
   const navigationReady = syncSidebar();
   if (channel) await selectChannel(channel.id, { push, force: true });
   else {
@@ -698,6 +760,15 @@ async function refreshWorkspace(ws, full) {
       );
   }
   if (ws !== state.workspace) return;
+  const previous = selected();
+  if (previous && !fresh.channels.some((row) => row.id === previous.id) && state.view === "chat") {
+    try {
+      const [channel] = await api(`/w/${ws}/state?conversation=${previous.id}`);
+      if (channel) fresh.channels.push({ ...channel, pinnedConversation: true });
+    } catch (reason) { if (reason.status !== 404) throw reason; }
+  }
+  if (ws !== state.workspace) return;
+  if (state.data.me.show_display !== fresh.me.show_display) state.timelineVersion = null;
   state.data = fresh;
   await syncSidebar();
   if (ws !== state.workspace) return;
@@ -733,10 +804,13 @@ async function openThread(id, jump = 0) {
   drawerOpen(true);
   $("#drawer-title").textContent = "Thread";
   detailsBody.replaceChildren(template("thread"));
-  $("#thread-form").addEventListener("submit", async (event) => {
+  const threadForm = $("#thread-form");
+  threadForm.hidden = !!selected()?.archived;
+  bindMentions(threadForm.elements.body, threadForm, fragment, path);
+  threadForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = event.currentTarget.elements.body;
-    const body = input.value.trim(),
+    const body = mentionPayload(input).trim(),
       thread = state.thread;
     if (!body) return;
     input.disabled = true;
@@ -777,7 +851,7 @@ async function upload(file, options = {}) {
   const args = new URLSearchParams({ nonce: nonce() });
   const form = new FormData();
   form.append("file", file, options.name || file.name || "Attachment");
-  let caption = options.caption ?? composer.value.trim();
+  let caption = options.caption ?? mentionPayload(composer).trim();
   const encoder = new TextEncoder();
   while (encoder.encode(caption).length > 3500)
     caption = caption.slice(0, Math.floor(caption.length * 0.84));
@@ -851,7 +925,7 @@ async function flushQueue() {
 }
 $("#composer").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const body = composer.value.trim();
+  const body = mentionPayload(composer).trim();
   if (!body || !state.channel) return;
   const current = {
     channel: state.channel,
@@ -895,6 +969,7 @@ $("#composer").addEventListener("submit", async (event) => {
     button.disabled = false;
   }
 });
+bindMentions(composer, $("#composer"), fragment, path);
 composer.addEventListener("input", () => {
   if (!state.editing) local.set(draftKey(), composer.value);
   composer.style.height = "";
@@ -902,7 +977,7 @@ composer.addEventListener("input", () => {
     Math.min(170, Math.max(58, composer.scrollHeight)) + "px";
 });
 composer.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.defaultPrevented && state.data?.me?.send_enter !== 0) {
     event.preventDefault();
     $("#composer").requestSubmit();
   }
@@ -1136,20 +1211,94 @@ const panels = createPanels({
   getChannel: selected,
   viewVersion: () => viewEpoch,
   setTheme,
+  setViewUrl: setUrl,
+  applyPreferences,
+  jumpToActivity,
   local,
   queued,
   queueKey,
 });
+
+async function jumpToActivity(data) {
+  if (+data.workspace !== state.workspace)
+    await switchWorkspace(+data.workspace, +data.chat);
+  await selectChannel(+data.chat, { jump: +data.result, thread: +data.thread });
+  await refreshState();
+}
+
+function schedule(field, thread = 0) {
+  if (!field || state.editing && !thread) return toast("Finish editing before scheduling a message.");
+  const body = mentionPayload(field).trim();
+  if (!body) return toast("Write a message first.");
+  const route = path(), quote = thread ? 0 : state.quote?.id || 0;
+  const fields = template("schedule-fields");
+  const sendAt = $("input", fields);
+  sendAt.value = localDateTime(Date.now() / 1000 + 3600);
+  sendAt.min = localDateTime(Date.now() / 1000);
+  const key = nonce();
+  return modalForm("Schedule message", fields, "Schedule send", async (data) => {
+    const due = Math.round(new Date(data.get("send_at")).getTime() / 1000);
+    await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
+    if (path() === route) {
+      field.value = "";
+      if (!thread) {
+        local.remove(draftKey());
+        clearContext();
+      }
+    }
+    toast("Message scheduled.");
+  });
+}
+
+function conversationAction(action, title, detail) {
+  const base = path(), id = state.channel;
+  return confirmAction(title, detail, title, async () => {
+    await api(base + "/details/" + action, {});
+    if (action === "hide" || action === "delete") {
+      const next = state.data.channels.find((row) => row.id !== id && !row.pinnedConversation && !row.archived);
+      if (next) await selectChannel(next.id, { force: true });
+      else {
+        state.channel = 0;
+        showPanel("chat", template("empty-workspace"));
+      }
+    }
+    await refreshState();
+    if (state.channel) await loadDetails();
+  });
+}
 
 const operations = {
   sidebar: () => sidebarOpen(!grid.classList.contains("side-open")),
   back: () => history.back(),
   forward: () => history.forward(),
   recent: showRecent,
-  theme: () =>
-    setTheme(
-      document.documentElement.dataset.theme === "dark" ? "light" : "dark",
-    ),
+  theme: async () => {
+    const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    setTheme(theme);
+    const me = await api("/account/appearance", { theme, font: state.data.me.font || "default" });
+    state.data.me = me;
+    applyPreferences(me);
+  },
+  "toggle-format": async () => {
+    const current = state.data.me;
+    const me = await api("/account/advanced", {
+      format_toolbar: current.format_toolbar === 0,
+      send_enter: current.send_enter !== 0, timezone_warning: current.timezone_warning !== 0,
+    });
+    state.data.me = me;
+    applyPreferences(me);
+  },
+  schedule: () => schedule(composer),
+  "schedule-reply": () => schedule($("#thread-form input"), state.thread),
+  "mark-read": async () => {
+    await api(path() + "/details/mark-read", {});
+    await refreshState();
+    toast("Conversation marked as read.");
+  },
+  "archive-chat": () => conversationAction("archive", "Archive channel", "Members can still search the history. Sending and calls are paused until restored."),
+  "restore-chat": () => conversationAction("restore", "Restore channel", "Members will be able to send messages and start calls again."),
+  "delete-chat": () => conversationAction("delete", "Delete channel", "Permanently remove the channel, its message history, and its attachments."),
+  "hide-chat": () => conversationAction("hide", "Close direct message", "It moves to Archived conversations until you reopen it or someone sends a new message."),
   chat: () => state.channel && selectChannel(state.channel, { push: false }),
   "cancel-dm": () => {
     if (history.state?.dmFromChat) history.back();
@@ -1173,19 +1322,21 @@ const operations = {
   emoji: () => emojiPicker(),
   "record-voice": () => recordMessage("voice"),
   "record-video": () => recordMessage("video"),
-  call: () =>
-    selected().room
-      ? runMeeting("join", selected().room)
-      : modalForm(
+  call: () => {
+    if (selected().room) return runMeeting("join", selected().room);
+    const fields = template("call-fields");
+    $("select", fields).value = state.data.me.call_mode || "video";
+    return modalForm(
           "Start a call",
-          template("call-fields"),
+          fields,
           "Start call",
           async (data) => {
             dialog.close();
             await runMeeting("start", data.get("mode")).catch(showError);
             return false;
           },
-        ),
+        );
+  },
   "join-call": () => selected().room && runMeeting("join", selected().room),
   "join-channel": async () => {
     await api(path() + "/details/join", {});
@@ -1201,6 +1352,7 @@ const operations = {
       popup("Install Chat", template("install"));
   },
   signout: async () => {
+    await configurePush(api, false).catch(() => {});
     await api("/auth/signout", {});
     location.replace("/login");
   },
@@ -1284,6 +1436,8 @@ document.addEventListener("click", async (event) => {
         );
       await api(path() + "/messages/" + data.action, { id, emoji: data.emoji });
       await afterWrite();
+      if (data.action === "follow" || data.action === "unfollow")
+        toast(data.action === "follow" ? "Following this thread." : "Unfollowed this thread.");
       if (data.action === "save")
         toast(
           target.classList.contains("marked")
@@ -1297,6 +1451,10 @@ document.addEventListener("click", async (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
+    if (!dialog.open && state.view === "search" && state.channel) {
+      event.preventDefault();
+      selectChannel(state.channel, { push: false }).catch(showError);
+    }
     if (dialog.open) {
       event.preventDefault();
       dialog.close();
@@ -1309,21 +1467,24 @@ document.addEventListener("keydown", (event) => {
     operations.search();
   }
 });
-window.addEventListener("popstate", async () => {
-  if (!initialized) return;
-  const params = new URLSearchParams(location.search);
-  const w = Number(params.get("w")) || state.workspace,
-    c = Number(params.get("c")) || state.channel;
-  try {
-    const dm = params.get("view") === "dm";
-    if (w !== state.workspace) await switchWorkspace(w, c, dm ? null : false);
-    else if (c) await selectChannel(c, { push: dm ? null : false });
-    else if (!dm && state.view === "dms") showPanel("chat", template("empty-workspace"));
-    if (dm) {
-      await panels.composeDM({ history: false });
-      setUrl(false);
-    }
-  } catch (error) { showError(error); }
+async function openLocation(params) {
+  const view = params.get("view"), m = +params.get("m"), t = +params.get("t");
+  const w = +params.get("w") || state.workspace, c = +params.get("c");
+  const options = { history: false };
+  if (w && w !== state.workspace) await switchWorkspace(w, c, view || m ? null : false);
+  else if (c && !view) await selectChannel(c, { push: false, jump: m, thread: t });
+  if (m && !view && state.channel === c && !state.timelineVersion?.anchored)
+    await selectChannel(c, { push: false, jump: m, thread: t });
+  if (view === "dm") await panels.composeDM(options);
+  else if (view === "activity") await panels.activity(false, options);
+  else if (view === "preferences") await panels.preferences(params.get("tab") || "profile", options);
+  else if (view === "search") await panels.search(params.get("q") || "", options);
+  else if (view === "scheduled") await panels.scheduled(options);
+  else if (view === "archived") await panels.archived(options);
+  setUrl(false, view === "preferences" ? { tab: params.get("tab") } : view === "search" ? { q: params.get("q") } : {});
+}
+window.addEventListener("popstate", () => {
+  if (initialized) openLocation(new URLSearchParams(location.search)).catch(showError);
 });
 function connectivity() {
   onlineLabel.hidden = navigator.onLine;
@@ -1341,18 +1502,17 @@ async function boot() {
   const ws =
     root.workspaces.find((w) => w.id === Number(openAt.get("w"))) ||
     root.workspaces[0];
-  if (ws) {
-    const dm = openAt.get("view") === "dm";
-    await switchWorkspace(ws.id, Number(openAt.get("c")), dm ? null : false);
-    if (dm) {
-      await panels.composeDM({ history: false });
-      setUrl(false);
-    }
-  }
+  if (ws) await switchWorkspace(ws.id, Number(openAt.get("c")), null);
   else {
     await syncSidebar();
     showPanel("chat", template("no-workspaces"));
   }
+  const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (detected && !root.me.timezone_manual && detected !== root.me.timezone) {
+    const me = await api("/account/detect-zone", { timezone: detected }).catch(() => null);
+    if (me) state.data.me = me;
+  }
+  await openLocation(openAt);
   initialized = true;
   connectivity();
   setInterval(() => {
@@ -1362,4 +1522,8 @@ async function boot() {
     }
   }, 2200);
 }
+navigator.serviceWorker?.addEventListener("message", (event) => {
+  if (event.data?.type === "chat-open-activity")
+    panels.activity().catch(showError);
+});
 boot().catch(showError);

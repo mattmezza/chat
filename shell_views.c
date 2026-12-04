@@ -15,8 +15,15 @@ void view_avatar(Buffer *b, Json *person, const char *presence)
     escape(b, str(person, "name"));
     buf(b, "\">");
     const char *initials = str(person, "initials");
-    escape(b, *initials ? initials : "?");
-    buf(b, "</span>%s</span>", presence ? "<span class=\"presence-indicator\"></span>" : "");
+    Id avatar_user = val(person,"avatar_user") ? val(person,"avatar_user") : val(person,"id");
+    Id version = val(person,"avatar_version");
+    if (avatar_user && version)
+        buf(b, "<img src=\"/avatars/%lld?v=%lld\" alt=\"\" loading=\"lazy\">", avatar_user, version);
+    else escape(b, *initials ? initials : "?");
+    buf(b, "</span>");
+    if (presence && strcmp(presence,"offline"))
+        buf(b, "<span class=\"presence-indicator %s\" aria-label=\"%s\" role=\"img\"></span>", presence,presence);
+    buf(b, "</span>");
 }
 
 static const char *channel_icon(Json *channel)
@@ -28,7 +35,7 @@ static void conversation_badge(Buffer *b, Json *channel)
 {
     if (strcmp(str(channel, "kind"), "dm")) view_icon(b, channel_icon(channel));
     else if (flag(channel, "group_dm")) view_icon(b, "users");
-    else view_avatar(b, channel, val(channel, "online") > (Id)time(NULL) - 180 ? "online" : NULL);
+    else view_avatar(b, channel, person_presence(channel,"online"));
 }
 
 static void nav_row(Buffer *b, Id ws, Json *channel)
@@ -37,7 +44,7 @@ static void nav_row(Buffer *b, Id ws, Json *channel)
     buf(b, "<a href=\"/?w=%lld&amp;c=%lld\" class=\"side-row%s\" data-channel=\"%lld\">",
         ws, id, unread ? " unread" : "", id);
     if (!strcmp(str(channel, "kind"), "dm"))
-        view_avatar(b, channel, val(channel, "online") > (Id)time(NULL) - 180 ? "online" : NULL);
+        view_avatar(b, channel, person_presence(channel,"online"));
     else view_icon(b, channel_icon(channel));
     buf(b, "<span>");
     escape(b, str(channel, "name"));
@@ -81,12 +88,20 @@ bare_response *view_sidebar(Context *c, Json *state)
     Buffer b = {0};
     Json *me = item(state, "me"), *ws = item(state, "workspaces");
     buf(&b, "<template data-slot=\"profile-toggle\">");
-    view_avatar(&b, me, "online");
+    view_avatar(&b, me, person_presence(me,"seen"));
     buf(&b, "</template><template data-slot=\"profile-label\"><b>");
     escape(&b, str(me, "name"));
     buf(&b, "</b><small>");
     escape(&b, str(me, "email"));
-    buf(&b, "</small></template><template data-slot=\"workspace-menu\"><div class=\"pop-profile\"><b>Workspaces</b></div>");
+    buf(&b, "</small>");
+    if ((!val(me,"status_until") || val(me,"status_until")>(Id)time(NULL)) && *str(me,"status_text")) {
+        buf(&b,"<small>");
+        escape(&b,str(me,"status_emoji"));
+        buf(&b," ");
+        escape(&b,str(me,"status_text"));
+        buf(&b,"</small>");
+    }
+    buf(&b, "</template><template data-slot=\"workspace-menu\"><div class=\"pop-profile\"><b>Workspaces</b></div>");
     for (size_t i = 0; i < view_count(ws); ++i) {
         Json *work = view_row(ws, i);
         Id id = val(work, "id");
@@ -236,7 +251,7 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     for (size_t i = 0; i < view_count(people); i++) {
         Json *p = view_row(people, i);
         buf(&b, "<div class=\"drawer-user\">");
-        view_avatar(&b, p, val(p, "seen") > (Id)time(NULL) - 180 ? "online" : NULL);
+        view_avatar(&b, p, person_presence(p,"seen"));
         buf(&b, "<b>");
         escape(&b, str(p, "name"));
         buf(&b, "%s</b><small>%s</small></div>", val(p, "id") == c->actor->id ? " (you)" : "",
@@ -247,7 +262,14 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     else if (!dm && !guest && !flag(channel, "joined")) drawer_link(&b, "plus", "Join channel", "join-channel", NULL);
     else if (members > (Id)view_count(people)) drawer_link(&b, "users", "View members", "channel-members", NULL);
     buf(&b, "</section><section class=\"drawer-block\"><h3>Conversation</h3>");
-    drawer_link(&b, "folder-open", "Move to section", "move-channel", NULL);
+    if (!val(channel,"archived"))
+        drawer_link(&b, "folder-open", "Move to section", "move-channel", NULL);
+    drawer_link(&b, "check", "Mark conversation as read", "mark-read", NULL);
+    if (dm) drawer_link(&b,"x","Close direct message","hide-chat",NULL);
+    else if (manage && val(channel,"archived")) {
+        drawer_link(&b,"rotate-ccw","Restore channel","restore-chat",NULL);
+        if (admin(c)) drawer_link(&b,"trash","Delete channel","delete-chat",NULL);
+    } else if (manage) drawer_link(&b,"folder-open","Archive channel","archive-chat",NULL);
     if (manage) {
         char url[100];
         snprintf(url, sizeof(url), "/w/%lld/c/%lld/export", c->workspace, c->channel);

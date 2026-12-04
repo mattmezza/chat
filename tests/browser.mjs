@@ -148,7 +148,7 @@ try {
 
     await owner.locator('#top-search').click();
     await owner.getByRole('searchbox').fill('Browser quote');
-    await owner.locator('#dialog [data-result]').first().waitFor(timeout);
+    await owner.locator('#panel-page [data-result]').first().waitFor(timeout);
     await owner.keyboard.press('Escape');
     assert.equal(await owner.locator('#dialog').evaluate(dialog=>dialog.open),false);
     await owner.locator('.top-right > [data-do=theme]').click();

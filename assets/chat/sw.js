@@ -1,4 +1,4 @@
-const SHELL = "chat-shell-v3";
+const SHELL = "chat-shell-v4";
 const files = [
   "/offline",
   "/manifest.webmanifest",
@@ -6,9 +6,12 @@ const files = [
   "/assets/htmx.js",
   "/assets/alpine.js",
   "/assets/chat/theme.js",
-  "/assets/chat/app.js?v=3",
+  "/assets/chat/app.js?v=4",
   "/assets/chat/layout.js",
-  "/assets/chat/panels.js?v=2",
+  "/assets/chat/panels.js?v=3",
+  "/assets/chat/account.js",
+  "/assets/chat/geist.woff2",
+  "/assets/chat/geist-mono.woff2",
   "/assets/chat/register.js",
   "/assets/chat/login.js",
   "/assets/chat/icon-192.png",
@@ -64,4 +67,31 @@ self.addEventListener("fetch", (event) => {
       })(),
     );
   }
+});
+
+self.addEventListener("push", (event) => {
+  const data = event.data?.json() || {};
+  const count = Number(data.count) || 0;
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(data.title || "Chat", {
+      body: data.body || "You have unread activity.",
+      icon: "/assets/chat/icon-192.png", badge: "/assets/chat/icon-192.png",
+      tag: "chat-activity", renotify: false,
+    }),
+    count && self.navigator.setAppBadge ? self.navigator.setAppBadge(count).catch(() => {}) : Promise.resolve(),
+  ]));
+});
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = new URL("/?view=activity", self.location.origin).href;
+  event.waitUntil((async () => {
+    for (const client of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) {
+      const existing = new URL(client.url);
+      if (existing.origin === self.location.origin && existing.pathname === "/") {
+        client.postMessage({ type: "chat-open-activity" });
+        return client.focus();
+      }
+    }
+    return self.clients.openWindow(url);
+  })());
 });

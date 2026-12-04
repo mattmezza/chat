@@ -1,8 +1,10 @@
+import { configurePush, localDateTime } from "/assets/chat/account.js";
+
 export function createPanels(ui) {
   const {
     $, api, fragment, template, toast, popup, openDialog, bindForm, confirmAction,
     showPanel, selectChannel, switchWorkspace, refresh, loadDetails,
-    workspacePath, path, getState, getChannel, viewVersion, setTheme, local, queued, queueKey,
+    workspacePath, path, getState, getChannel, viewVersion, setTheme, local, queued, queueKey, applyPreferences, setViewUrl, jumpToActivity,
   } = ui;
   const panel = $("#panel-page");
   const dialog = $("#dialog");
@@ -128,6 +130,7 @@ export function createPanels(ui) {
         $(".icon:last-child", button).classList.toggle("i-check", selected);
       }
       submit.disabled = !picked.size;
+      $("[data-pick-count]", form).textContent = picked.size ? `${picked.size} selected` : "No recipients selected";
     };
     memberBrowser($("[data-browser]", form), sync);
     form.onclick = (event) => {
@@ -195,19 +198,22 @@ export function createPanels(ui) {
     };
   }
 
-  async function search() {
+  async function search(initial = "", options) {
     if (!getState().workspace) return;
-    const root = await dialogView("search");
-    if (!root) return;
-    const field = $("input", root), results = $("#search-result", root), base = workspacePath();
+    const base = workspacePath();
+    if (!await page("search", url(base + "/panels/search"), options)) return;
+    const field = $("input[type=search]", panel), results = $("#search-result", panel);
+    field.value = initial;
+    field.focus();
     let pending, timer;
     async function load(more) {
       pending?.abort();
       const current = new AbortController();
       pending = current;
       const q = field.value.trim();
+      if (!more) setViewUrl(false, { q });
       const content = await fragment(insights("search", { q, before: more?.dataset.more || 0 }, base), current.signal);
-      if (current.signal.aborted || !dialog.open || !results.isConnected || field.value.trim() !== q) return;
+      if (current.signal.aborted || !results.isConnected || field.value.trim() !== q) return;
       if (more) more.replaceWith(content);
       else results.replaceChildren(content);
     }
@@ -216,8 +222,69 @@ export function createPanels(ui) {
       clearTimeout(timer);
       timer = setTimeout(() => load().catch(error), 170);
     };
+    panel.onsubmit = (event) => {
+      event.preventDefault();
+      clearTimeout(timer);
+      load().catch(error);
+    };
+    panel.onclick = (event) => {
+      const chip = event.target.closest("[data-search-filter]");
+      if (!chip) return;
+      field.value = (field.value.trim() ? field.value.trim() + " " : "") + chip.dataset.searchFilter;
+      field.focus();
+      field.dispatchEvent(new Event("input"));
+    };
     followResults(results, "search", load);
     await load().catch(error);
+  }
+
+  async function activity(unread = false, options) {
+    if (!await page("activity", url("/activity", { unread: +unread }), options)) return;
+    panel.onclick = async (event) => {
+      const btn = event.target.closest("[data-activity-filter],[data-activity-read],[data-activity-more],[data-activity-id]");
+      if (!btn || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      event.preventDefault();
+      try {
+        if (btn.dataset.activityId) {
+          await api("/activity", { id: +btn.dataset.activityId });
+          await jumpToActivity(btn.dataset);
+        } else if ("activityFilter" in btn.dataset) {
+          await activity(btn.dataset.activityFilter === "1", { history: false });
+        } else if (btn.dataset.activityMore) {
+          btn.replaceWith(await fragment(url("/activity", { unread: +unread, before: btn.dataset.activityMore })));
+        } else {
+          await api("/activity", { id: 0 });
+          await refresh();
+          await activity(unread, { history: false });
+        }
+      } catch (reason) { error(reason); }
+    };
+  }
+
+  async function scheduled(options) {
+    const base = workspacePath();
+    if (!await page("scheduled", url(base + "/scheduled"), options)) return;
+    panel.onclick = (event) => {
+      const btn = event.target.closest("[data-cancel-scheduled]");
+      if (!btn) return;
+      confirmAction("Cancel scheduled message", "The message will be removed from the queue.", "Cancel message", async () => {
+        await api(base + "/scheduled", { id: +btn.dataset.cancelScheduled });
+        await scheduled({ history: false });
+      });
+    };
+  }
+
+  async function archived(options) {
+    const route = workspacePath() + "/panels/archived";
+    if (!await page("archived", url(route), options)) return;
+    panel.onclick = async (event) => {
+      const btn = event.target.closest("[data-archived-open],[data-archive-after]");
+      if (!btn) return;
+      try {
+        if (btn.dataset.archivedOpen) await selectChannel(+btn.dataset.archivedOpen);
+        else btn.replaceWith(await fragment(url(route, { after: btn.dataset.archiveAfter })));
+      } catch (reason) { error(reason); }
+    };
   }
 
   async function resultPage(type) {
@@ -245,7 +312,19 @@ export function createPanels(ui) {
   async function manageMembers(view, params, update) {
     const root = await dialogView(view, params);
     if (!root) return;
-    const browsers = [...root.querySelectorAll("[data-browser]")].map((el) => memberBrowser(el));
+    const browsers = [];
+    for (const memberRoot of root.querySelectorAll("[data-browser]")) {
+      const details = memberRoot.closest(".membership-add");
+      if (details) {
+        const load = () => {
+          if (!details.open) return;
+          browsers.push(memberBrowser(memberRoot));
+          details.dataset.loaded = "";
+          details.removeEventListener("toggle", load);
+        };
+        details.addEventListener("toggle", load);
+      } else browsers.push(memberBrowser(memberRoot));
+    }
     async function change(button, action, user, manager) {
       button.disabled = true;
       try { await update(action, user, manager); }
@@ -312,37 +391,118 @@ export function createPanels(ui) {
     };
   }
 
-  async function preferences() {
-    const root = !navigator.onLine ? popup("Preferences", template("offline-preferences")) :
-      await dialogView("preferences", {}, async (fields) => {
-      await wsAction("profile", { name: fields.get("name") });
-      setTheme(fields.get("theme"));
-      await refresh();
+  async function preferences(tab = "profile", options) {
+    if (!await page("preferences", "/preferences/" + tab, options)) return;
+    setViewUrl(false, { tab });
+    const send = async (which, payload) => {
+      const profile = await api("/account/" + which, payload);
+      getState().data.me = profile;
+      applyPreferences(profile);
       toast("Preferences saved.");
-    });
-    if (!root) return;
-    const theme = $("select[name=theme]", root);
-    if (theme) theme.value = local.get("chat-theme", "light");
-    const outbox = $("[data-outbox]", root);
-    function list() {
-      const pending = queued();
-      outbox.replaceChildren();
-      if (!pending.length) return;
+      await refresh();
+      await preferences(tab, { history: false });
+    };
+    for (const field of panel.querySelectorAll("[data-date-value]"))
+      if (+field.dataset.dateValue) field.value = localDateTime(+field.dataset.dateValue);
+    panel.onclick = async (event) => {
+      const btn = event.target.closest("[data-preference-tab],[data-push],[data-clear-status],[data-avatar-remove]");
+      if (!btn) return;
+      try {
+        if (btn.dataset.preferenceTab) await preferences(btn.dataset.preferenceTab, { history: false });
+        else if (btn.dataset.push) {
+          await configurePush(api, btn.dataset.push === "on");
+          toast(btn.dataset.push === "on" ? "Push enabled on this device." : "Push disabled on this device.");
+        } else if ("clearStatus" in btn.dataset) await send("status", { emoji: "", status: "", until: 0 });
+        else await send("avatar-remove", {});
+      } catch (reason) { error(reason); }
+    };
+    panel.onchange = async (event) => {
+      const field = event.target;
+      if (field.name === "expiry") {
+        field.form.elements.expires.disabled = field.value !== "custom";
+        field.form.elements.expires.required = field.value === "custom";
+      }
+      if ("avatarUpload" in field.dataset && field.files[0]) {
+        try {
+          await api("/profile/avatar", field.files[0]);
+          await refresh();
+          await preferences(tab, { history: false });
+        } catch (reason) { error(reason); }
+      }
+    };
+    panel.onsubmit = async (event) => {
+      const form = event.target.closest("[data-account]");
+      if (!form) return;
+      event.preventDefault();
+      const which = form.dataset.account;
+      const data = Object.fromEntries(new FormData(form));
+      for (const input of form.querySelectorAll("input[type=checkbox]")) data[input.name] = input.checked;
+      if (which === "status")
+        data.until = data.expiry === "custom" ? Math.round(new Date(data.expires).getTime() / 1000) :
+          (+data.expiry ? Math.round(Date.now() / 1000) + +data.expiry : 0);
+      if (which === "notifications") data.paused_until = data.pause ? Math.round(new Date(data.pause).getTime() / 1000) : 0;
+      const submit = $(":scope button:not([type=button]):last-of-type", form);
+      if (submit) submit.disabled = true;
+      try { await send(which, data); }
+      catch (reason) { error(reason); }
+      finally { if (submit) submit.disabled = false; }
+    };
+    const outbox = $("[data-outbox]", panel);
+    if (outbox && queued().length) {
       const layout = template("outbox");
-      for (const job of pending) {
+      for (const job of queued()) {
         const row = template("outbox-row");
         $("[data-job-text]", row).textContent = job.message.body.slice(0, 100) + (job.failed ? " · Needs attention" : "");
-        $("[data-copy-job]", row).onclick = () => navigator.clipboard.writeText(job.message.body)
-          .then(() => toast("Message copied."), error);
-        $("[data-drop-job]", row).onclick = () => {
+        $("[data-copy-job]", row).onclick = () => navigator.clipboard.writeText(job.message.body).then(() => toast("Message copied."), error);
+        $("[data-drop-job]", row).onclick = (event) => {
           local.set(queueKey(), JSON.stringify(queued().filter((item) => item.message.nonce !== job.message.nonce)));
-          list();
+          event.currentTarget.closest("p").remove();
         };
         $(".data-box", layout).append(row);
       }
       outbox.append(layout);
     }
-    list();
+  }
+
+  async function bots(selected = 0, after = 0) {
+    const base = workspacePath() + "/bots";
+    if (!await page("settings", url(base, { bot: selected, after }))) return;
+    async function change(action, data) {
+      const result = await api(base, { action, ...data });
+      await bots(result.id, after);
+      if (result.token) {
+        const content = template("secret");
+        $("p", content).textContent = "Copy this token now. Chat only stores its hash.";
+        $("span", content).textContent = "Bot bearer token";
+        $("input", content).value = result.token;
+        $("[data-copy-secret]", content).onclick = () => navigator.clipboard.writeText(result.token).then(() => toast("Copied."), error);
+        popup("Bot token", content);
+      }
+    }
+    panel.onclick = async (event) => {
+      const btn = event.target.closest("[data-bot-select],[data-bot-action],[data-bot-after]");
+      if (!btn) return;
+      const data = btn.dataset;
+      try {
+        if (data.botSelect) await bots(+data.botSelect, after);
+        else if ("botAfter" in data) await bots(0, +data.botAfter);
+        else if (data.botAction === "revoke") await change("revoke", { id: +data.botId, channel: +data.botChannel });
+        else {
+          const rotate = data.botAction === "rotate";
+          confirmAction(rotate ? "Rotate bot token" : "Disable bot token", "The current token will immediately stop working.",
+            rotate ? "Rotate token" : "Disable token", () => change(data.botAction, { id: +data.botId }));
+        }
+      } catch (reason) { error(reason); }
+    };
+    panel.onsubmit = async (event) => {
+      const form = event.target;
+      if (!form.dataset.botForm) return;
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        await change(form.dataset.botForm, { name: data.get("name"), id: +form.dataset.botId || 0, channel: +data.get("channel") });
+      } catch (reason) { error(reason); }
+    };
   }
 
   async function settings(tab = "general") {
@@ -469,9 +629,9 @@ export function createPanels(ui) {
   }
 
   return {
-    composeDM,
+    composeDM, search, preferences, activity, archived, scheduled,
     actions: {
-      search, people, dms: () => composeDM(),
+      search: () => search(), activity: () => activity(), archived: () => archived(), scheduled: () => scheduled(), people, dms: () => composeDM(),
       saved: () => resultPage("saved"),
       threads: () => resultPage("threads"),
       "new-channel": () => channelForm(false),
@@ -504,8 +664,10 @@ export function createPanels(ui) {
       },
       analytics: () => analytics(),
       "channel-analytics": () => analytics("channel"),
-      preferences,
+      preferences: () => preferences(),
+      status: () => preferences("profile").then(() => $("[data-account=status] input", panel)?.focus()),
       settings: () => settings(),
+      bots: () => bots(),
       "new-workspace": () => dialogView("new-workspace", {}, async (data) => {
         const result = await wsAction("workspace", { name: data.get("name") });
         await switchWorkspace(result.id);
