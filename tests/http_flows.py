@@ -97,6 +97,8 @@ def run(base, database):
     assert len(guest.call(endpoint+"/state")["channels"]) == 1
     guest.call(f"{endpoint}/c/{private}/timeline",code=404)
     member.call(f"{endpoint}/c/{private}/timeline",code=404)
+    assert b"Restricted" not in member.call(endpoint+"/channels?filter=private")
+    assert b"Restricted" in owner.call(endpoint+"/channels?q=Restricted")
     outsider.call(endpoint+"/state",code=401)
     member.settings(ws,"retention",{"days":1},code=403)
     member.settings(ws,"channel",{"name":"member-lab","topic":""})
@@ -116,6 +118,8 @@ def run(base, database):
     recents="/recent-chats?"+parse.urlencode({"channels":json.dumps([dm,private,general])})
     assert [int(i) for i in re.findall(rb'data-channel="(\d+)"', owner.call(recents))] == [dm,private,general]
     assert [int(i) for i in re.findall(rb'data-channel="(\d+)"', guest.call(recents))] == [general]
+    assert [int(i) for i in re.findall(rb'data-channel="(\d+)"', guest.call(endpoint+"/channels"))] == [general]
+    assert f'data-channel="{dm}"'.encode() not in owner.call(endpoint+"/channels")
     outsider.call(recents,code=401)
     owner.call("/recent-chats?channels=broken",code=400)
 
@@ -233,6 +237,7 @@ def run(base, database):
     assert all(row["id"]!=group_dm for row in unrelated_admin.call(endpoint+"/insights/workspace")["channels"])
     assert not unrelated_admin.call(endpoint+"/insights/search?q=Private%20group%20fixture")["messages"]
     assert all(row["id"]!=group_dm for row in unrelated_admin.call(endpoint+"/state")["channels"])
+    assert b"planning-group" not in unrelated_admin.call(endpoint+"/channels?filter=private")
 
 
     room=owner.call(chat+"/meeting/start",{"peer":"a"*32,"mode":"voice"})["room"]
@@ -255,6 +260,14 @@ def run(base, database):
         conn.execute("INSERT INTO members(workspace_id,user_id,role) SELECT ?,id,'member' FROM users WHERE id>=?",(ws,last))
         conn.execute("INSERT INTO channel_members(channel_id,user_id) SELECT ?,user_id FROM members WHERE workspace_id=? AND user_id>=?",(general,ws,last))
         conn.execute("INSERT INTO group_members(group_id,user_id) SELECT ?,user_id FROM members WHERE workspace_id=? AND user_id>=?",(group_id,ws,last))
+        conn.executemany("INSERT INTO channels(workspace_id,name,topic,kind) VALUES(?,?,'Directory batch','public')",
+                         ((ws, f"directory-{i:02d}") for i in range(41)))
+    channel_directory=endpoint+"/channels?q=Directory+batch&filter=public"
+    first=owner.call(channel_directory)
+    assert len(re.findall(rb'data-channel="(\d+)"', first))==40
+    cursor=int(re.search(rb'data-next="(\d+)"', first)[1])
+    assert cursor and b"directory-40" in owner.call(channel_directory+f"&after={cursor}")
+    assert b"No matching channels." in owner.call(endpoint+"/channels?q=Directory+batch&filter=joined")
     state=owner.call(endpoint+"/state")
     assert "people" not in state
     base_settings=owner.call(endpoint+"/insights/settings")
@@ -278,6 +291,8 @@ def run(base, database):
     guest.call(endpoint+"/dialogs/invite?fragment=1",code=403)
     assert b'data-slot="sidebar-groups"' in owner.call(endpoint+"/state?fragment=1")
     assert b'id="new-dm"' in owner.call(endpoint+"/panels/dm?fragment=1")
+    assert b"Browse channels</h1>" in owner.call(endpoint+"/panels/channels")
+    assert b"People</h1>" in owner.call(endpoint+"/panels/people")
     assert b'data-member-page' in owner.call(endpoint+"/members/permissions?fragment=1")
     assert b'data-slot="drawer-body"' in owner.call(f"{endpoint}/c/{general}/details/details?fragment=1")
     member.call(endpoint+f"/members/group?target={group_id}",code=403)
@@ -286,6 +301,11 @@ def run(base, database):
     assert profile["display_name"]=="Atlas" and profile["name"]=="Member Two"
     assert b"Geist and Geist Mono" in member.call("/preferences/appearance")
     assert member.call("/account/appearance",{"theme":"dark","font":"geist","accent":"ocean"})["accent"]=="ocean"
+    appearance=member.call("/account/appearance",{"theme":"dark","font":"geist","accent":"plum","gradient":True})
+    assert appearance["accent"]=="plum" and appearance["gradient"]==1
+    assert member.call("/account/appearance",{"theme":"light","font":"geist"})["gradient"]==1
+    assert member.call("/state")["me"]["accent"]=="plum"
+    assert owner.call("/state")["me"]["gradient"]==0
     assert owner.call("/state")["me"]["accent"]=="workspace"
     member.call("/account/messages",{"show_display":True,"previews":True})
     member.call("/account/presence",{"presence":"away"})
@@ -314,6 +334,7 @@ def run(base, database):
     stranger_chat=f"{endpoint}/c/{contact_channel}"
     assert b"Atlas" in owner.call(stranger_chat+"/mentions?q=Atlas")
     assert all(text in owner.call(f"{endpoint}/profiles/{mid}") for text in (b"Atlas",b"Engineer",b"Message"))
+    assert b'<h1 tabindex="-1">Atlas</h1>' in owner.call(f"{endpoint}/profiles/{mid}?screen=1")
     private_mention=owner.call(stranger_chat+"/messages/send",{"body":"Contact @Atlas."})["id"]
     assert b'data-do="mention-profile"' in owner.call(stranger_chat+f"/timeline?around={private_mention}")
     assert not activity(member,private_mention)

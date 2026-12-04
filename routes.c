@@ -124,6 +124,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/profiles/{user}", BARE_SESSION, contact_profile),
     ROUTE(BARE_GET, "/w/{workspace}/scheduled/{scheduled}", BARE_SESSION, scheduled_edit_fields),
     ROUTE(BARE_GET, "/w/{workspace}/panels/{view}", BARE_SESSION, view_panel),
+    ROUTE(BARE_GET, "/w/{workspace}/channels", BARE_SESSION, view_channel_directory),
     ROUTE(BARE_GET, "/w/{workspace}/dialogs/{view}", BARE_SESSION, view_dialog),
 #ifdef BARE_DEV
     ROUTE(BARE_GET, "/__bare/reload.js", BARE_PUBLIC, app_dev_script),

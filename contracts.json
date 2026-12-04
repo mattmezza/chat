@@ -67,7 +67,7 @@
       },
       "emoji": {
         "type": "text",
-        "max": 32,
+        "max": 64,
         "required": false
       }
     }

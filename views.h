@@ -16,6 +16,7 @@ void view_browser(Buffer *, const Context *, const char *view, Id target, const 
 bare_response *view_members(Context *, Json *, const char *, bool, Id);
 bare_response *view_insights(Context *, Json *, const char *, Id days);
 bare_response *view_panel(bare_request *);
+bare_response *view_channel_directory(bare_request *);
 bare_response *view_dialog(bare_request *);
 bare_response *view_sidebar(Context *, Json *state);
 bare_response *view_recent_chats(bare_request *);

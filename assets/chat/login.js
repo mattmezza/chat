@@ -1,5 +1,10 @@
 const form = document.querySelector("#login-form");
 const error = document.querySelector("#login-error");
+const requested = new URLSearchParams(location.search).get("next");
+const next = requested?.startsWith("/?") ? requested : "/";
+document.querySelector("a.login-sso")?.addEventListener("click", () => {
+  try { sessionStorage.setItem("chat-signin-return", next); } catch {}
+});
 if (form.elements.invite.value) {
   const existing = document.createElement("button");
   existing.className = "login-sso";
@@ -30,7 +35,7 @@ form.addEventListener("submit", async (event) => {
       body: JSON.stringify(Object.fromEntries(new FormData(form))),
     });
     if (!response.ok) throw Error((await response.json()).error);
-    location.replace("/");
+    location.replace(next);
   } catch (reason) {
     error.textContent = reason.message;
     error.hidden = false;

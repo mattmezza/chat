@@ -21,8 +21,9 @@ void view_avatar(Buffer *b, Json *person, const char *presence)
         buf(b, "<img src=\"/avatars/%lld?v=%lld\" alt=\"\" loading=\"lazy\">", avatar_user, version);
     else escape(b, *initials ? initials : "?");
     buf(b, "</span>");
-    if (presence && strcmp(presence,"offline"))
-        buf(b, "<span class=\"presence-indicator %s\" aria-label=\"%s\" role=\"img\"></span>", presence,presence);
+    if (presence)
+        buf(b, "<span class=\"presence-indicator %s\" title=\"%s\" aria-label=\"%s\" role=\"img\"></span>",
+            presence,presence,presence);
     buf(b, "</span>");
 }
 
@@ -43,12 +44,21 @@ static void nav_row(Buffer *b, Id ws, Json *channel)
     Id id = val(channel, "id"), unread = val(channel, "unread");
     buf(b, "<a href=\"/?w=%lld&amp;c=%lld\" class=\"side-row%s\" data-channel=\"%lld\">",
         ws, id, unread ? " unread" : "", id);
-    if (!strcmp(str(channel, "kind"), "dm"))
-        view_avatar(b, channel, person_presence(channel,"online"));
+    bool dm = !strcmp(str(channel, "kind"), "dm"), group = flag(channel, "group_dm");
+    if (dm) conversation_badge(b, channel);
     else view_icon(b, channel_icon(channel));
-    buf(b, "<span>");
+    buf(b, "<span class=\"side-label\">");
     escape(b, str(channel, "name"));
     buf(b, "</span>");
+    const char *emoji = str(channel, "status_emoji");
+    Id until = val(channel, "status_until");
+    if (dm && !group && *emoji && (!until || until > (Id)time(NULL))) {
+        buf(b, "<span class=\"side-status\" title=\"");
+        escape(b, str(channel, "status_text"));
+        buf(b, "\">");
+        escape(b, emoji);
+        buf(b, "</span>");
+    }
     if (unread > 99) buf(b, "<span class=\"count\">99+</span>");
     else if (unread) buf(b, "<span class=\"count\">%lld</span>", unread);
     buf(b, "</a>");
@@ -76,8 +86,7 @@ static void section(Buffer *b, Id ws, const char *name, const char *key, Json *c
         nav_row(b, ws, view_row(channels, i));
     if (custom && !view_count(channels))
         buf(b, "<small class=\"loading-label\">Move a channel here from its details.</small>");
-    if (!custom && op)
-        view_button(b, "data-do", op, "side-add", "plus", dm ? "New message" : "Add channels");
+    if (dm) view_button(b, "data-do", op, "side-add", "plus", "New message");
     buf(b, "</div></section>");
 }
 
@@ -259,11 +268,13 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     buf(&b, " %s</div></div><section class=\"drawer-block\"><h3>Members <small>%lld</small></h3>", kind, members);
     for (size_t i = 0; i < view_count(people); i++) {
         Json *p = view_row(people, i);
-        buf(&b, "<div class=\"drawer-user\">");
+        Id user = val(p,"id");
+        buf(&b, "<a class=\"drawer-user\" href=\"/?w=%lld&amp;c=%lld&amp;view=profile&amp;user=%lld\" "
+                "data-do=\"profile\" data-user=\"%lld\">", c->workspace,c->channel,user,user);
         view_avatar(&b, p, person_presence(p,"seen"));
         buf(&b, "<b>");
         escape(&b, str(p, "name"));
-        buf(&b, "%s</b><small>%s</small></div>", val(p, "id") == c->actor->id ? " (you)" : "",
+        buf(&b, "%s</b><small>%s</small></a>", user == c->actor->id ? " (you)" : "",
             flag(p, "manager") ? "Manager" : !strcmp(str(p, "role"), "guest") ? "Guest" : "");
     }
     if (!view_count(people)) buf(&b, "<p class=\"form-caption\">No members yet.</p>");

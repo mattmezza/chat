@@ -9,13 +9,26 @@
 #include <time.h>
 #include <unistd.h>
 
+const char *const chat_palettes[][2] = {
+    {"violet", "Violet"}, {"ocean", "Ocean"}, {"rose", "Rose"}, {"forest", "Forest"},
+    {"plum", "Plum"}, {"teal", "Teal"}, {"amber", "Amber"}, {"slate", "Slate"},
+};
+const size_t chat_palette_count = sizeof(chat_palettes) / sizeof(*chat_palettes);
+
+bool valid_palette(const char *name)
+{
+    for (size_t i = 0; i < chat_palette_count; i++)
+        if (!strcmp(name, chat_palettes[i][0])) return true;
+    return false;
+}
+
 Json *account_profile(sqlite3 *db, Id user)
 {
     Json *list = rows(db, "SELECT u.id,u.name,u.email,u.initials,u.color,u.first_name,u.last_name,u.display_name,"
         "u.job_title,u.status_text,u.status_emoji,u.status_until,u.presence,u.timezone,u.timezone_manual,u.avatar_version,"
         "coalesce((SELECT max(seen) FROM members WHERE user_id=u.id),0) seen,"
         "p.theme,p.font,coalesce(p.accent,'workspace') accent,p.show_display,p.format_toolbar,p.compact,p.previews,"
-        "p.unread_only,p.rail_labels,p.clock,"
+        "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
         "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview "
         "FROM users u LEFT JOIN user_preferences p ON p.user_id=u.id WHERE u.id=?", "i", user);
@@ -61,9 +74,11 @@ static bool update_settings(Context *c, Json *p, const char *tab)
         const char *theme = str(p, "theme"), *font = str(p, "font"), *accent = str(p, "accent");
         return one_of(theme, (const char *const[]){"light","dark","system","device",NULL}) &&
             one_of(font, (const char *const[]){"default","geist",NULL}) &&
-            (!item(p, "accent") || one_of(accent, (const char *const[]){"workspace","violet","ocean","rose","forest",NULL})) &&
-            run_sql(c->db, "UPDATE user_preferences SET theme=?,font=?,accent=coalesce(nullif(?,''),accent) WHERE user_id=?",
-                "sssi", theme, font, accent, me);
+            (!item(p, "accent") || !strcmp(accent, "workspace") || valid_palette(accent)) &&
+            (!item(p, "gradient") || json_object_is_type(item(p, "gradient"), json_type_boolean)) &&
+            run_sql(c->db, "UPDATE user_preferences SET theme=?,font=?,accent=coalesce(nullif(?,''),accent),"
+                           "gradient=coalesce(nullif(?,-1),gradient) WHERE user_id=?",
+                "sssii", theme, font, accent, item(p, "gradient") ? (Id)flag(p, "gradient") : (Id)-1, me);
     }
     if (!strcmp(tab, "messages"))
         return run_sql(c->db, "UPDATE user_preferences SET show_display=?,compact=?,previews=? WHERE user_id=?",
@@ -135,7 +150,7 @@ bare_response *account_write(bare_request *r)
     } else if (!strcmp(tab, "status")) {
         const char *emoji = str(p,"emoji"), *status = str(p,"status");
         Id now = time(NULL), until = val(p,"until");
-        success = optional_text(emoji,32) && optional_text(status,120) &&
+        success = optional_text(emoji,64) && optional_text(status,120) &&
             (!until || (until>now && until<=now+366*86400LL)) &&
             run_sql(c.db, "UPDATE users SET status_emoji=?,status_text=?,status_until=nullif(?,0) WHERE id=?",
                 "ssii", emoji,status,until,me);
@@ -270,7 +285,7 @@ static void choices(Buffer *b, const char *name, const char *label, const char *
 static void status_editor(Buffer *b, Json *p)
 {
     buf(b,"<section class=\"preference-card\"><h3>Status and availability</h3><form class=\"form-stack\" data-account=\"status\"><div class=\"status-fields\">");
-    field(b,"Emoji","emoji",str(p,"status_emoji"),"maxlength=\"16\" placeholder=\"☕\"");
+    field(b,"Emoji","emoji",str(p,"status_emoji"),"maxlength=\"32\" placeholder=\"☕\"");
     field(b,"Status","status",str(p,"status_text"),"maxlength=\"120\" placeholder=\"What are you up to?\"");
     buf(b,"</div><div class=\"status-suggestions\" aria-label=\"Suggested status emoji\">");
     const char *emoji[]={"💬","📅","☕","🎧","🌴","🏠","🤒"};
@@ -278,6 +293,7 @@ static void status_editor(Buffer *b, Json *p)
     for (size_t i=0;i<sizeof(emoji)/sizeof(*emoji);i++)
         buf(b,"<button type=\"button\" class=\"secondary\" aria-label=\"%s\" data-status-emoji=\"%s\">%s</button>",
             labels[i],emoji[i],emoji[i]);
+    view_button(b,"data-do","status-emoji","secondary","smile","Browse emoji");
     buf(b,"</div>");
     Id until = val(p,"status_until");
     if (until > (Id)time(NULL))
@@ -337,8 +353,17 @@ bare_response *preferences_view(bare_request *r)
             buf(&b,"<label>Pause delivery until<input name=\"pause\" type=\"datetime-local\" data-date-value=\"%lld\"></label>",val(p,"paused_until"));
         } else if (!strcmp(tab,"appearance")) {
             choices(&b,"theme","Color scheme",str(p,"theme"),(const char *const[]){"device","Default","system","Match system","light","Light","dark","Dark",NULL});
-            choices(&b,"accent","Color palette",str(p,"accent"),(const char *const[]){"workspace","Workspace default",
-                "violet","Violet","ocean","Ocean","rose","Rose","forest","Forest",NULL});
+            buf(&b,"<fieldset class=\"palette-field\"><legend>Color palette</legend>"
+                    "<label class=\"palette-option\"><input type=\"radio\" name=\"accent\" value=\"workspace\"%s>"
+                    "<span class=\"palette-swatch workspace-swatch\"></span>Workspace default</label>",
+                !strcmp(str(p,"accent"),"workspace")?" checked":"");
+            for (size_t i = 0; i < chat_palette_count; i++)
+                buf(&b, "<label class=\"palette-option\"><input type=\"radio\" name=\"accent\" value=\"%s\"%s>"
+                        "<span class=\"palette-swatch\" data-swatch=\"%s\"></span>%s</label>",
+                    chat_palettes[i][0], !strcmp(str(p,"accent"),chat_palettes[i][0])?" checked":"",
+                    chat_palettes[i][0], chat_palettes[i][1]);
+            buf(&b,"</fieldset>");
+            check(&b,"gradient","Add a subtle gradient to the workspace header and sidebar",p,false);
             choices(&b,"font","Font",str(p,"font"),(const char *const[]){"default","Inter and Manrope","geist","Geist and Geist Mono",NULL});
         } else if (!strcmp(tab,"messages")) {
             check(&b,"show_display","Prefer display names for message authors",p,false);

@@ -456,13 +456,20 @@ bare_response *contact_profile(bare_request *r)
         "iii",c.actor->id,id,c.workspace);
     sqlite3_close(c.db);
     Buffer b={0};
+    bool screen = !strcmp(query(r,"screen"),"1");
+    const char *display=str(person,"display_name"), *name=str(person,"name");
+    if (screen) {
+        buf(&b, "<div class=\"wide-page profile-page\"><a href=\"/?w=%lld&amp;view=people\" class=\"profile-directory-link\" "
+                "data-do=\"people\">", c.workspace);
+        view_icon(&b,"arrow-left");
+        buf(&b, " People</a>");
+    }
     buf(&b,"<section class=\"contact-card\"><div class=\"contact-identity\">");
     const char *presence=person_presence(person,"seen");
     view_avatar(&b,person,presence);
-    buf(&b,"<div><h3>");
-    const char *display=str(person,"display_name"), *name=str(person,"name");
+    buf(&b, screen ? "<div><h1 tabindex=\"-1\">" : "<div><h3>");
     escape(&b,*display ? display : name);
-    buf(&b,"</h3>");
+    buf(&b, screen ? "</h1>" : "</h3>");
     if (*display && strcmp(display,name)) {
         buf(&b,"<p>"); escape(&b,name); buf(&b,"</p>");
     }
@@ -477,13 +484,17 @@ bare_response *contact_profile(bare_request *r)
         buf(&b,"<p class=\"contact-status\">");
         escape(&b,emoji); buf(&b," "); escape(&b,status); buf(&b,"</p>");
     }
-    if (self || direct) {
-        buf(&b,"<div class=\"preference-actions\"><button type=\"button\" class=\"primary\" ");
-        if (self) buf(&b,"data-do=\"edit-own-profile\">Edit profile");
-        else buf(&b,"data-do=\"message-author\" data-user=\"%lld\">Message",id);
-        buf(&b,"</button></div>");
+    if (self || direct || !screen) {
+        buf(&b,"<div class=\"preference-actions\">");
+        if (!screen)
+            buf(&b,"<a class=\"secondary\" href=\"/?w=%lld&amp;view=profile&amp;user=%lld\" "
+                   "data-do=\"profile\" data-user=\"%lld\">View profile</a>",c.workspace,id,id);
+        if (self) view_button(&b,"data-do","edit-own-profile","primary","edit","Edit profile");
+        else if (direct)
+            buf(&b,"<button type=\"button\" class=\"primary\" data-do=\"message-author\" data-user=\"%lld\">Message</button>",id);
+        buf(&b,"</div>");
     }
-    buf(&b,"</section>");
+    buf(&b,screen ? "</section></div>" : "</section>");
     json_object_put(list);
     return html(r,&b,200);
 }

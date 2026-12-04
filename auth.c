@@ -75,7 +75,7 @@ bare_response *chat_error(bare_request *r, bare_status status)
                                  : "The request could not be completed.");
 }
 
-static bare_response *session(bare_request *r, sqlite3 *db, Id user, bool redirect)
+static bare_response *session(bare_request *r, sqlite3 *db, Id user, const char *redirect)
 {
     bare_session_ticket ticket;
     if (bare_session_prepare(&ticket) != BARE_OK)
@@ -83,7 +83,7 @@ static bare_response *session(bare_request *r, sqlite3 *db, Id user, bool redire
     bool stored = run_sql(db, "INSERT INTO sessions VALUES(?,?,?,unixepoch()+2592000)", "sis", ticket.digest,
                           user, ticket.csrf);
     bare_response *response =
-        stored ? (redirect ? bare_redirect(r, "/") : ok(r)) : problem(r, 500, "Session could not be created.");
+        stored ? (redirect ? bare_redirect(r, redirect) : ok(r)) : problem(r, 500, "Session could not be created.");
     if (stored) {
         bare_response_cookie(response, "chat", ticket.token, 2592000, secure(r));
         bare_response_header(response, "Cache-Control", "private, no-store");
@@ -110,14 +110,38 @@ static bare_response *render_page(bare_request *r, const char *view, bare_html_f
 }
 #endif
 
+static const char *login_redirect(bare_request *r, bare_str query)
+{
+    if (!query.len) return "/login";
+    static const char prefix[] = "/login?next=%2F%3F", hex[] = "0123456789ABCDEF";
+    char *url = bare_request_alloc(r, sizeof(prefix) + 3 * query.len);
+    if (!url) return "/login";
+    memcpy(url, prefix, sizeof(prefix) - 1);
+    char *end = url + sizeof(prefix) - 1;
+    for (size_t i = 0; i < query.len; i++) {
+        unsigned char c = (unsigned char)query.data[i];
+        *end++ = '%';
+        *end++ = hex[c >> 4];
+        *end++ = hex[c & 15];
+    }
+    *end = '\0';
+    return url;
+}
+
 bare_response *home(bare_request *r)
 {
     if (chat_authorize(r, BARE_SESSION) != BARE_OK) {
+        bare_str query = bare_request_query(r);
+        if (query.len > 2048 || (query.len && (memchr(query.data, '\n', query.len) || memchr(query.data, '\r', query.len) ||
+            memchr(query.data, '\\', query.len))))
+            query.len = 0;
         if (!enabled("CHAT_DEMO"))
-            return bare_redirect(r, "/login");
+            return bare_redirect(r, login_redirect(r, query));
         sqlite3 *db = chat_db(bare_request_app_context(r));
         Id demo = number(db, "SELECT id FROM users WHERE email='maya@studio.example' AND password IS NULL", "");
-        bare_response *out = demo ? session(r, db, demo, true) : bare_redirect(r, "/login");
+        char page[2051] = "/";
+        if (query.len) snprintf(page, sizeof(page), "/?%.*s", (int)query.len, query.data);
+        bare_response *out = demo ? session(r, db, demo, page) : bare_redirect(r, login_redirect(r, query));
         sqlite3_close(db);
         return out;
     }
@@ -326,7 +350,7 @@ bare_response *auth_write(bare_request *r)
             id = sqlite3_last_insert_rowid(db);
             if ((*invite ? accept_invite(db, id, email, invite) : onboarding(db, id, "My workspace")) &&
                 run_sql(db, "COMMIT", "")) {
-                bare_response *out = session(r, db, id, false);
+                bare_response *out = session(r, db, id, NULL);
                 sqlite3_close(db);
                 json_object_put(j);
                 return out;
@@ -342,7 +366,7 @@ bare_response *auth_write(bare_request *r)
                 run_sql(db, "ROLLBACK", "");
         }
         if (accepted) {
-            bare_response *out = session(r, db, id, false);
+            bare_response *out = session(r, db, id, NULL);
             sqlite3_close(db);
             json_object_put(j);
             return out;
@@ -419,7 +443,7 @@ bare_response *sso(bare_request *r)
     }
     json_object_put(invites);
     bare_response *out = accepted && run_sql(db, "COMMIT", "")
-                             ? session(r, db, id, true)
+                             ? session(r, db, id, "/")
                              : problem(r, 403, "Ask your workspace admin for an invitation.");
     sqlite3_close(db);
     return out;

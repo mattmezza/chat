@@ -599,7 +599,7 @@ bare_response *message_write(bare_request *r)
                 audit(c.db, c.workspace, actor, "message.deleted", "");
         } else if (!strcmp(action, "reaction")) {
             const char *emoji = request_string(r, payload.emoji);
-            if (name_ok(emoji, 32)) {
+            if (name_ok(emoji, 64)) {
                 bool exists =
                     number(c.db, "SELECT 1 FROM reactions WHERE message_id=? AND user_id=? AND emoji=?", "iis",
                            id, actor, emoji);

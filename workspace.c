@@ -16,11 +16,6 @@ static bool editable_role(const char *role)
 {
     return !strcmp(role, "admin") || !strcmp(role, "member") || !strcmp(role, "guest");
 }
-static bool theme(const char *value)
-{
-    return !strcmp(value, "violet") || !strcmp(value, "ocean") || !strcmp(value, "rose") ||
-           !strcmp(value, "forest");
-}
 static bool invite_email(const char *s)
 {
     const char *at = strchr(s, '@');
@@ -301,7 +296,7 @@ bare_response *workspace_action(bare_request *r)
             success = run_sql(c.db, "UPDATE workspaces SET retention=? WHERE id=?", "ii", days, ws);
     } else if (!strcmp(action, "appearance")) {
         denied = !admin(&c);
-        if (!denied && theme(color) && name_ok(name, 80))
+        if (!denied && valid_palette(color) && name_ok(name, 80))
             success = run_sql(c.db, "UPDATE workspaces SET name=?,color=? WHERE id=?", "ssi", name, color, ws);
     } else if (!strcmp(action, "workspace")) {
         denied = strcmp(c.role, "owner") != 0;

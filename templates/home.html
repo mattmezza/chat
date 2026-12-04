@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=5"></script>
+<script type="module" src="/assets/chat/app.js?v=6"></script>
 {{{reload}}}
 </head>
 <body>
@@ -40,6 +40,7 @@
             <button class="top-profile" type="button" aria-label="Profile menu" @click="profile=!profile" :aria-expanded="profile ? 'true' : 'false'" id="profile-toggle"><span class="avatar lavender">·</span></button>
             <div class="pop-menu align-right" x-cloak x-show="profile" @click.outside="profile=false" @click="profile=false">
                 <div class="pop-profile" id="profile-label"></div>
+                <button data-do="own-profile"><i class="icon i-users" aria-hidden="true"></i> View my profile</button>
                 <button data-do="status"><i class="icon i-smile" aria-hidden="true"></i> Set status and availability</button>
                 <button data-do="preferences"><i class="icon i-settings" aria-hidden="true"></i> Preferences</button>
                 <button data-do="theme" class="mobile-profile-action"><i class="icon i-moon" aria-hidden="true"></i> Switch appearance</button>
@@ -76,10 +77,10 @@
                 <button class="sidebar-recent" type="button" data-do="recent" aria-haspopup="dialog"><i class="icon i-clock" aria-hidden="true"></i> Recent chats</button>
                 <button data-do="threads"><i class="icon i-messages-square" aria-hidden="true"></i> Threads</button>
                 <button data-do="people"><i class="icon i-users" aria-hidden="true"></i> People</button>
+                <button data-do="channels"><i class="icon i-hash" aria-hidden="true"></i> Browse channels</button>
             </div>
             <div class="sidebar-groups" id="sidebar-groups"><span class="loading-label">Loading conversations…</span></div>
         </div>
-        <div class="sidebar-footer"><span class="presence-indicator"></span><span id="sidebar-network">Workspace online</span><button data-do="settings" class="icon-button" title="Workspace settings" aria-label="Workspace settings"><i class="icon i-ellipsis" aria-hidden="true"></i></button></div>
     </aside>
     <section class="content" id="content">
         <section class="conversation" id="conversation" aria-label="Conversation">
@@ -162,7 +163,23 @@
 <template id="template-call-fields">
     <label>Meeting type<select name="mode"><option value="video">Video call</option><option value="voice">Voice call</option></select></label>
 </template>
-<template id="template-emoji"><div class="emoji-grid"></div></template>
+<template id="template-emoji">
+    <div class="emoji-picker">
+        <label class="dialog-search"><i class="icon i-search" aria-hidden="true"></i><input type="search" placeholder="Search emoji…" aria-label="Search emoji" maxlength="80" data-focus></label>
+        <div class="emoji-categories" role="group" aria-label="Emoji categories"></div>
+        <div class="emoji-heading"><h3 class="emoji-category-name">Emoji</h3><span class="emoji-count" aria-live="polite"></span></div>
+        <div class="emoji-results"><p class="emoji-empty">Loading emoji…</p><div class="emoji-grid" role="group" aria-label="Emoji"></div></div>
+        <div class="emoji-footer">
+            <div class="emoji-preview"><span aria-hidden="true">☺</span><span>Choose an emoji</span></div>
+            <label class="emoji-tone"><span>Skin tone</span>
+                <select aria-label="Skin tone">
+                    <option value="0">✋ Default</option><option value="1">✋🏻 Light</option><option value="2">✋🏼 Medium-light</option>
+                    <option value="3">✋🏽 Medium</option><option value="4">✋🏾 Medium-dark</option><option value="5">✋🏿 Dark</option>
+                </select>
+            </label>
+        </div>
+    </div>
+</template>
 <template id="template-record">
     <div class="record-preview"><video playsinline muted autoplay></video></div><p data-record-status>Allow access to begin.</p>
     <div class="dialog-buttons"><button type="button" class="secondary" data-close-dialog>Cancel</button><button class="primary" type="button" data-stop disabled>Stop</button></div>
@@ -195,6 +212,7 @@
         </div>
         <textarea name="body" rows="2" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"></textarea>
         <div class="send-options">
+            <button type="button" class="icon-button" data-do="emoji" aria-label="Add emoji to reply" title="Add emoji"><i class="icon i-smile" aria-hidden="true"></i></button>
             <button class="send-button" type="submit" aria-label="Send reply"><i class="icon i-send" aria-hidden="true"></i></button>
             <button type="button" class="icon-button" data-do="schedule-reply" aria-label="Schedule reply"><i class="icon i-clock" aria-hidden="true"></i></button>
         </div>

@@ -51,31 +51,42 @@ export function createPanels(ui) {
     }
   }
 
-  function memberBrowser(root, afterLoad) {
+  function memberBrowser(root, afterLoad, location) {
     const field = $("input", root);
+    const filter = $("[data-directory-filter]", root);
     const results = $("[data-member-results]", root);
     const nav = $(".member-pagination", root);
     const prev = $("[data-member-prev]", root);
     const next = $("[data-member-next]", root);
-    let cursors = [0], index = 0, nextCursor = 0, pending, timer;
+    const firstCursor = location?.after || 0;
+    let cursors = firstCursor ? [0, firstCursor] : [0];
+    let index = firstCursor ? 1 : 0, nextCursor = 0, pending, timer;
+    if (location) {
+      field.value = location.q || "";
+      if (filter && [...filter.options].some((option) => option.value === location.filter))
+        filter.value = location.filter;
+    }
 
-    async function load(page = index) {
+    async function load(page = index, push = false) {
       pending?.abort();
       const request = new AbortController();
       pending = request;
       prev.disabled = next.disabled = true;
       try {
-        const content = await fragment(url(root.dataset.browser, {
-          q: field.value.trim(), after: cursors[page], target: root.dataset.target,
-        }), request.signal);
+        const params = { q: field.value.trim(), after: cursors[page] };
+        if (root.dataset.target) params.target = root.dataset.target;
+        if (filter) params.filter = filter.value;
+        const content = await fragment(url(root.dataset.browser, params), request.signal);
         if (request.signal.aborted || !root.isConnected) return;
+        if (location) setViewUrl(push, { ...params, filter: filter?.value === "all" ? "" : filter?.value });
         index = page;
         nextCursor = +$("[data-member-page]", content).dataset.next;
         results.replaceChildren(content);
         nav.hidden = !index && !nextCursor;
         prev.disabled = !index;
+        prev.textContent = firstCursor && index === 1 ? "First page" : "Previous";
         next.disabled = !nextCursor;
-        $("[data-member-page-label]", root).textContent = `Page ${index + 1}`;
+        $("[data-member-page-label]", root).textContent = location ? "" : `Page ${index + 1}`;
         afterLoad?.();
       } catch (reason) {
         if (!request.signal.aborted && root.isConnected) {
@@ -85,7 +96,7 @@ export function createPanels(ui) {
       }
     }
 
-    field.oninput = () => {
+    const reset = () => {
       pending?.abort();
       clearTimeout(timer);
       cursors = [0];
@@ -94,11 +105,13 @@ export function createPanels(ui) {
       nav.hidden = true;
       timer = setTimeout(load, 170);
     };
-    prev.onclick = () => index && load(index - 1);
+    field.oninput = reset;
+    if (filter) filter.onchange = reset;
+    prev.onclick = () => index && load(index - 1, true);
     next.onclick = () => {
       if (!nextCursor) return;
       cursors[index + 1] = nextCursor;
-      load(index + 1);
+      load(index + 1, true);
     };
     load();
     return { load, results };
@@ -164,17 +177,15 @@ export function createPanels(ui) {
     $("input", form).focus();
   }
 
-  async function people() {
-    const root = await dialogView("people");
-    if (!root) return;
-    const browser = memberBrowser($("[data-browser]", root));
-    browser.results.onclick = async (event) => {
-      const entry = event.target.closest("[data-person]");
-      if (!entry) return;
-      entry.disabled = true;
-      try { await openDM([+entry.dataset.person]); }
-      catch (reason) { error(reason); entry.disabled = false; }
-    };
+  async function directory(type, filters = {}, options) {
+    if (!await page(type, url(workspacePath() + "/panels/" + type), { ...options, params: filters })) return;
+    memberBrowser($("[data-browser]", panel), undefined, filters);
+  }
+
+  async function profile(user, options) {
+    if (dialog.open) dialog.close();
+    return page("profile", url(workspacePath() + "/profiles/" + user, { screen: "1" }),
+      { ...options, params: { user } });
   }
 
   function followResults(root, type, fetchMore) {
@@ -200,7 +211,7 @@ export function createPanels(ui) {
   async function search(initial = "", options) {
     if (!getState().workspace) return;
     const base = workspacePath();
-    if (!await page("search", url(base + "/panels/search"), options)) return;
+    if (!await page("search", url(base + "/panels/search"), { ...options, params: { q: initial } })) return;
     const field = $("input[type=search]", panel), results = $("#search-result", panel);
     field.value = initial;
     field.focus();
@@ -238,7 +249,7 @@ export function createPanels(ui) {
   }
 
   async function activity(unread = false, options) {
-    if (!await page("activity", url("/activity", { unread: +unread }), options)) return;
+    if (!await page("activity", url("/activity", { unread: +unread }), { ...options, params: { unread: +unread } })) return;
     panel.onclick = async (event) => {
       const btn = event.target.closest("[data-activity-filter],[data-activity-read],[data-activity-more],[data-activity-id]");
       if (!btn || event.metaKey || event.ctrlKey || event.shiftKey) return;
@@ -248,7 +259,7 @@ export function createPanels(ui) {
           await api("/activity", { id: +btn.dataset.activityId });
           await jumpToActivity(btn.dataset);
         } else if ("activityFilter" in btn.dataset) {
-          await activity(btn.dataset.activityFilter === "1", { history: false });
+          await activity(btn.dataset.activityFilter === "1");
         } else if (btn.dataset.activityMore) {
           btn.replaceWith(await fragment(url("/activity", { unread: +unread, before: btn.dataset.activityMore })));
         } else {
@@ -280,17 +291,19 @@ export function createPanels(ui) {
     };
   }
 
-  async function resultPage(type) {
+  async function resultPage(type, options) {
     const base = workspacePath();
-    if (!await page(type, insights(type, {}, base))) return;
+    if (!await page(type, insights(type, {}, base), options)) return;
     followResults($("#result-feed"), type, async (more) => {
       more.replaceWith(await fragment(insights(type, { before: more.dataset.more }, base)));
     });
   }
 
-  async function analytics(view = "workspace", days = 30) {
+  async function analytics(view = "workspace", days = 30, options) {
+    if (view === "channel" && !getChannel()) return;
     const base = view === "channel" ? path() : workspacePath();
-    if (!await page("analytics", insights(view, { days, channel: getChannel()?.id || 0 }, base))) return;
+    if (!await page("analytics", insights(view, { days, channel: getChannel()?.id || 0 }, base),
+      { ...options, params: { scope: view, days } })) return;
     const storage = $("[data-browser]", panel);
     if (storage) memberBrowser(storage);
     panel.onchange = (event) => {
@@ -385,8 +398,7 @@ export function createPanels(ui) {
   }
 
   async function preferences(tab = "profile", options) {
-    if (!await page("preferences", "/preferences/" + tab, options)) return;
-    setViewUrl(false, { tab });
+    if (!await page("preferences", "/preferences/" + tab, { ...options, params: { tab } })) return;
     const send = async (which, payload) => {
       const profile = await api("/account/" + which, payload);
       if (getState().data.me.show_display !== profile.show_display || getState().data.me.clock !== profile.clock)
@@ -404,7 +416,7 @@ export function createPanels(ui) {
       if (!btn) return;
       try {
         if (btn.dataset.statusEmoji) btn.form.elements.emoji.value = btn.dataset.statusEmoji;
-        else if (btn.dataset.preferenceTab) await preferences(btn.dataset.preferenceTab, { history: false });
+        else if (btn.dataset.preferenceTab) await preferences(btn.dataset.preferenceTab);
         else if (btn.dataset.push) {
           await configurePush(api, btn.dataset.push === "on");
           toast(btn.dataset.push === "on" ? "Push enabled on this device." : "Push disabled on this device.");
@@ -460,9 +472,9 @@ export function createPanels(ui) {
     }
   }
 
-  async function bots(selected = 0, after = 0) {
+  async function bots(selected = 0, after = 0, options) {
     const base = workspacePath() + "/bots";
-    if (!await page("settings", url(base, { bot: selected, after }))) return;
+    if (!await page("bots", url(base, { bot: selected, after }), { ...options, params: { bot: selected, after } })) return;
     async function change(action, data) {
       const result = await api(base, { action, ...data });
       await bots(result.id, after);
@@ -501,10 +513,10 @@ export function createPanels(ui) {
     };
   }
 
-  async function settings(tab = "general") {
+  async function settings(tab = "general", options) {
     const base = workspacePath();
     const write = (action, data) => wsAction(action, data, base);
-    if (!await page("settings", insights("settings", { tab }, base))) return;
+    if (!await page("settings", insights("settings", { tab }, base), { ...options, params: { tab } })) return;
     const browsers = [...panel.querySelectorAll("[data-browser]")].map((el) => memberBrowser(el));
     const permissions = browsers[0];
     const secret = (title, message, label, value) => {
@@ -625,9 +637,13 @@ export function createPanels(ui) {
   }
 
   return {
-    composeDM, search, preferences, activity, archived, scheduled,
+    composeDM, search, preferences, activity, archived, scheduled, directory, profile, resultPage, analytics, settings, bots,
     actions: {
-      search: () => search(), activity: () => activity(), archived: () => archived(), scheduled: () => scheduled(), people, dms: () => composeDM(),
+      search: () => search(), activity: () => activity(), archived: () => archived(), scheduled: () => scheduled(),
+      people: () => directory("people"),
+      channels: () => directory("channels"),
+      profile: (target) => profile(+target.dataset.user),
+      dms: () => composeDM(),
       saved: () => resultPage("saved"),
       threads: () => resultPage("threads"),
       "new-channel": () => channelForm(false),
@@ -663,6 +679,7 @@ export function createPanels(ui) {
       preferences: () => preferences(),
       status: () => preferences("profile").then(() => $("[data-account=status] input", panel)?.focus()),
       settings: () => settings(),
+      "workspace-integrations": () => settings("apps"),
       bots: () => bots(),
       "new-workspace": () => dialogView("new-workspace", {}, async (data) => {
         const result = await wsAction("workspace", { name: data.get("name") });

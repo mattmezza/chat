@@ -105,11 +105,13 @@ bare_response *bot_manage(bare_request *r)
             Buffer b={0};
             Id selected=integer(query(r,"bot")), cursor=integer(query(r,"after"));
             Json *bots=item(out,"bots"), *grants=item(out,"grants");
-            buf(&b,"<section class=\"wide-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Workspace bots</h1></header>"
+            buf(&b,"<section class=\"wide-page\"><a href=\"/?w=%lld&amp;view=settings&amp;tab=apps\" class=\"profile-directory-link\" "
+                "data-do=\"workspace-integrations\"><i class=\"icon i-arrow-left\" aria-hidden=\"true\"></i> Integrations</a>"
+                "<header class=\"panel-heading\"><h1 tabindex=\"-1\">Workspace bots</h1></header>"
                 "<section class=\"preference-card\"><form class=\"form-stack\" data-bot-form=\"create\">"
                 "<label>Bot name<input name=\"name\" maxlength=\"80\" required></label>"
                 "<div class=\"preference-actions\"><button class=\"primary\">Create bot</button></div></form></section>"
-                "<div class=\"feature-list\">");
+                "<div class=\"feature-list\">",c.workspace);
             for (size_t i=0;i<view_count(bots);i++) {
                 Json *bot=view_row(bots,i);
                 Id id=val(bot,"id");
