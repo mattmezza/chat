@@ -18,7 +18,8 @@ bool message_delivery(sqlite3 *db, Id ws, Id id)
         "SELECT "
         "i.id,m.id,json_object('type','message.created','workspace',i.workspace_id,'channel',m.channel_id,'id',"
         "m.id, "
-        "'text',m.body,'actor',coalesce(m.original_author,u.name),'timestamp',m.created) FROM messages m "
+        "'text',coalesce(nullif(m.source_body,''),m.body),'actor',coalesce(m.original_author,u.name),"
+        "'timestamp',m.created) FROM messages m "
         "LEFT JOIN users u ON u.id=m.user_id JOIN integrations i ON i.channel_id=m.channel_id "
         "WHERE i.workspace_id=? AND m.id=? AND i.kind='outbound' AND i.enabled=1",
         "ii", ws, id);
@@ -51,9 +52,11 @@ bare_response *webhook(bare_request *r)
     if (valid && *nonce)
         id = number(db, "SELECT message_id FROM hook_receipts WHERE integration_id=? AND nonce=?", "is",
                     integration, nonce);
-    bool success =
-        valid && (id || run_sql(db, "INSERT INTO messages(channel_id,original_author,body) VALUES(?,?,?)",
-                                "iss", channel, col(s, 2), body));
+    Buffer resolved={0};
+    bool success = valid && (id || (resolve_mentions(db,ws,0,body,&resolved) &&
+        run_sql(db, "INSERT INTO messages(channel_id,original_author,body,source_body) VALUES(?,?,?,?)",
+            "isss",channel,col(s,2),resolved.data?resolved.data:body,resolved.data?body:"")));
+    clear(&resolved);
     sqlite3_finalize(s);
     if (success && !id) {
         id = sqlite3_last_insert_rowid(db);

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHANNEL_READER(scope) "(cm.user_id IS NOT NULL OR (" scope ".kind='public' AND " \
     "m.role<>'guest') OR (" scope ".kind='private' AND " scope ".members_only=0 AND m.role IN('owner','admin')))"
@@ -37,28 +38,33 @@ static bool group_mention(sqlite3 *db, Id channel, Id sender, Id message, Id gro
         "WHERE gm.group_id=?5 AND gm.user_id=m.user_id AND g.workspace_id=c.workspace_id)",group);
 }
 
-static Id named_recipient(sqlite3 *db, Id channel, const char *name)
+#define VISIBLE_CONTACT "(?3=0 OR u.id=?4 OR EXISTS(SELECT 1 FROM channel_members mine " \
+    "JOIN channels shared ON shared.id=mine.channel_id JOIN channel_members theirs " \
+    "ON theirs.channel_id=shared.id AND theirs.user_id=u.id WHERE mine.user_id=?4 AND shared.workspace_id=?1))"
+
+static Id named_recipient(sqlite3 *db, Id ws, const char *name, Id actor, bool guest)
 {
-    return number(db,"SELECT CASE WHEN count(*)=1 THEN max(u.id) ELSE 0 END FROM "
+    return number(db, "SELECT CASE WHEN count(*)=1 THEN max(u.id) ELSE 0 END FROM "
         "(SELECT id FROM users WHERE name=?2 COLLATE NOCASE UNION "
         "SELECT id FROM users WHERE display_name=?2 COLLATE NOCASE AND display_name<>'') u "
-        "JOIN channels c ON c.id=?1 JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=u.id "
-        "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id WHERE "
-        CHANNEL_READER("c"),"is",channel,name);
+        "JOIN members m ON m.workspace_id=?1 AND m.user_id=u.id WHERE " VISIBLE_CONTACT,
+        "isii", ws, name, (Id)guest, actor);
 }
 
 const char *mention_end(const char *start, const char **label_end)
 {
     if (strncmp(start,"@[",2)) return NULL;
-    const char *end=strstr(start+2,"](");
-    if (!end || end-start>170 || memchr(start,'\n',(size_t)(end-start))) return NULL;
-    const char *key=end+2;
-    size_t width=!strncmp(key,"user:",5)?5:!strncmp(key,"group:",6)?6:0;
-    if (!width) return NULL;
-    const char *digits=key+width, *stop=digits+strspn(digits,"0123456789");
-    if (stop==digits || stop-digits>=20 || *stop!=')') return NULL;
-    *label_end=end;
-    return stop+1;
+    for (const char *end=start+2; *end && *end!='\n' && *end!='\r' && end-start<=170; end++) {
+        if (end[0]!=']' || end[1]!='(' || (end>start+2 && end[-1]=='\\')) continue;
+        const char *key=end+2;
+        size_t width=!strncmp(key,"user:",5)?5:!strncmp(key,"group:",6)?6:0;
+        if (!width) continue;
+        const char *digits=key+width, *stop=digits+strspn(digits,"0123456789");
+        if (stop==digits || stop-digits>=20 || *stop!=')') continue;
+        *label_end=end;
+        return stop+1;
+    }
+    return NULL;
 }
 
 void mention_text_preview(Json *row, const char *field)
@@ -87,74 +93,137 @@ static bool boundary(unsigned char c)
     return !c || isspace(c) || strchr(",.!?;:)]}",c);
 }
 
-static bool mention_text(sqlite3 *db, Id ws, Id channel, Id actor, Id message, const char *body)
+static bool mention_start(const char *text, const char *p)
 {
-    if (!strchr(body,'@')) return true;
-    bool guest = actor && number(db,"SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role='guest'",
+    return *p=='@' && (p==text || isspace((unsigned char)p[-1]) || strchr("([{",p[-1]));
+}
+
+static bool broadcast(const char *name, size_t len)
+{
+    return (len==3 && !strncasecmp(name,"all",3)) || (len==4 && !strncasecmp(name,"here",4));
+}
+
+static Id token_id(const char *label_end, bool *user)
+{
+    const char *key=label_end+2;
+    *user=!strncmp(key,"user:",5);
+    return strtoll(key+(*user?5:6),NULL,10);
+}
+
+static void mention_token(Buffer *out, const char *label, size_t length, bool user, Id id)
+{
+    buf(out,"@[");
+    /* Keep the token delimiter unambiguous even when a name contains markup. */
+    for (size_t i=0; i<length; i++) {
+        if ((label[i]==']' && i+1<length && label[i+1]=='(') ||
+            (label[i]=='\\' && i+1==length))
+            buf(out," ");
+        else
+            buf(out,"%.*s",1,label+i);
+    }
+    buf(out,"](%s:%lld)",user?"user":"group",id);
+}
+
+static size_t name_lengths(const char *name, size_t lengths[8])
+{
+    size_t length=0, count=0;
+    while (length<=160) {
+        unsigned char ch=(unsigned char)name[length];
+        if (boundary(ch) && length && !isspace((unsigned char)name[length-1]))
+            lengths[count++]=length;
+        if (!ch || count==8 || ch=='\n' || ch=='\r' || strchr("@<>`",ch)) break;
+        length++;
+    }
+    return count;
+}
+
+bool resolve_mentions(sqlite3 *db, Id ws, Id actor, const char *text, Buffer *out)
+{
+    if (!strchr(text,'@')) return true;
+    bool guest=actor && number(db,"SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role='guest'",
         "ii",ws,actor);
     bool code=false;
+    const char *copy=text;
     unsigned handled=0;
-    for (const char *p=body;*p && handled<64;p++) {
+    for (const char *p=text; *p && handled<64; p++) {
         if (*p=='`') code=!code;
-        if (code || *p!='@' || (p!=body && !isspace((unsigned char)p[-1]) && !strchr("([{",p[-1])))
-            continue;
+        if (code || !mention_start(text,p)) continue;
         ++handled;
-        const char *name=p+1;
-        const char *label_end=NULL, *end=mention_end(p,&label_end);
+        const char *name=p+1, *label_end=NULL, *end=mention_end(p,&label_end);
         if (end) {
-            const char *key=label_end+2;
-            bool user=!strncmp(key,"user:",5);
-            const char *digits=key+(user ? 5 : 6);
-            char id[20];
-            size_t length=(size_t)(end-digits-1);
-            memcpy(id,digits,length);
-            id[length]=0;
-            Id value=integer(id);
-            if (value>0 && ((user && !individual(db,channel,actor,message,value)) ||
-                (!user && !guest && !group_mention(db,channel,actor,message,value)))) return false;
+            bool user;
+            Id target=token_id(label_end,&user);
+            if (target<=0) continue;
+            sqlite3_stmt *s=user ? sql(db,"SELECT u.name,u.display_name FROM users u JOIN members m ON m.user_id=u.id "
+                    "WHERE m.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,"iiii",ws,target,(Id)guest,actor)
+                : guest ? NULL : sql(db,"SELECT name,'' FROM user_groups WHERE workspace_id=? AND id=?","ii",ws,target);
+            buf(out,"%.*s",(int)(p-copy),copy);
+            if (s && sqlite3_step(s)==SQLITE_ROW) {
+                size_t length=(size_t)(label_end-p-2);
+                const char *full=col(s,0), *display=col(s,1);
+                const char *label=strlen(full)==length && !strncasecmp(full,p+2,length) ? full : *display ? display : full;
+                mention_token(out,label,strlen(label),user,target);
+            } else
+                buf(out,"@%.*s",(int)(label_end-p-2),p+2);
+            sqlite3_finalize(s);
+            copy=end;
             p=end-1;
             continue;
         }
-        if ((!strncasecmp(name,"all",3) && boundary((unsigned char)name[3])) ||
-            (!strncasecmp(name,"here",4) && boundary((unsigned char)name[4]))) {
-            bool here=tolower((unsigned char)*name)=='h';
-            if (!guest && !mention_population(db,channel,actor,message,4,
-                here ? "cm.user_id IS NOT NULL AND EXISTS(SELECT 1 FROM users u WHERE u.id=m.user_id AND "
-                       "(u.presence='online' OR (u.presence='automatic' AND m.seen>=unixepoch()-180)))"
-                     : "cm.user_id IS NOT NULL",0)) return false;
-            p=name+(here?3:2);
-            continue;
-        }
         size_t first=strcspn(name," \t\r\n.,!?;:)]}");
-        size_t length=0, matches[8], count=0;
-        while (name[length] && length<160) {
-            unsigned char ch=(unsigned char)name[length];
-            if (boundary(ch) && length && !isspace((unsigned char)name[length-1])) {
-                matches[count++]=length;
-                if (count==8 || ch!=' ') break;
-            }
-            if (ch=='\n' || ch=='\r' || ch=='@' || ch=='<' || ch=='>') break;
-            length++;
-        }
-        if (count<8 && length && !name[length]) matches[count++]=length;
-        Id recipient=0;
-        while (count && !recipient) {
-            size_t size=matches[--count];
+        if (broadcast(name,first)) continue;
+        size_t lengths[8], count=name_lengths(name,lengths), length=0;
+        Id target=0;
+        while (count && !target) {
+            length=lengths[--count];
             char candidate[161];
-            memcpy(candidate,name,size);
-            candidate[size]=0;
-            recipient=named_recipient(db,channel,candidate);
-            if (recipient) {
-                if (!individual(db,channel,actor,message,recipient)) return false;
-                p=name+size-1;
-            }
+            memcpy(candidate,name,length);
+            candidate[length]=0;
+            target=named_recipient(db,ws,candidate,actor,guest);
         }
-        if (!recipient && !guest && first && first<=80) {
+        bool user=target!=0;
+        if (!user && !guest && first && first<=80) {
             char slug[81];
             memcpy(slug,name,first);
             slug[first]=0;
-            Id group=number(db,"SELECT id FROM user_groups WHERE workspace_id=? AND name=? COLLATE NOCASE","is",ws,slug);
-            if (group && !group_mention(db,channel,actor,message,group)) return false;
+            target=number(db,"SELECT id FROM user_groups WHERE workspace_id=? AND name=? COLLATE NOCASE","is",ws,slug);
+            length=first;
+        }
+        if (!target) continue;
+        buf(out,"%.*s",(int)(p-copy),copy);
+        mention_token(out,name,length,user,target);
+        copy=name+length;
+        p=copy-1;
+    }
+    if (copy!=text) buf(out,"%s",copy);
+    return !out->failed;
+}
+
+static bool mention_text(sqlite3 *db, Id ws, Id channel, Id actor, Id message, const char *body)
+{
+    if (!strchr(body,'@')) return true;
+    bool guest=actor && number(db,"SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role='guest'",
+        "ii",ws,actor);
+    bool code=false;
+    unsigned handled=0;
+    for (const char *p=body; *p && handled<64; p++) {
+        if (*p=='`') code=!code;
+        if (code || !mention_start(body,p)) continue;
+        ++handled;
+        const char *label_end=NULL, *end=mention_end(p,&label_end);
+        if (end) {
+            bool user;
+            Id target=token_id(label_end,&user);
+            if (target>0 && ((user && !individual(db,channel,actor,message,target)) ||
+                (!user && !guest && !group_mention(db,channel,actor,message,target)))) return false;
+            p=end-1;
+        } else {
+            const char *name=p+1;
+            size_t length=strcspn(name," \t\r\n.,!?;:)]}");
+            if (!guest && broadcast(name,length) && !mention_population(db,channel,actor,message,4,
+                length==4 ? "cm.user_id IS NOT NULL AND EXISTS(SELECT 1 FROM users u WHERE u.id=m.user_id AND "
+                    "(u.presence='online' OR (u.presence='automatic' AND m.seen>=unixepoch()-180)))"
+                    : "cm.user_id IS NOT NULL",0)) return false;
         }
     }
     return true;
@@ -320,14 +389,12 @@ bare_response *mention_picker(bare_request *r)
         people=rows(c.db,"WITH matches AS MATERIALIZED (SELECT id FROM users WHERE name LIKE ?2 ESCAPE '\\' "
             "UNION SELECT id FROM users WHERE display_name<>'' AND display_name LIKE ?2 ESCAPE '\\') "
             "SELECT u.id,u.name,u.display_name FROM matches q CROSS JOIN users u ON u.id=q.id "
-            "CROSS JOIN channels c ON c.id=?1 CROSS JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=u.id "
-            "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id WHERE "
-            CHANNEL_READER("c") " ORDER BY m.user_id LIMIT 8","is",c.channel,pattern);
+            "CROSS JOIN members m ON m.workspace_id=?1 AND m.user_id=u.id WHERE " VISIBLE_CONTACT
+            " ORDER BY m.user_id LIMIT 8","isii",c.workspace,pattern,(Id)guest,c.actor->id);
     } else {
         people=rows(c.db,"SELECT u.id,u.name,u.display_name "
-            "FROM channels c JOIN members m ON m.workspace_id=c.workspace_id JOIN users u ON u.id=m.user_id "
-            "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id WHERE c.id=? AND "
-            CHANNEL_READER("c") " ORDER BY m.user_id LIMIT 8","i",c.channel);
+            "FROM members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=?1 AND ?2='' AND "
+            VISIBLE_CONTACT " ORDER BY m.user_id LIMIT 8","isii",c.workspace,"",(Id)guest,c.actor->id);
     }
     Json *groups=guest ? json_object_new_array() : rows(c.db,"SELECT id,name FROM user_groups WHERE workspace_id=? "
         "AND (?2='' OR instr(lower(name),lower(?2))=1) ORDER BY name LIMIT 5","is",c.workspace,q);
@@ -362,3 +429,62 @@ bare_response *mention_picker(bare_request *r)
     json_object_put(groups);
     return html(r,&b,200);
 }
+
+#ifdef APP_HTML
+bare_response *contact_profile(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,404,"Profile unavailable.");
+    Id id=integer(param(r,"user"));
+    const bool guest=!strcmp(c.role,"guest");
+    Json *list=rows(c.db,"SELECT u.id,u.name,u.display_name,u.job_title,u.initials,u.color,u.avatar_version,"
+        "u.presence,u.status_emoji,u.status_text,u.status_until,m.seen,m.role FROM users u "
+        "JOIN members m ON m.user_id=u.id WHERE m.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,
+        "iiii",c.workspace,id,(Id)guest,c.actor->id);
+    Json *person=view_row(list,0);
+    if (!person) {
+        sqlite3_close(c.db);
+        json_object_put(list);
+        return problem(r,404,"Profile unavailable.");
+    }
+    bool self=id==c.actor->id;
+    bool restricted=guest || !strcmp(str(person,"role"),"guest");
+    bool direct=!restricted || number(c.db,
+        "SELECT 1 FROM channel_members a JOIN channel_members b ON b.channel_id=a.channel_id AND b.user_id=?2 "
+        "JOIN channels c ON c.id=a.channel_id AND c.workspace_id=?3 AND c.kind='dm' "
+        "WHERE a.user_id=?1 AND (SELECT count(*) FROM channel_members WHERE channel_id=c.id)=2 LIMIT 1",
+        "iii",c.actor->id,id,c.workspace);
+    sqlite3_close(c.db);
+    Buffer b={0};
+    buf(&b,"<section class=\"contact-card\"><div class=\"contact-identity\">");
+    const char *presence=person_presence(person,"seen");
+    view_avatar(&b,person,presence);
+    buf(&b,"<div><h3>");
+    const char *display=str(person,"display_name"), *name=str(person,"name");
+    escape(&b,*display ? display : name);
+    buf(&b,"</h3>");
+    if (*display && strcmp(display,name)) {
+        buf(&b,"<p>"); escape(&b,name); buf(&b,"</p>");
+    }
+    if (*str(person,"job_title")) {
+        buf(&b,"<p>"); escape(&b,str(person,"job_title")); buf(&b,"</p>");
+    }
+    buf(&b,"<small class=\"contact-presence\">%s</small></div></div>",
+        !strcmp(presence,"online")?"Online":!strcmp(presence,"away")?"Away":!strcmp(presence,"busy")?"Busy":"Offline");
+    Id until=val(person,"status_until");
+    const char *emoji=str(person,"status_emoji"), *status=str(person,"status_text");
+    if ((!until || until>(Id)time(NULL)) && (*emoji || *status)) {
+        buf(&b,"<p class=\"contact-status\">");
+        escape(&b,emoji); buf(&b," "); escape(&b,status); buf(&b,"</p>");
+    }
+    if (self || direct) {
+        buf(&b,"<div class=\"preference-actions\"><button type=\"button\" class=\"primary\" ");
+        if (self) buf(&b,"data-do=\"edit-own-profile\">Edit profile");
+        else buf(&b,"data-do=\"message-author\" data-user=\"%lld\">Message",id);
+        buf(&b,"</button></div>");
+    }
+    buf(&b,"</section>");
+    json_object_put(list);
+    return html(r,&b,200);
+}
+#endif

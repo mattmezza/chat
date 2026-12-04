@@ -55,7 +55,7 @@ bare_response *bot_messages(bare_request *r)
     if (!write) {
         Id after=integer(query(r,"after")), before=integer(query(r,"before"));
         Json *out=json_object_new_object();
-        const char *base="SELECT m.id,m.body,m.created,m.user_id,m.thread_id,m.quote_id,"
+        const char *base="SELECT m.id,coalesce(nullif(m.source_body,''),m.body) body,m.created,m.user_id,m.thread_id,m.quote_id,"
             "coalesce(m.original_author,nullif(u.display_name,''),u.name,'Former teammate') author "
             "FROM messages m LEFT JOIN users u ON u.id=m.user_id "
             "WHERE m.channel_id=? AND m.id>? AND m.id<? ORDER BY m.id %s LIMIT 100";

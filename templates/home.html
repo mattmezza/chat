@@ -14,18 +14,20 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=4"></script>
+<script type="module" src="/assets/chat/app.js?v=5"></script>
 {{{reload}}}
 </head>
 <body>
 <div id="shell" class="shell" x-data="{ profile: false, workspace: false }" @chat-close-profile.window="profile=false" @chat-close-workspace.window="workspace=false">
 <header class="top">
+    <div class="top-left">
     <a class="brand" href="/" aria-label="Chat home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>Chat</strong></a>
     <button id="mobile-sidebar" type="button" data-do="sidebar" aria-controls="workspace-sidebar" aria-expanded="false"><i class="icon i-menu" aria-hidden="true"></i><span id="mobile-workspace-name">Workspace</span><span class="sr-only"> navigation</span></button>
     <div class="top-nav">
         <button class="icon-button top-button" type="button" data-do="back" title="Go back" aria-label="Go back"><i class="icon i-arrow-left" aria-hidden="true"></i></button>
         <button class="icon-button top-button" type="button" data-do="forward" title="Go forward" aria-label="Go forward"><i class="icon i-arrow-right" aria-hidden="true"></i></button>
         <button class="icon-button top-button recent-trigger" type="button" data-do="recent" title="Recent chats" aria-label="Recent chats" aria-haspopup="dialog"><i class="icon i-clock" aria-hidden="true"></i><span>Recent</span></button>
+    </div>
     </div>
     <button id="top-search" class="search-trigger" type="button" data-do="search"><i class="icon i-search" aria-hidden="true"></i><span>Search in workspace</span><kbd>⌘ K</kbd></button>
     <div class="top-right">
@@ -94,6 +96,7 @@
             </header>
             <div id="call-banner" class="call-banner" hidden><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button data-do="join-call">Join call</button></div>
             <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
+            <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>
             <div class="conversation-notice" id="archived-notice" hidden>This channel is archived. Use conversation details to restore it.</div>
             <div class="composer-area" id="composer-area">
                 <p class="timezone-notice" id="timezone-notice" aria-live="polite" hidden></p>
@@ -145,6 +148,11 @@
 </template>
 <template id="template-schedule-fields">
     <p>Chat will send this message at the selected time, even when you’re offline.</p>
+    <div class="schedule-presets" role="group" aria-label="Suggested send times">
+        <button type="button" class="secondary" data-schedule-preset="later" aria-pressed="false"></button>
+        <button type="button" class="secondary" data-schedule-preset="tomorrow" aria-pressed="false"></button>
+        <button type="button" class="secondary" data-schedule-preset="monday" aria-pressed="false"></button>
+    </div>
     <label>Send at<input type="datetime-local" name="send_at" required data-focus></label>
 </template>
 <template id="template-confirm"><p></p></template>
@@ -178,6 +186,7 @@
 </template>
 <template id="template-thread">
     <div id="thread-timeline"></div>
+    <section class="scheduled-inline" id="thread-scheduled" aria-label="Scheduled replies" hidden></section>
     <form class="thread-compose" id="thread-form">
         <div class="composer-format">
             <button type="button" class="icon-button" data-format="bold" aria-label="Bold"><i class="icon i-bold" aria-hidden="true"></i></button>

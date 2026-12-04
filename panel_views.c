@@ -674,8 +674,7 @@ bare_response *view_panel(bare_request *r)
         Id actor=c.actor->id, cursor=integer(query(r,"after"));
         Json *list=rows(c.db,"SELECT c.id,c.name,c.archived,c.kind FROM channels c LEFT JOIN channel_members cm "
             "ON cm.channel_id=c.id AND cm.user_id=?1 LEFT JOIN hidden_dms dm ON dm.channel_id=c.id AND dm.user_id=?1 "
-            "WHERE c.workspace_id=?2 AND c.id>?3 AND (c.archived IS NOT NULL OR (dm.user_id IS NOT NULL AND "
-            "dm.last_message>=coalesce((SELECT max(id) FROM messages WHERE channel_id=c.id),0))) "
+            "WHERE c.workspace_id=?2 AND c.id>?3 AND (c.archived IS NOT NULL OR dm.user_id IS NOT NULL) "
             "AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?4<>'guest') OR "
             "(c.kind='private' AND c.members_only=0 AND ?4 IN('owner','admin'))) ORDER BY c.id LIMIT 41",
             "iiis",actor,c.workspace,cursor,c.role);
@@ -691,8 +690,9 @@ bare_response *view_panel(bare_request *r)
             Json *entry=view_channel(&channel);
             buf(&b,"<article class=\"feature-row\"><div><strong>");
             escape(&b,str(entry,"name"));
-            buf(&b,"</strong><small>%s</small></div><button class=\"secondary\" type=\"button\" data-archived-open=\"%lld\">Open</button></article>",
-                val(entry,"archived")?"Archived channel":"Closed direct message",id);
+            bool dm = !strcmp(str(entry,"kind"),"dm");
+            buf(&b,"</strong><small>%s</small></div><button class=\"secondary\" type=\"button\" data-archived-open=\"%lld\"%s>%s</button></article>",
+                dm ? "Closed direct message" : "Archived channel", id, dm ? " data-reopen-dm" : "", dm ? "Reopen" : "Open");
             json_object_put(entry);
         }
         if (!view_count(list) && !cursor) buf(&b,"<p class=\"feature-empty\">No archived channels or closed direct messages.</p>");

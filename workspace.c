@@ -81,6 +81,15 @@ static bool open_dm(Context *c, Json *p, Id *id, bool *denied)
     }
     *id = number(c->db, "SELECT id FROM channels WHERE workspace_id=? AND kind='dm' AND name=?", "is",
                  c->workspace, key);
+    if (count == 2 && (!*id || !number(c->db, "SELECT 1 FROM messages WHERE channel_id=? LIMIT 1", "i", *id))) {
+        Id historical = number(c->db,
+            "SELECT ch.id FROM channel_members a JOIN channel_members b ON b.channel_id=a.channel_id AND b.user_id=?3 "
+            "JOIN channels ch ON ch.id=a.channel_id WHERE a.user_id=?2 AND ch.workspace_id=?1 AND ch.kind='dm' "
+            "AND (SELECT count(*) FROM channel_members WHERE channel_id=ch.id)=2 "
+            "ORDER BY (SELECT max(id) FROM messages WHERE channel_id=ch.id) DESC, ch.id LIMIT 1",
+            "iii", c->workspace, participants[0], participants[1]);
+        if (historical) *id = historical;
+    }
     if (restricted) {
         if (*id && count == 2 &&
             channel_access(c->db, *id, participants[0], NULL, NULL) &&

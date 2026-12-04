@@ -121,6 +121,8 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/offline", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/preferences/{tab}", BARE_SESSION, preferences_view),
     ROUTE(BARE_GET, "/recent-chats", BARE_SESSION, view_recent_chats),
+    ROUTE(BARE_GET, "/w/{workspace}/profiles/{user}", BARE_SESSION, contact_profile),
+    ROUTE(BARE_GET, "/w/{workspace}/scheduled/{scheduled}", BARE_SESSION, scheduled_edit_fields),
     ROUTE(BARE_GET, "/w/{workspace}/panels/{view}", BARE_SESSION, view_panel),
     ROUTE(BARE_GET, "/w/{workspace}/dialogs/{view}", BARE_SESSION, view_dialog),
 #ifdef BARE_DEV
@@ -159,6 +161,7 @@ static const bare_route routes[] = {
      .source = BARE_SOURCE},
     FILE_UPLOAD("/w/{workspace}/c/{channel}/media", media_write),
     ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/scheduled", BARE_SESSION, scheduled_write),
+    ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/scheduled", BARE_SESSION, scheduled_list),
     ROUTE(BARE_GET, "/w/{workspace}/scheduled", BARE_SESSION, scheduled_list),
     ROUTE(BARE_POST, "/w/{workspace}/scheduled", BARE_SESSION, scheduled_write),
     ROUTE(BARE_GET, "/files/{file}", BARE_SESSION, media_read),

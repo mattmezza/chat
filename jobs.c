@@ -1,5 +1,8 @@
 #include "chat.h"
 #include "bare_jobs.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +21,19 @@ static const char *const schedule_insert =
     "(SELECT count(*) FROM scheduled_messages WHERE user_id=?2 AND state='pending')<200 "
     "ON CONFLICT(user_id,nonce) DO NOTHING";
 
+static const char *const schedule_edit =
+    "UPDATE scheduled_messages SET body=?1,due=?2,generation=generation+1,state='pending' "
+    "WHERE id=?3 AND generation=?4 AND user_id=?5 AND channel_id=?6 AND state<>'sent' AND "
+    "(state='pending' OR (SELECT count(*) FROM scheduled_messages WHERE user_id=?5 AND state='pending')<200) "
+    "AND EXISTS(SELECT 1 FROM channels c JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=?5 "
+    "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?5 "
+    "WHERE c.id=?6 AND c.workspace_id=?7 AND c.archived IS NULL AND "
+    "(cm.user_id IS NOT NULL OR (c.kind='public' AND m.role<>'guest') OR "
+    "(c.kind='private' AND c.members_only=0 AND m.role IN('owner','admin'))) AND "
+    "(scheduled_messages.thread_id IS NULL OR EXISTS(SELECT 1 FROM messages WHERE id=scheduled_messages.thread_id "
+    "AND channel_id=c.id AND thread_id IS NULL)) AND "
+    "(scheduled_messages.quote_id IS NULL OR EXISTS(SELECT 1 FROM messages WHERE id=scheduled_messages.quote_id AND channel_id=c.id)))";
+
 static bare_status save_id(const bare_row *row, void *out)
 {
     *(Id *)out = bare_row_get(row, 0).i64;
@@ -32,12 +48,13 @@ bare_response *scheduled_write(bare_request *r)
     const Actor *actor = bare_request_actor(r);
     Id channel = integer(param(r, "channel")), workspace = integer(param(r, "workspace"));
     Json *p = read_json(bare_request_body(r));
+    Id edited=val(p,"id"), generation=val(p,"generation");
     if (!channel) {
         sqlite3 *db = chat_db(app);
         bool removed = db && run_sql(db,
-            "DELETE FROM scheduled_messages WHERE id=? AND user_id=? AND state<>'sent' "
-            "AND channel_id IN (SELECT id FROM channels WHERE workspace_id=?)",
-            "iii", val(p, "id"), actor->id, workspace) && sqlite3_changes(db);
+            "DELETE FROM scheduled_messages WHERE id=?1 AND user_id=?2 AND state<>'sent' AND (?4=0 OR generation=?4) "
+            "AND channel_id IN (SELECT id FROM channels WHERE workspace_id=?3)",
+            "iiii", edited, actor->id, workspace,generation) && sqlite3_changes(db);
         sqlite3_close(db);
         json_object_put(p);
         return removed ? ok(r) : problem(r, 404, "Scheduled message unavailable.");
@@ -45,7 +62,8 @@ bare_response *scheduled_write(bare_request *r)
 
     const char *body = str(p, "body"), *nonce = str(p, "nonce");
     Id due = val(p, "due"), now = time(NULL), id = 0;
-    if (!*body || strlen(body)>32000 || strspn(body," \r\n\t")==strlen(body) || !name_ok(nonce, 80) || due <= now || due > now + 366 * 86400LL) {
+    if (!*body || strlen(body)>32000 || strspn(body," \r\n\t")==strlen(body) ||
+        (edited ? generation<1 : !name_ok(nonce,80)) || due<=now || due>now+366*86400LL) {
         json_object_put(p);
         return problem(r, 422, "Choose a future send time within one year and enter a message.");
     }
@@ -55,16 +73,28 @@ bare_response *scheduled_write(bare_request *r)
     bare_tx *tx = NULL;
     bare_status status = bare_tx_begin_write(app->db, r, &tx);
     int64_t changed = 0;
-    if (status == BARE_OK)
+    if (status==BARE_OK && edited) {
+        const bare_value update[]={bare_text(bytes(body)),bare_i64(due),bare_i64(edited),bare_i64(generation),
+            bare_i64(actor->id),bare_i64(channel),bare_i64(workspace)};
+        size_t count=sizeof(update)/sizeof(*update);
+        status=bare_tx_exec(tx,schedule_edit,update,count,&changed);
+        if (changed) id=edited;
+        if (status==BARE_OK && !changed)
+            status=bare_tx_query(tx,"SELECT id FROM scheduled_messages WHERE body=?1 AND due=?2 AND id=?3 "
+                "AND generation=?4+1 AND user_id=?5 AND channel_id=?6 AND state='pending' AND "
+                "EXISTS(SELECT 1 FROM channels WHERE id=?6 AND workspace_id=?7)",
+                update,count,save_id,&id);
+    } else if (status == BARE_OK) {
         status = bare_tx_exec(tx, schedule_insert, args, sizeof(args)/sizeof(*args), &changed);
-    if (status == BARE_OK)
-        status = bare_tx_query(tx, "SELECT id FROM scheduled_messages WHERE channel_id=?1 AND user_id=?2 "
-            "AND body=?3 AND coalesce(thread_id,0)=?4 AND coalesce(quote_id,0)=?5 AND due=?6 AND nonce=?7 "
-            "AND channel_id IN (SELECT id FROM channels WHERE workspace_id=?8)",
-            args, sizeof(args)/sizeof(*args), save_id, &id);
+        if (status == BARE_OK)
+            status = bare_tx_query(tx, "SELECT id FROM scheduled_messages WHERE channel_id=?1 AND user_id=?2 "
+                "AND body=?3 AND coalesce(thread_id,0)=?4 AND coalesce(quote_id,0)=?5 AND due=?6 AND nonce=?7 "
+                "AND channel_id IN (SELECT id FROM channels WHERE workspace_id=?8)",
+                args, sizeof(args)/sizeof(*args), save_id, &id);
+    }
     if (status == BARE_OK && changed) {
-        char key[32];
-        snprintf(key, sizeof(key), "%lld", id);
+        char key[48];
+        snprintf(key, sizeof(key), "%lld:%lld", id, edited ? generation+1 : 1LL);
         const bare_job_input job = {.kind = BARE_STR("scheduled_message"), .payload = bytes(key),
             .locale = BARE_STR("en"), .available_at = due, .max_attempts = 8};
         status = bare_job_enqueue(tx, &job);
@@ -75,52 +105,106 @@ bare_response *scheduled_write(bare_request *r)
         bare_tx_rollback(tx);
     json_object_put(p);
     if (status != BARE_OK || !id)
-        return problem(r, status == BARE_BUSY ? 503 : 422, "Unable to schedule this message.");
+        return problem(r,status==BARE_BUSY ? 503 : edited ? 409 : 422,
+            edited ? "The scheduled message changed or is no longer available. Refresh and try again." :
+                     "Unable to schedule this message.");
     Json *out = json_object_new_object();
     add_int(out, "id", id);
-    return reply(r, out, 201);
+    return reply(r, out, edited ? 200 : 201);
 }
+
+#ifdef APP_HTML
+static void scheduled_card(Buffer *b, Json *row, bool inline_view)
+{
+    Id id=val(row,"id"), generation=val(row,"generation");
+    bool failed=!strcmp(str(row,"state"),"failed");
+    buf(b,"<article class=\"scheduled-card%s\"><div><strong>",failed?" schedule-failed":"");
+    if (inline_view) {
+        view_icon(b,"clock");
+        buf(b,failed?" Failed to send":" Scheduled");
+    } else {
+        escape(b,str(row,"channel"));
+        if (val(row,"thread_id")) buf(b," · Thread reply");
+    }
+    buf(b,"</strong>");
+    if (failed) buf(b,"<small>Could not send. Check that the conversation and parent message are still available.</small>");
+    else buf(b,"<small>%s<time data-local-time=\"%lld\" data-clock></time></small>",
+        inline_view ? "Sends " : "",val(row,"due"));
+    mention_text_preview(row,"body");
+    buf(b,"<p>");
+    escape(b,str(row,"body"));
+    buf(b,"</p></div><div class=\"scheduled-actions\">"
+        "<button type=\"button\" class=\"secondary\" data-do=\"edit-scheduled\" data-schedule-id=\"%lld\">Edit or reschedule</button>"
+        "<button type=\"button\" class=\"secondary\" data-do=\"cancel-scheduled\" data-schedule-id=\"%lld\" data-generation=\"%lld\">Cancel</button></div></article>",
+        id,id,generation);
+}
+#endif
 
 bare_response *scheduled_list(bare_request *r)
 {
     Context c;
     if (!context_open(&c, r, false))
         return problem(r, 403, "Workspace access is required.");
-    Json *list = rows(c.db, "SELECT s.id,s.channel_id,s.due,s.state,substr(s.body,1,400) body,"
-        "CASE WHEN ch.kind='dm' THEN 'Direct message' ELSE ch.name END channel "
+    Id thread=integer(query(r,"thread"));
+    Json *list = rows(c.db, "SELECT s.id,s.channel_id,s.thread_id,s.due,s.state,s.generation,substr(s.body,1,400) body,"
+        "CASE WHEN ch.kind='dm' THEN coalesce((SELECT group_concat(name,', ') FROM (SELECT u.name FROM channel_members cm "
+        "JOIN users u ON u.id=cm.user_id WHERE cm.channel_id=ch.id AND cm.user_id<>s.user_id ORDER BY u.id LIMIT 8)),"
+        "'Direct message') ELSE '#'||ch.name END channel "
         "FROM scheduled_messages s JOIN channels ch ON ch.id=s.channel_id "
-        "WHERE ch.workspace_id=? AND s.user_id=? AND s.state<>'sent' ORDER BY s.state='failed',s.due,s.id LIMIT 200",
-        "ii", c.workspace, c.actor->id);
+        "WHERE ch.workspace_id=?1 AND s.user_id=?2 AND s.state<>'sent' AND "
+        "(?3=0 OR (s.channel_id=?3 AND coalesce(s.thread_id,0)=?4)) ORDER BY s.state='failed',s.due,s.id LIMIT 200",
+        "iiii", c.workspace, c.actor->id, c.channel, thread);
     sqlite3_close(c.db);
+#ifdef APP_HTML
     if (strcmp(query(r, "fragment"), "1"))
         return reply(r, list, 200);
     Buffer b = {0};
-    buf(&b, "<div class=\"wide-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Scheduled messages</h1></header><div class=\"feature-list\">");
-    for (size_t i = 0; i < json_object_array_length(list); i++) {
-        Json *row = json_object_array_get_idx(list, i);
-        buf(&b, "<article class=\"feature-row\"><div><strong>");
-        escape(&b, str(row, "channel"));
-        buf(&b, "</strong><p>");
-        mention_text_preview(row,"body");
-        escape(&b, str(row, "body"));
-        buf(&b, "</p><small>");
-        if (!strcmp(str(row, "state"), "failed"))
-            buf(&b, "Could not send. Check that the conversation and parent message are still available.");
-        else
-            buf(&b, "<time data-local-time=\"%lld\" data-clock></time>", val(row, "due"));
-        buf(&b, "</small></div><button class=\"secondary\" type=\"button\" data-cancel-scheduled=\"%lld\">Cancel</button></article>",
-            val(row, "id"));
-    }
-    if (!json_object_array_length(list))
+    if (!c.channel)
+        buf(&b,"<div class=\"wide-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Scheduled messages</h1></header>");
+    buf(&b,"<div class=\"scheduled-list\">");
+    for (size_t i=0; i<json_object_array_length(list); i++)
+        scheduled_card(&b,view_row(list,i),c.channel!=0);
+    if (!c.channel && !json_object_array_length(list))
         buf(&b, "<p class=\"feature-empty\">No messages are scheduled.</p>");
-    buf(&b, "</div></div>");
+    buf(&b, c.channel ? "</div>" : "</div></div>");
     json_object_put(list);
     return html(r, &b, 200);
+#else
+    return reply(r,list,200);
+#endif
 }
 
-static bool deliver_scheduled(sqlite3 *db, Id id)
+#ifdef APP_HTML
+bare_response *scheduled_edit_fields(bare_request *r)
 {
-    Json *list = rows(db, "SELECT * FROM scheduled_messages WHERE id=? AND state='pending'", "i", id);
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,404,"Scheduled message unavailable.");
+    Json *list=rows(c.db,"SELECT s.id,s.channel_id,s.generation,s.due,s.body FROM scheduled_messages s "
+        "JOIN channels ch ON ch.id=s.channel_id WHERE ch.workspace_id=? AND s.user_id=? AND s.id=? AND s.state<>'sent'",
+        "iii",c.workspace,c.actor->id,integer(param(r,"scheduled")));
+    Json *row=view_row(list,0);
+    Id scope=0;
+    bool allowed=row && channel_access(c.db,val(row,"channel_id"),c.actor->id,&scope,NULL) && scope==c.workspace;
+    sqlite3_close(c.db);
+    if (!allowed) {
+        json_object_put(list);
+        return problem(r,404,"Scheduled message unavailable.");
+    }
+    Buffer b={0};
+    buf(&b,"<div class=\"form-stack\" data-schedule-edit data-channel=\"%lld\" data-generation=\"%lld\" data-due=\"%lld\">"
+        "<label for=\"scheduled-body\">Message</label>"
+        "<textarea id=\"scheduled-body\" name=\"body\" rows=\"4\" maxlength=\"32000\" required data-focus>\n",
+        val(row,"channel_id"),val(row,"generation"),val(row,"due"));
+    escape(&b,str(row,"body"));
+    buf(&b,"</textarea></div>");
+    json_object_put(list);
+    return html(r,&b,200);
+}
+#endif
+
+static bool deliver_scheduled(sqlite3 *db, Id id, Id generation)
+{
+    Json *list = rows(db, "SELECT * FROM scheduled_messages WHERE id=? AND generation=? AND state='pending'", "ii", id,generation);
     Json *row = json_object_array_get_idx(list, 0);
     bool success = true;
     if (row) {
@@ -153,10 +237,14 @@ void chat_jobs(const app_state *app)
         if (bare_job_claim(app->db, time(NULL), 120, &job) != BARE_OK)
             return;
         bool completed = false;
+        Id id=0, generation=1;
         if (!strcmp(job.kind, "scheduled_message")) {
+            char *tail;
+            id=strtoll(job.payload,&tail,10);
+            if (*tail==':') generation=integer(tail+1);
             sqlite3 *db = chat_db(app);
             completed = db && run_sql(db, "BEGIN IMMEDIATE", "") &&
-                deliver_scheduled(db, integer(job.payload)) && run_sql(db, "COMMIT", "");
+                deliver_scheduled(db,id,generation) && run_sql(db, "COMMIT", "");
             sqlite3_close(db);
         } else if (!strcmp(job.kind,"notification_delivery")) {
             completed=dispatch_notifications(app);
@@ -167,8 +255,8 @@ void chat_jobs(const app_state *app)
             if (!strcmp(job.kind,"scheduled_message") && job.attempt>=8) {
                 sqlite3 *db=chat_db(app);
                 if (db) {
-                    run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND state='pending'","i",
-                        integer(job.payload));
+                    run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND generation=? AND state='pending'",
+                        "ii",id,generation);
                     sqlite3_close(db);
                 }
             }

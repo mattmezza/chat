@@ -37,12 +37,23 @@ export async function configurePush(api, enabled) {
 
 const mentions = new WeakMap();
 export const forgetMentions = (field) => mentions.delete(field);
+const mentionToken = /@\[([^\r\n]+?)\]\((?:user|group):\d+\)/gu;
+
+export function restoreMentionPayload(field, body) {
+  const picks = new Map();
+  field.value = body.replace(mentionToken, (token, label) => {
+    picks.set(label, token);
+    return "@" + label;
+  });
+  mentions.set(field, picks);
+}
 
 export function mentionPayload(field, body = field.value) {
   const recorded = mentions.get(field);
   if (!recorded?.size) return body;
   const choices = [...recorded].sort(([left], [right]) => right.length - left.length);
-  return body.replace(/(^|[\s([{])@([^@\r\n]{1,160})/gu, (text, prefix, label) => {
+  return body.replace(/`[^`\r\n]*`|(^|[\s([{])@([^@\r\n]{1,160})/gu, (text, prefix, label) => {
+    if (label === undefined) return text;
     for (const [name, token] of choices) {
       if (label.startsWith(name) && (!label[name.length] || /[\s,.!?;:)\]}]/u.test(label[name.length])))
         return prefix + token + label.slice(name.length);

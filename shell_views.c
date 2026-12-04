@@ -89,12 +89,21 @@ bare_response *view_sidebar(Context *c, Json *state)
     Json *me = item(state, "me"), *ws = item(state, "workspaces");
     buf(&b, "<template data-slot=\"profile-toggle\">");
     view_avatar(&b, me, person_presence(me,"seen"));
+    Id expiry = val(me, "status_until");
+    bool active_status = !expiry || expiry > (Id)time(NULL);
+    if (active_status && *str(me, "status_emoji")) {
+        buf(&b, "<span class=\"profile-status-badge\" title=\"");
+        escape(&b, str(me, "status_text"));
+        buf(&b, "\">");
+        escape(&b, str(me, "status_emoji"));
+        buf(&b, "</span>");
+    }
     buf(&b, "</template><template data-slot=\"profile-label\"><b>");
     escape(&b, str(me, "name"));
     buf(&b, "</b><small>");
     escape(&b, str(me, "email"));
     buf(&b, "</small>");
-    if ((!val(me,"status_until") || val(me,"status_until")>(Id)time(NULL)) && *str(me,"status_text")) {
+    if (active_status && *str(me,"status_text")) {
         buf(&b,"<small>");
         escape(&b,str(me,"status_emoji"));
         buf(&b," ");

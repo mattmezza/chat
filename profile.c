@@ -14,7 +14,8 @@ Json *account_profile(sqlite3 *db, Id user)
     Json *list = rows(db, "SELECT u.id,u.name,u.email,u.initials,u.color,u.first_name,u.last_name,u.display_name,"
         "u.job_title,u.status_text,u.status_emoji,u.status_until,u.presence,u.timezone,u.timezone_manual,u.avatar_version,"
         "coalesce((SELECT max(seen) FROM members WHERE user_id=u.id),0) seen,"
-        "p.theme,p.font,p.show_display,p.format_toolbar,p.compact,p.previews,p.unread_only,p.rail_labels,p.clock,"
+        "p.theme,p.font,coalesce(p.accent,'workspace') accent,p.show_display,p.format_toolbar,p.compact,p.previews,"
+        "p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
         "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview "
         "FROM users u LEFT JOIN user_preferences p ON p.user_id=u.id WHERE u.id=?", "i", user);
@@ -57,10 +58,12 @@ static bool update_settings(Context *c, Json *p, const char *tab)
     if (!run_sql(c->db, "INSERT OR IGNORE INTO user_preferences(user_id) VALUES(?)", "i", me))
         return false;
     if (!strcmp(tab, "appearance")) {
-        const char *theme = str(p, "theme"), *font = str(p, "font");
-        return one_of(theme, (const char *const[]){"light","dark","system",NULL}) &&
+        const char *theme = str(p, "theme"), *font = str(p, "font"), *accent = str(p, "accent");
+        return one_of(theme, (const char *const[]){"light","dark","system","device",NULL}) &&
             one_of(font, (const char *const[]){"default","geist",NULL}) &&
-            run_sql(c->db, "UPDATE user_preferences SET theme=?,font=? WHERE user_id=?", "ssi", theme, font, me);
+            (!item(p, "accent") || one_of(accent, (const char *const[]){"workspace","violet","ocean","rose","forest",NULL})) &&
+            run_sql(c->db, "UPDATE user_preferences SET theme=?,font=?,accent=coalesce(nullif(?,''),accent) WHERE user_id=?",
+                "sssi", theme, font, accent, me);
     }
     if (!strcmp(tab, "messages"))
         return run_sql(c->db, "UPDATE user_preferences SET show_display=?,compact=?,previews=? WHERE user_id=?",
@@ -333,7 +336,9 @@ bare_response *preferences_view(bare_request *r)
             field(&b,"Digest timezone (IANA)","timezone",*str(p,"timezone") ? str(p,"timezone") : "UTC","required maxlength=\"96\"");
             buf(&b,"<label>Pause delivery until<input name=\"pause\" type=\"datetime-local\" data-date-value=\"%lld\"></label>",val(p,"paused_until"));
         } else if (!strcmp(tab,"appearance")) {
-            choices(&b,"theme","Color scheme",str(p,"theme"),(const char *const[]){"system","Match system","light","Light","dark","Dark",NULL});
+            choices(&b,"theme","Color scheme",str(p,"theme"),(const char *const[]){"device","Default","system","Match system","light","Light","dark","Dark",NULL});
+            choices(&b,"accent","Color palette",str(p,"accent"),(const char *const[]){"workspace","Workspace default",
+                "violet","Violet","ocean","Ocean","rose","Rose","forest","Forest",NULL});
             choices(&b,"font","Font",str(p,"font"),(const char *const[]){"default","Inter and Manrope","geist","Geist and Geist Mono",NULL});
         } else if (!strcmp(tab,"messages")) {
             check(&b,"show_display","Prefer display names for message authors",p,false);

@@ -1,6 +1,6 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=3";
-import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload } from "/assets/chat/account.js";
+import { createPanels } from "/assets/chat/panels.js?v=4";
+import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js";
 import { resizePanels } from "/assets/chat/layout.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -84,6 +84,7 @@ let selectedGeneration = 0,
 let initialized = false;
 let modalOptions = {};
 let sidebarSignature, sidebarRequest, detailRequest, channelFragments;
+let scheduleVersion, scheduleRequest;
 let activityPolls = 0;
 let lastFullChannelRefresh = 0;
 
@@ -178,7 +179,9 @@ function clockOptions() {
 
 function applyPreferences(me = {}) {
   const root = document.documentElement;
-  if (me.theme && me.theme !== "device") setTheme(me.theme);
+  setTheme(me.theme && me.theme !== "device" ? me.theme : "light");
+  root.dataset.accent = me.accent && me.accent !== "workspace" ? me.accent : workspace()?.color || "violet";
+  local.set("chat-accent", root.dataset.accent);
   root.dataset.font = me.font || "default";
   local.set("chat-font", root.dataset.font);
   for (const [attr, key, fallback] of [
@@ -363,14 +366,14 @@ async function syncSidebar() {
   applyPreferences(data.me);
   updateActivity(data.activity_unread);
   const name = work?.name || "Chat";
-  document.documentElement.dataset.accent = work?.color || "violet";
   $(".workspace-title span").textContent = name;
   $("#mobile-workspace-name").textContent = name;
   $("#rail-workspace").textContent = initials(name);
   $("#top-search span").textContent = `Search in ${name}`;
   $("[data-do=analytics].rail-button").hidden = !isAdmin();
   $("[data-do=settings].rail-button").hidden = !isAdmin();
-  const signature = JSON.stringify([ws, data.me, data.workspaces, data.role, data.sections, data.placements,
+  const statusActive = !data.me.status_until || data.me.status_until > Date.now() / 1000;
+  const signature = JSON.stringify([ws, data.me, statusActive, data.workspaces, data.role, data.sections, data.placements,
     data.channels?.map(({ id, name, kind, initials, color, online, unread, presence, avatar_version }) =>
       [id, name, kind, initials, color, online > Date.now() / 1000 - 180, unread, presence, avatar_version])]);
   if (signature === sidebarSignature) {
@@ -673,7 +676,8 @@ async function selectChannel(
     const ws = state.workspace;
     const [channel] = await api(`/w/${ws}/state?conversation=${id}`);
     if (ws !== state.workspace || !channel) return;
-    state.data.channels.push({ ...channel, pinnedConversation: true });
+    if (!state.data.channels.some((entry) => entry.id === id))
+      state.data.channels.push({ ...channel, pinnedConversation: true });
   }
   const returning = state.view !== "chat";
   const change = id !== state.channel || force;
@@ -687,6 +691,10 @@ async function selectChannel(
     $("#face-stack").replaceChildren();
     state.timelineVersion = null;
     timeline.replaceChildren();
+    const pending = $("#conversation-scheduled");
+    pending.hidden = true;
+    pending.replaceChildren();
+    scheduleVersion = undefined;
     clearContext(true);
   }
   showChat();
@@ -707,6 +715,7 @@ async function selectChannel(
   await Promise.all([
     loadTimeline({ scroll: true, jump: thread ? 0 : jump }),
     loadDetails(),
+    loadScheduled(),
   ]);
 }
 async function collectChannels(id, data) {
@@ -759,7 +768,8 @@ async function refreshState(full = true) {
   }
 }
 async function refreshWorkspace(ws, full) {
-  const fresh = await api(`/w/${ws}/state`);
+  const scheduleChannel = state.view === "chat" ? state.channel : 0;
+  const fresh = await api(`/w/${ws}/state?scheduled_for=${scheduleChannel}`);
   if (ws !== state.workspace) return;
   if (fresh.next_channel) {
     if (full || Date.now() - lastFullChannelRefresh > 12000)
@@ -789,6 +799,11 @@ async function refreshWorkspace(ws, full) {
     return;
   }
   refreshHeader();
+  const version = JSON.stringify(fresh.schedule_version);
+  if (state.view === "chat" && scheduleChannel === state.channel && scheduleChannel && version !== scheduleVersion) {
+    scheduleVersion = version;
+    await loadScheduled();
+  }
   const nearBottom =
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 170;
   if (
@@ -845,7 +860,7 @@ async function openThread(id, jump = 0) {
       input.focus();
     }
   });
-  await loadTimeline({ section: id, jump });
+  await Promise.all([loadTimeline({ section: id, jump }), loadScheduled()]);
 }
 function closeDrawer() {
   state.thread = 0;
@@ -1247,15 +1262,67 @@ async function jumpToActivity(data) {
   await refreshState();
 }
 
+async function loadScheduled() {
+  if (!state.channel || state.view !== "chat" || !navigator.onLine) return;
+  scheduleRequest?.abort();
+  const request = new AbortController();
+  scheduleRequest = request;
+  const route = path() + "/scheduled?fragment=1";
+  const scopes = [[0, $("#conversation-scheduled")]];
+  if (state.thread) scopes.push([state.thread, $("#thread-scheduled")]);
+  try {
+    await Promise.all(scopes.filter(([, slot]) => slot).map(async ([thread, slot]) => {
+      const content = await fragment(route + "&thread=" + thread, request.signal);
+      if (request.signal.aborted || !slot.isConnected) return;
+      slot.hidden = !$(".scheduled-card", content);
+      slot.replaceChildren(content);
+    }));
+  } catch {
+    if (!request.signal.aborted) scheduleVersion = undefined;
+  } finally {
+    if (scheduleRequest === request) scheduleRequest = undefined;
+  }
+}
+
+function scheduleTime(fields, due) {
+  const now = new Date();
+  const later = new Date(now.getTime() + 3600000);
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9);
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ((8 - now.getDay()) % 7 || 7), 9);
+  const sendAt = $("[name=send_at]", fields);
+  sendAt.min = localDateTime(now.getTime() / 1000);
+  sendAt.value = localDateTime(due || (later.getDate() === now.getDate() ? later : tomorrow).getTime() / 1000);
+  const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", ...clockOptions() });
+  const choices = [
+    ["later", "Today", later, later.getDate() === now.getDate()],
+    ["tomorrow", "Tomorrow", tomorrow, true],
+    ["monday", new Intl.DateTimeFormat(undefined, { weekday: "long" }).format(monday), monday, +monday !== +tomorrow],
+  ].map(([key, name, date, show]) => {
+    const button = $("[data-schedule-preset=" + key + "]", fields);
+    const value = localDateTime(date.getTime() / 1000);
+    button.textContent = `${name} at ${clock.format(date)}`;
+    button.hidden = !show;
+    button.onclick = () => {
+      sendAt.value = value;
+      sync();
+    };
+    return [button, value];
+  });
+  function sync() {
+    for (const [button, value] of choices)
+      button.setAttribute("aria-pressed", String(!button.hidden && sendAt.value === value));
+  }
+  sendAt.addEventListener("input", sync);
+  sync();
+}
+
 function schedule(field, thread = 0) {
   if (!field || state.editing && !thread) return toast("Finish editing before scheduling a message.");
   const body = mentionPayload(field).trim();
   if (!body) return toast("Write a message first.");
   const route = path(), quote = thread ? 0 : state.quote?.id || 0;
   const fields = template("schedule-fields");
-  const sendAt = $("input", fields);
-  sendAt.value = localDateTime(Date.now() / 1000 + 3600);
-  sendAt.min = localDateTime(Date.now() / 1000);
+  scheduleTime(fields);
   const key = nonce();
   return modalForm("Schedule message", fields, "Schedule send", async (data) => {
     const due = Math.round(new Date(data.get("send_at")).getTime() / 1000);
@@ -1267,8 +1334,44 @@ function schedule(field, thread = 0) {
         local.remove(draftKey());
         clearContext();
       }
+      await loadScheduled();
     }
     toast("Message scheduled.");
+  });
+}
+
+async function refreshScheduledView() {
+  if (state.view === "scheduled") await panels.scheduled({ history: false });
+  else await loadScheduled();
+}
+
+async function editScheduled(target) {
+  const base = workspacePath(), version = viewEpoch, id = +target.dataset.scheduleId;
+  const content = await fragment(base + "/scheduled/" + id);
+  if (base !== workspacePath() || version !== viewEpoch) return;
+  const editor = $("[data-schedule-edit]", content);
+  const field = $("textarea", editor);
+  const route = base + "/c/" + editor.dataset.channel;
+  restoreMentionPayload(field, field.value);
+  const fields = template("schedule-fields");
+  scheduleTime(fields, +editor.dataset.due);
+  $("[data-focus]", fields).removeAttribute("data-focus");
+  fields.prepend(editor);
+  const box = modalForm("Edit scheduled message", fields, "Save scheduled message", async (data) => {
+    const due = Math.round(new Date(data.get("send_at")).getTime() / 1000);
+    await api(route + "/scheduled", { id, generation: +editor.dataset.generation, due, body: mentionPayload(field).trim() });
+    await refreshScheduledView();
+    toast("Scheduled message updated.");
+  });
+  bindMentions(field, $("form", box), fragment, () => route);
+}
+
+function cancelScheduled(target) {
+  const route = workspacePath() + "/scheduled";
+  return confirmAction("Cancel scheduled message", "The message will be removed from the queue.", "Cancel message", async () => {
+    await api(route, { id: +target.dataset.scheduleId, generation: +target.dataset.generation });
+    await refreshScheduledView();
+    toast("Scheduled message canceled.");
   });
 }
 
@@ -1277,11 +1380,16 @@ function conversationAction(action, title, detail) {
   return confirmAction(title, detail, title, async () => {
     await api(base + "/details/" + action, {});
     if (action === "hide" || action === "delete") {
-      const next = state.data.channels.find((row) => row.id !== id && !row.pinnedConversation && !row.archived);
+      state.data.channels = state.data.channels.filter((row) => row.id !== id);
+      const next = state.data.channels.find((row) => !row.pinnedConversation && !row.archived);
       if (next) await selectChannel(next.id, { force: true });
       else {
+        ++selectedGeneration;
         state.channel = 0;
+        state.thread = 0;
+        timeline.replaceChildren();
         showPanel("chat", template("empty-workspace"));
+        setUrl(false);
       }
     }
     await refreshState();
@@ -1294,6 +1402,15 @@ const operations = {
   back: () => history.back(),
   forward: () => history.forward(),
   recent: showRecent,
+  "mention-profile": async (target) => {
+    const at = viewEpoch, ws = state.workspace;
+    const content = await fragment(`/w/${ws}/profiles/${Number(target.dataset.user)}`);
+    if (ws === state.workspace && at === viewEpoch) popup("Profile", content);
+  },
+  "edit-own-profile": () => {
+    dialog.close();
+    return panels.preferences("profile");
+  },
   theme: async () => {
     const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     setTheme(theme);
@@ -1312,6 +1429,8 @@ const operations = {
   },
   schedule: () => schedule(composer),
   "schedule-reply": () => schedule($("#thread-form textarea"), state.thread),
+  "edit-scheduled": editScheduled,
+  "cancel-scheduled": cancelScheduled,
   "mark-read": async () => {
     await api(path() + "/details/mark-read", {});
     await refreshState();
@@ -1367,11 +1486,15 @@ const operations = {
     toast("You joined the channel.");
   },
   install: async () => {
-    if (installPrompt) {
-      await installPrompt.prompt();
-      installPrompt = null;
-    } else
-      popup("Install Chat", template("install"));
+    const prompt = installPrompt;
+    installPrompt = null;
+    if (prompt) {
+      try {
+        await prompt.prompt();
+        return;
+      } catch {}
+    }
+    popup("Install Chat", template("install"));
   },
   signout: async () => {
     await configurePush(api, false).catch(() => {});
@@ -1381,9 +1504,9 @@ const operations = {
   ...panels.actions,
 };
 window.addEventListener("beforeinstallprompt", (event) => {
-  event.preventDefault();
   installPrompt = event;
 });
+window.addEventListener("appinstalled", () => { installPrompt = null; });
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button,a");
   if (!target || event.defaultPrevented || event.button !== 0) return;
@@ -1440,7 +1563,7 @@ document.addEventListener("click", async (event) => {
         const body = $(".message-body", article);
         state.editing = id;
         state.quote = null;
-        composer.value = body.dataset.source ?? body.textContent;
+        restoreMentionPayload(composer, body.dataset.source ?? body.textContent);
         updateComposerContext();
         composer.focus();
         return;

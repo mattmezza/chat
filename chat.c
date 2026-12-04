@@ -91,14 +91,19 @@ static void multiline(Buffer *b, const char *text)
         }
         const char *mention_label=NULL, *mention_stop=mention_end(p,&mention_label);
         if (mention_stop) {
-            buf(b,"<span class=\"mention\">@");
+            bool user=!strncmp(mention_label+2,"user:",5);
+            if (user)
+                buf(b,"<button type=\"button\" class=\"mention\" data-do=\"mention-profile\" data-user=\"%lld\" aria-haspopup=\"dialog\">@",
+                    strtoll(mention_label+7,NULL,10));
+            else
+                buf(b,"<span class=\"mention\">@");
             escape_slice(b,p+2,(size_t)(mention_label-p-2));
-            buf(b,"</span>");
+            buf(b,user ? "</button>" : "</span>");
             p=mention_stop;
             continue;
         }
-        if (!strncmp(p,"@all",4) || !strncmp(p,"@here",5)) {
-            size_t n=p[1]=='a' ? 4 : 5;
+        if (!strncasecmp(p,"@all",4) || !strncasecmp(p,"@here",5)) {
+            size_t n=!strncasecmp(p,"@all",4) ? 4 : 5;
             if (!p[n] || strchr(" \t\r\n,.!?;:)]}",p[n])) {
                 buf(b,"<span class=\"mention\">%.*s</span>",(int)n,p);
                 p+=n;
@@ -160,8 +165,8 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN members m2 ON m2.workspace_id=c.workspace_id "
             "AND m2.user_id=u.id "
             "WHERE c.workspace_id=? AND c.id>? AND (?=0 OR c.id=?) AND " 
-            "(?<>0 OR (c.archived IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id " 
-            "AND h.user_id=cm.user_id AND h.last_message>=coalesce((SELECT max(id) FROM messages WHERE channel_id=c.id),0)))) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
+            "(?<>0 OR (c.archived IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id "
+            "AND h.user_id=cm.user_id))) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
             "OR "
             "(c.kind='private' AND c.members_only=0 AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT ?",
             "iiiiiiiiiissi", only, a, a, a, a, c->workspace, after, only, only, only, c->role, c->role, limit);
@@ -235,6 +240,12 @@ bare_response *state_view(bare_request *r)
             sqlite3_close(c.db);
             return reply(r, out, 200);
         }
+        Id scheduled=integer(query(r,"scheduled_for"));
+        if (scheduled)
+            add(out,"schedule_version",rows(c.db,"SELECT id,generation,state FROM scheduled_messages "
+                "WHERE channel_id=? AND user_id=? AND state<>'sent' AND "
+                "EXISTS(SELECT 1 FROM channels WHERE id=channel_id AND workspace_id=?) ORDER BY due,id LIMIT 200",
+                "iii",scheduled,a,w));
         add(out, "sections",
             rows(c.db, "SELECT id,name FROM sections WHERE workspace_id=? AND user_id=? ORDER BY position,id",
                  "ii", w, a));
@@ -269,7 +280,7 @@ bare_response *state_view(bare_request *r)
 
 static const char *const projection =
     "SELECT "
-    "m.id,m.body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,coalesce(m.original_author,"
+    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,coalesce(m.original_author,"
     "CASE WHEN ?1 THEN nullif(u.display_name,'') END,u.name,'Former "
     "teammate') name,"
     "coalesce(u.initials,'?') initials,coalesce(u.color,'lavender') color,u.id avatar_user,u.avatar_version,"
@@ -287,6 +298,9 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
 {
     Id id = val(m, "id");
     const char *who = str(m, "name"), *body = str(m, "body");
+    Buffer resolved = {0};
+    if (flag(m,"legacy_body") && resolve_mentions(db,c->workspace,val(m,"user_id"),body,&resolved) && resolved.data)
+        body=resolved.data;
     buf(b, "<article class=\"message group\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"", id, id);
     escape(b, who);
     buf(b, "\" data-mine=\"%d\">", val(m, "user_id") == c->actor->id);
@@ -336,6 +350,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
     escape(b, body);
     buf(b, "\">");
     multiline(b, body);
+    clear(&resolved);
     buf(b, "</div>");
     Json *files = rows(db, "SELECT id,name,mime,size FROM files WHERE message_id=? ORDER BY id", "i", id);
     for (size_t i = 0; i < json_object_array_length(files); i++) {
@@ -524,14 +539,17 @@ Id insert_message(Context *c, const char *body, Id quote, Id thread, const char 
                              "iis", c->channel, c->actor->id, nonce);
         if (existing)
             return number(c->db,
-                          "SELECT id FROM messages WHERE id=? AND body=? AND coalesce(quote_id,0)=? AND "
+                          "SELECT id FROM messages WHERE id=? AND coalesce(nullif(source_body,''),body)=? AND coalesce(quote_id,0)=? AND "
                           "coalesce(thread_id,0)=?",
                           "isii", existing, body, quote, thread);
     }
-    if (!run_sql(c->db,
-                 "INSERT INTO messages(channel_id,user_id,body,quote_id,thread_id,nonce) "
-                 "VALUES(?,?,?,nullif(?,0),nullif(?,0),nullif(?,''))",
-                 "iisiis", c->channel, c->actor->id, body, quote, thread, nonce))
+    Buffer resolved={0};
+    bool saved=resolve_mentions(c->db,c->workspace,c->actor->id,body,&resolved) &&
+        run_sql(c->db,"INSERT INTO messages(channel_id,user_id,body,quote_id,thread_id,nonce,source_body) "
+            "VALUES(?,?,?,nullif(?,0),nullif(?,0),nullif(?,''),?)",
+            "iisiiss",c->channel,c->actor->id,resolved.data?resolved.data:body,quote,thread,nonce,resolved.data?body:"");
+    clear(&resolved);
+    if (!saved)
         return 0;
     Id id = sqlite3_last_insert_rowid(c->db);
     return message_delivery(c->db, c->workspace, id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
@@ -567,8 +585,12 @@ bare_response *message_write(bare_request *r)
         Id author = number(c.db, "SELECT user_id FROM messages WHERE id=?", "i", id);
         if (!strcmp(action, "edit") && author == actor && strlen(body) <= 32000 &&
             strspn(body, " \r\n\t") != strlen(body)) {
-            success = run_sql(c.db, "UPDATE messages SET body=?,edited=unixepoch() WHERE id=?", "si", body, id) &&
+            Buffer resolved={0};
+            success = resolve_mentions(c.db,c.workspace,actor,body,&resolved) &&
+                run_sql(c.db, "UPDATE messages SET body=?,source_body=?,edited=unixepoch() WHERE id=?",
+                    "ssi",resolved.data?resolved.data:body,resolved.data?body:"",id) &&
                 activity_message(c.db,c.workspace,id,true);
+            clear(&resolved);
             if (success)
                 audit(c.db, c.workspace, actor, "message.edited", "");
         } else if (!strcmp(action, "delete") && (author == actor || channel_manage(&c))) {

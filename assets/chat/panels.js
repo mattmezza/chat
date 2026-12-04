@@ -111,9 +111,8 @@ export function createPanels(ui) {
     const result = await wsAction("dm", { users }, base);
     if (base !== workspacePath() || version !== viewVersion()) return;
     if (dialog.open) dialog.close();
+    await selectChannel(result.id, { push: !fromComposer, force: true });
     await refresh();
-    if (base === workspacePath() && version === viewVersion())
-      await selectChannel(result.id, { push: !fromComposer });
   }
 
   async function composeDM(options) {
@@ -261,18 +260,7 @@ export function createPanels(ui) {
     };
   }
 
-  async function scheduled(options) {
-    const base = workspacePath();
-    if (!await page("scheduled", url(base + "/scheduled"), options)) return;
-    panel.onclick = (event) => {
-      const btn = event.target.closest("[data-cancel-scheduled]");
-      if (!btn) return;
-      confirmAction("Cancel scheduled message", "The message will be removed from the queue.", "Cancel message", async () => {
-        await api(base + "/scheduled", { id: +btn.dataset.cancelScheduled });
-        await scheduled({ history: false });
-      });
-    };
-  }
+  const scheduled = (options) => page("scheduled", url(workspacePath() + "/scheduled"), options);
 
   async function archived(options) {
     const route = workspacePath() + "/panels/archived";
@@ -281,7 +269,12 @@ export function createPanels(ui) {
       const btn = event.target.closest("[data-archived-open],[data-archive-after]");
       if (!btn) return;
       try {
-        if (btn.dataset.archivedOpen) await selectChannel(+btn.dataset.archivedOpen);
+        if (btn.dataset.archivedOpen) {
+          const id = +btn.dataset.archivedOpen;
+          if (btn.hasAttribute("data-reopen-dm")) await api(path(id) + "/details/restore", {});
+          await selectChannel(id, { force: true });
+          await refresh();
+        }
         else btn.replaceWith(await fragment(url(route, { after: btn.dataset.archiveAfter })));
       } catch (reason) { error(reason); }
     };
