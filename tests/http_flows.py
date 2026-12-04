@@ -1,4 +1,5 @@
 """Exercise Chat over a real socket and disposable SQLite database."""
+from base64 import b64decode
 import io
 import json
 import os
@@ -272,6 +273,95 @@ def run(base, database):
     assert b'data-member-page' in owner.call(endpoint+"/members/permissions?fragment=1")
     assert b'data-slot="drawer-body"' in owner.call(f"{endpoint}/c/{general}/details/details?fragment=1")
     member.call(endpoint+f"/members/group?target={group_id}",code=403)
+    # Profile settings, delivery scopes and lifecycle via the same entry points as the PWA.
+    profile=member.call("/account/profile",{"first_name":"Member","last_name":"Two","display_name":"Atlas","job_title":"Engineer"})
+    assert profile["display_name"]=="Atlas" and profile["name"]=="Member Two"
+    assert b"Geist and Geist Mono" in member.call("/preferences/appearance")
+    member.call("/account/messages",{"show_display":True,"previews":True})
+    member.call("/account/presence",{"presence":"away"})
+    member.call("/account/status",{"emoji":"☕","status":"Break","until":int(time.time())+600})
+    assert member.call("/state")["me"]["status_text"]=="Break"
+    member.call("/account/region",{"timezone":"America/New_York","clock":"24","auto_timezone":False})
+    member.call("/account/detect-zone",{"timezone":"Europe/Zurich"})
+    assert member.call("/state")["me"]["timezone"]=="America/New_York"
+    png=b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6XBrXcAAAAASUVORK5CYII=")
+    member.call("/profile/avatar",png,mime="image/png")
+    assert owner.call(f"/avatars/{mid}")==png
+    member.call("/profile/avatar",b'<svg xmlns="http://www.w3.org/2000/svg"/>',mime="image/svg+xml",code=422)
+
+    owner.call(chat+"/details/add",{"user":mid})
+    guest.call("/account/presence",{"presence":"online"})
+    def send(body, **extra):
+        return owner.call(chat+"/messages/send",{"body":body,**extra})["id"]
+    def activity(client, message):
+        return next((row for row in client.call("/activity") if row["message_id"]==message),None)
+    direct=send("Hello @Atlas, meet the team")
+    full=send("Good morning @Member Two")
+    canonical=send(f"Hello @[Atlas](user:{mid})")
+    assert all(activity(member, msg)["reason"]==6 for msg in [direct,full,canonical])
+    group_msg=send("Project update for @team.")
+    assert activity(member,group_msg)["reason"]==5 and not activity(guest,group_msg)
+    active=send("Ready for @here?")
+    assert activity(guest,active)["reason"]==4 and not activity(member,active)
+    all_msg=send("Morning @all!")
+    assert activity(member,all_msg)["reason"]==4 and activity(guest,all_msg)["reason"]==4
+    root_message=send("Subscribe to this discussion")
+    member.call(chat+"/messages/follow",{"id":root_message})
+    reply=send("This is a followed reply",thread=root_message)
+    assert activity(member,reply)["reason"]==2
+    member.call(chat+"/messages/unfollow",{"id":root_message})
+    assert not activity(member,send("Another reply",thread=root_message))
+    member.call("/activity",{"id":0})
+    assert member.call("/state")["activity_unread"]==0
+    assert b'@Atlas' in owner.call(chat+f"/timeline?around={canonical}")
+    assert any(row["id"]==direct for row in owner.call(endpoint+"/insights/search?"+parse.urlencode(
+        {"q":"Hello from:owner in:#general"}))["messages"])
+
+    bot=owner.call(endpoint+"/bots",{"action":"create","name":"Build Agent"})
+    member.call(endpoint+"/bots",code=403)
+    bot_base=f"/api/v1/workspaces/{ws}/channels"
+    bearer={"Authorization":"Bearer "+bot["token"]}
+    assert not owner.call(bot_base,headers=bearer)["channels"]
+    owner.call(endpoint+"/bots",{"action":"grant","id":bot["id"],"channel":general})
+    assert owner.call(bot_base,headers=bearer)["channels"][0]["id"]==general
+    bot_route=f"{bot_base}/{general}/messages"
+    bot_post={"text":"Build finished","nonce":"build-15"}
+    posted=owner.call(bot_route,bot_post,headers=bearer,code=201)["id"]
+    assert owner.call(bot_route,bot_post,headers=bearer,code=201)["id"]==posted
+    assert owner.call(bot_route,headers=bearer)["messages"][0]["author"]=="Build Agent"
+    owner.call(f"{bot_base}/{private}/messages",headers=bearer,code=404)
+    owner.call(endpoint+"/bots",{"action":"disable","id":bot["id"]})
+    owner.call(bot_route,headers=bearer,code=401)
+
+    due=int(time.time())+5
+    payload={"body":"Durable scheduled message\nSecond line","due":due,"nonce":"schedule-http"}
+    queued=owner.call(chat+"/scheduled",payload,code=201)["id"]
+    assert owner.call(chat+"/scheduled",payload,code=201)["id"]==queued
+    assert owner.call(endpoint+"/scheduled")[0]["id"]==queued
+    cancelled=owner.call(chat+"/scheduled",dict(payload,body="Cancelled message",nonce="cancel-http"),code=201)["id"]
+    owner.call(endpoint+"/scheduled",{"id":cancelled})
+    expired=time.monotonic()+10
+    while b"Durable scheduled message" not in owner.call(chat+"/timeline"):
+        assert time.monotonic()<expired, "bare worker missed the scheduled job"
+        time.sleep(.25)
+    assert b"Cancelled message" not in owner.call(chat+"/timeline")
+    assert not owner.call(endpoint+"/scheduled")
+    owner.call(f"{endpoint}/c/{dm}/details/hide",{})
+    assert dm not in [r["id"] for r in owner.call(endpoint+"/state")["channels"]]
+    assert b"Closed direct message" in owner.call(endpoint+"/panels/archived?fragment=1")
+    assert owner.settings(ws,"dm",{"user":mid})["id"]==dm
+    lifecycle=owner.settings(ws,"channel",{"name":"lifecycle"})["id"]
+    target=f"{endpoint}/c/{lifecycle}"
+    owner.call(target+"/messages/send",{"body":"Archive retains this text"})
+    owner.call(target+"/details/archive",{})
+    assert lifecycle not in [r["id"] for r in owner.call(endpoint+"/state")["channels"]]
+    assert b"Archive retains this text" in owner.call(target+"/timeline")
+    owner.call(target+"/messages/send",{"body":"Closed"},code=409)
+    owner.call(target+"/details/restore",{})
+    owner.call(target+"/messages/send",{"body":"Restored"})
+    owner.call(target+"/details/archive",{})
+    owner.call(target+"/details/delete",{})
+    owner.call(target+"/timeline",code=404)
     with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]

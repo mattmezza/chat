@@ -202,7 +202,8 @@ bare_response *workspace_action(bare_request *r)
         }
     } else if (!strcmp(action, "profile")) {
         if (name_ok(name, 80))
-            success = run_sql(c.db, "UPDATE users SET name=? WHERE id=?", "si", name, actor);
+            success = run_sql(c.db,"UPDATE users SET name=trim(?1),first_name=substr(trim(?1),1,instr(trim(?1)||' ',' ')-1),"
+                "last_name=trim(substr(trim(?1),instr(trim(?1)||' ',' ')+1)) WHERE id=?2","si",name,actor);
     } else if (!strcmp(action, "invite")) {
         denied = !admin(&c) || (!strcmp(role, "admin") && strcmp(c.role, "owner"));
         const char *email = str(p, "email");

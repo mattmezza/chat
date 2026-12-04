@@ -396,6 +396,8 @@ export function createPanels(ui) {
     setViewUrl(false, { tab });
     const send = async (which, payload) => {
       const profile = await api("/account/" + which, payload);
+      if (getState().data.me.show_display !== profile.show_display || getState().data.me.clock !== profile.clock)
+        getState().timelineVersion = null;
       getState().data.me = profile;
       applyPreferences(profile);
       toast("Preferences saved.");
@@ -405,10 +407,11 @@ export function createPanels(ui) {
     for (const field of panel.querySelectorAll("[data-date-value]"))
       if (+field.dataset.dateValue) field.value = localDateTime(+field.dataset.dateValue);
     panel.onclick = async (event) => {
-      const btn = event.target.closest("[data-preference-tab],[data-push],[data-clear-status],[data-avatar-remove]");
+      const btn = event.target.closest("[data-preference-tab],[data-push],[data-clear-status],[data-avatar-remove],[data-status-emoji]");
       if (!btn) return;
       try {
-        if (btn.dataset.preferenceTab) await preferences(btn.dataset.preferenceTab, { history: false });
+        if (btn.dataset.statusEmoji) btn.form.elements.emoji.value = btn.dataset.statusEmoji;
+        else if (btn.dataset.preferenceTab) await preferences(btn.dataset.preferenceTab, { history: false });
         else if (btn.dataset.push) {
           await configurePush(api, btn.dataset.push === "on");
           toast(btn.dataset.push === "on" ? "Push enabled on this device." : "Push disabled on this device.");

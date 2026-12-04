@@ -86,27 +86,28 @@ bare_response *scheduled_list(bare_request *r)
     Context c;
     if (!context_open(&c, r, false))
         return problem(r, 403, "Workspace access is required.");
-    Json *list = rows(c.db, "SELECT s.id,s.channel_id,s.due,s.state,s.body,"
+    Json *list = rows(c.db, "SELECT s.id,s.channel_id,s.due,s.state,substr(s.body,1,400) body,"
         "CASE WHEN ch.kind='dm' THEN 'Direct message' ELSE ch.name END channel "
         "FROM scheduled_messages s JOIN channels ch ON ch.id=s.channel_id "
-        "WHERE ch.workspace_id=? AND s.user_id=? AND s.state<>'sent' ORDER BY s.due,s.id LIMIT 200",
+        "WHERE ch.workspace_id=? AND s.user_id=? AND s.state<>'sent' ORDER BY s.state='failed',s.due,s.id LIMIT 200",
         "ii", c.workspace, c.actor->id);
     sqlite3_close(c.db);
     if (strcmp(query(r, "fragment"), "1"))
         return reply(r, list, 200);
     Buffer b = {0};
-    buf(&b, "<div class=\"wide-page\"><header class=\"panel-heading\"><h2>Scheduled messages</h2></header><div class=\"feature-list\">");
+    buf(&b, "<div class=\"wide-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Scheduled messages</h1></header><div class=\"feature-list\">");
     for (size_t i = 0; i < json_object_array_length(list); i++) {
         Json *row = json_object_array_get_idx(list, i);
         buf(&b, "<article class=\"feature-row\"><div><strong>");
         escape(&b, str(row, "channel"));
         buf(&b, "</strong><p>");
+        mention_text_preview(row,"body");
         escape(&b, str(row, "body"));
         buf(&b, "</p><small>");
         if (!strcmp(str(row, "state"), "failed"))
             buf(&b, "Could not send. Check that the conversation and parent message are still available.");
         else
-            buf(&b, "<time data-local-time=\"%lld\"></time>", val(row, "due"));
+            buf(&b, "<time data-local-time=\"%lld\" data-clock></time>", val(row, "due"));
         buf(&b, "</small></div><button class=\"secondary\" type=\"button\" data-cancel-scheduled=\"%lld\">Cancel</button></article>",
             val(row, "id"));
     }

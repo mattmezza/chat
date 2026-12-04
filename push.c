@@ -61,12 +61,18 @@ static bool unbase(const char *encoded, unsigned char *out, size_t expect)
     return true;
 }
 
+static int reject_password(char *buffer, int size, int flag, void *opaque)
+{
+    (void)buffer; (void)size; (void)flag; (void)opaque;
+    return 0;
+}
+
 static EVP_PKEY *read_key(void)
 {
     const char *path=getenv("CHAT_VAPID_KEY_FILE");
     FILE *file=path && *path ? fopen(path,"rb") : NULL;
     if (!file) return NULL;
-    EVP_PKEY *key=PEM_read_PrivateKey(file,NULL,NULL,NULL);
+    EVP_PKEY *key=PEM_read_PrivateKey(file,NULL,reject_password,NULL);
     fclose(file);
     char curve[32];
     if (key && EVP_PKEY_is_a(key,"EC") &&

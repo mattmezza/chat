@@ -177,7 +177,19 @@
     <button type="button" class="secondary" data-drop-recipient><span></span><i class="icon i-x" aria-hidden="true"></i></button>
 </template>
 <template id="template-thread">
-    <div id="thread-timeline"></div><form class="thread-compose" id="thread-form"><input name="body" type="text" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"><button class="send-button" type="submit" aria-label="Send reply"><i class="icon i-send" aria-hidden="true"></i></button><button type="button" class="icon-button" data-do="schedule-reply" aria-label="Schedule reply"><i class="icon i-clock" aria-hidden="true"></i></button></form>
+    <div id="thread-timeline"></div>
+    <form class="thread-compose" id="thread-form">
+        <div class="composer-format">
+            <button type="button" class="icon-button" data-format="bold" aria-label="Bold"><i class="icon i-bold" aria-hidden="true"></i></button>
+            <button type="button" class="icon-button" data-format="italic" aria-label="Italic"><i class="icon i-italic" aria-hidden="true"></i></button>
+            <button type="button" class="icon-button" data-format="code" aria-label="Inline code"><i class="icon i-code-xml" aria-hidden="true"></i></button>
+        </div>
+        <textarea name="body" rows="2" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"></textarea>
+        <div class="send-options">
+            <button class="send-button" type="submit" aria-label="Send reply"><i class="icon i-send" aria-hidden="true"></i></button>
+            <button type="button" class="icon-button" data-do="schedule-reply" aria-label="Schedule reply"><i class="icon i-clock" aria-hidden="true"></i></button>
+        </div>
+    </form>
 </template>
 <template id="template-drawer-loading"><div class="drawer-loading">Loading channel details…</div></template>
 <template id="template-outbox"><div class="data-box"><h3>Queued messages</h3></div></template>

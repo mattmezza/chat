@@ -1,6 +1,6 @@
 import htmx from "/assets/htmx.js";
 import { createPanels } from "/assets/chat/panels.js?v=3";
-import { bindMentions, configurePush, localDateTime, mentionPayload } from "/assets/chat/account.js";
+import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload } from "/assets/chat/account.js";
 import { resizePanels } from "/assets/chat/layout.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -409,17 +409,27 @@ function refreshHeader() {
   $("#call-button").hidden = !!channel.archived;
   const warning = $("#timezone-notice");
   warning.hidden = true;
-  if (dm && !channel.group_dm && channel.timezone && state.data.me.timezone_warning !== 0) {
-    try {
-      const hour = +new Intl.DateTimeFormat("en-US", { timeZone: channel.timezone, hour: "numeric", hourCycle: "h23" }).format(new Date());
-      if (hour < 8 || hour >= 19) {
-        const local = new Intl.DateTimeFormat(undefined, {
-          timeZone: channel.timezone, hour: "numeric", minute: "2-digit", ...clockOptions(),
-        }).format(new Date());
-        warning.textContent = `It’s ${local} for ${channel.name}. You can schedule this message for later.`;
-        warning.hidden = false;
-      }
-    } catch {}
+  if (dm && state.data.me.timezone_warning !== 0) {
+    const recipients = channel.group_dm ? JSON.parse(channel.recipient_times || "[]") :
+      [{ name: channel.name, zone: channel.timezone }];
+    const unusual = [];
+    const now = new Date();
+    for (const { name, zone } of recipients) {
+      if (!zone) continue;
+      try {
+        const hour = +new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", hourCycle: "h23" }).format(now);
+        if (hour < 8 || hour >= 19) {
+          const local = new Intl.DateTimeFormat(undefined, {
+            timeZone: zone, hour: "numeric", minute: "2-digit", ...clockOptions(),
+          }).format(now);
+          unusual.push(`${local} for ${name}`);
+        }
+      } catch {}
+    }
+    if (unusual.length) {
+      warning.textContent = `It’s ${new Intl.ListFormat().format(unusual.slice(0, 3))}${unusual.length > 3 ? " and outside working hours for others" : ""}. You can schedule this message for later.`;
+      warning.hidden = false;
+    }
   }
   $("#channel-name").textContent = channel.name;
   $("#channel-topic").textContent =
@@ -617,6 +627,7 @@ function clearContext(reset = false) {
   state.quote = null;
   state.editing = 0;
   if (reset) composer.value = local.get(draftKey());
+  forgetMentions(composer);
   updateComposerContext();
 }
 function showChat() {
@@ -686,6 +697,7 @@ async function selectChannel(
   const revealDetails = innerWidth > 920 && local.get("chat-drawer", "1") === "1";
   if (!change && !jump && !thread) {
     if (returning) drawerOpen(revealDetails);
+    if (!state.timelineVersion) await loadTimeline({ scroll: true });
     return;
   }
   drawerOpen(revealDetails);
@@ -795,7 +807,7 @@ async function refreshWorkspace(ws, full) {
     !grid.classList.contains("no-drawer")
   ) {
     await loadDetails();
-    if (state.thread && !$("#thread-form input")?.value)
+    if (state.thread && !$("#thread-form textarea")?.value)
       await loadTimeline({ section: state.thread });
   }
 }
@@ -807,6 +819,12 @@ async function openThread(id, jump = 0) {
   const threadForm = $("#thread-form");
   threadForm.hidden = !!selected()?.archived;
   bindMentions(threadForm.elements.body, threadForm, fragment, path);
+  threadForm.elements.body.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.defaultPrevented && state.data.me.send_enter !== 0) {
+      event.preventDefault();
+      threadForm.requestSubmit();
+    }
+  });
   threadForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = event.currentTarget.elements.body;
@@ -817,6 +835,7 @@ async function openThread(id, jump = 0) {
     try {
       await api(path() + "/messages/send", { body, thread, nonce: nonce() });
       input.value = "";
+      forgetMentions(input);
       await Promise.all([loadTimeline({ section: thread }), loadTimeline()]);
       detailsBody.scrollTop = detailsBody.scrollHeight;
     } catch (error) {
@@ -1001,21 +1020,22 @@ composer.addEventListener("paste", (event) => {
 });
 function insertText(
   value,
-  from = composer.selectionStart,
+  from = field.selectionStart,
   to = composer.selectionEnd,
+  field = composer,
 ) {
-  composer.setRangeText(value, from, to, "end");
-  composer.dispatchEvent(new Event("input"));
-  composer.focus();
+  field.setRangeText(value, from, to, "end");
+  field.dispatchEvent(new Event("input"));
+  field.focus();
 }
-function format(type) {
-  const text = composer.value.slice(
-    composer.selectionStart,
-    composer.selectionEnd,
+function format(type, field = composer) {
+  const text = field.value.slice(
+    field.selectionStart,
+    field.selectionEnd,
   );
   if (type === "link") {
-    const from = composer.selectionStart,
-      to = composer.selectionEnd;
+    const from = field.selectionStart,
+      to = field.selectionEnd;
     const fields = template("link-fields");
     $("[name=label]", fields).value = text;
     modalForm(
@@ -1030,6 +1050,7 @@ function format(type) {
           data.get("label") ? `[${data.get("label")}](${url.href})` : url.href,
           from,
           to,
+          field,
         );
       },
     );
@@ -1043,7 +1064,7 @@ function format(type) {
     list: ["• ", "", "list item"],
   };
   const [left, right, fallback] = wraps[type];
-  insertText(left + (text || fallback) + right);
+  insertText(left + (text || fallback) + right, field.selectionStart, field.selectionEnd, field);
 }
 const emojis = Array.from(
   "😀😄😁😂🥹😍🤩😊🙂😎🤔🤝👍👎🙌👏👌✨🔥💡🎉✅🚀❤️",
@@ -1241,6 +1262,7 @@ function schedule(field, thread = 0) {
     await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
     if (path() === route) {
       field.value = "";
+      forgetMentions(field);
       if (!thread) {
         local.remove(draftKey());
         clearContext();
@@ -1289,7 +1311,7 @@ const operations = {
     applyPreferences(me);
   },
   schedule: () => schedule(composer),
-  "schedule-reply": () => schedule($("#thread-form input"), state.thread),
+  "schedule-reply": () => schedule($("#thread-form textarea"), state.thread),
   "mark-read": async () => {
     await api(path() + "/details/mark-read", {});
     await refreshState();
@@ -1395,7 +1417,7 @@ document.addEventListener("click", async (event) => {
       return;
     }
     if (data.format) {
-      format(data.format);
+      format(data.format, target.closest("form")?.elements.body || composer);
       return;
     }
     if (data.do && operations[data.do]) {

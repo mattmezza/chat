@@ -130,52 +130,55 @@ static bare_status from_file(void *context, char *bytes, size_t capacity, size_t
     return BARE_OK;
 }
 
-bare_status storage_migrate(app_state *app)
+static bare_status migrate_objects(app_state *app, sqlite3 *db, bool avatars, Id *migrated)
 {
-    if (app->storage != 2)
-        return BARE_INVALID;
-    sqlite3 *db = chat_db(app);
-    if (!db)
-        return BARE_IO;
-    bare_status result = BARE_OK;
-    Id cursor = 0, migrated = 0;
+    Id cursor=0;
+    const char *select=avatars
+        ? "SELECT id,avatar_key,avatar_storage,avatar_bytes,NULL FROM users "
+          "WHERE avatar_storage=1 AND avatar_key<>'' AND id>? ORDER BY id LIMIT 1"
+        : "SELECT id,object_key,storage,size,data FROM files WHERE storage<>2 AND id>? ORDER BY id LIMIT 1";
+    const char *update=avatars
+        ? "UPDATE users SET avatar_key=?,avatar_storage=2 WHERE id=? AND avatar_storage=? AND avatar_key IS ?"
+        : "UPDATE files SET data=X'',object_key=?,storage=2 WHERE id=? AND storage=? AND coalesce(object_key,'') IS ?";
     for (;;) {
-        sqlite3_stmt *stmt = sql(db, "SELECT id,object_key,storage,size,data FROM files "
-                                     "WHERE storage<>2 AND id>? ORDER BY id LIMIT 1", "i", cursor);
-        int step = stmt ? sqlite3_step(stmt) : SQLITE_ERROR;
-        if (step != SQLITE_ROW) {
+        sqlite3_stmt *stmt=sql(db,select,"i",cursor);
+        int step=stmt ? sqlite3_step(stmt) : SQLITE_ERROR;
+        if (step!=SQLITE_ROW) {
             sqlite3_finalize(stmt);
-            if (step != SQLITE_DONE)
-                result = BARE_IO;
-            break;
+            return step==SQLITE_DONE ? BARE_OK : BARE_IO;
         }
-        cursor = sqlite3_column_int64(stmt, 0);
-        Id backend = sqlite3_column_int64(stmt, 2);
-        size_t size = (size_t)sqlite3_column_int64(stmt, 3);
-        int fd = storage_read(app, NULL, col(stmt, 1), backend, size, sqlite3_column_blob(stmt, 4));
+        cursor=sqlite3_column_int64(stmt,0);
+        Id backend=sqlite3_column_int64(stmt,2);
+        size_t size=(size_t)sqlite3_column_int64(stmt,3);
+        char old_key[65], key[65];
+        snprintf(old_key,sizeof(old_key),"%s",col(stmt,1));
+        int fd=storage_read(app,NULL,old_key,backend,size,sqlite3_column_blob(stmt,4));
         sqlite3_finalize(stmt);
-        char key[65];
-        if (fd < 0 || lseek(fd, 0, SEEK_SET) < 0 || !storage_stage(db, 2, key) ||
-            bare_blob_put(&app->s3, NULL, (bare_str){key, strlen(key)}, size, from_file, &fd) != BARE_OK) {
-            if (fd >= 0)
-                close(fd);
-            result = BARE_IO;
-            break;
+        if (fd<0 || lseek(fd,0,SEEK_SET)<0 || !storage_stage(db,2,key) ||
+            bare_blob_put(&app->s3,NULL,(bare_str){key,strlen(key)},size,from_file,&fd)!=BARE_OK) {
+            if (fd>=0) close(fd);
+            return BARE_IO;
         }
         close(fd);
-        bool saved = run_sql(db, "BEGIN IMMEDIATE", "") &&
-                     run_sql(db, "UPDATE files SET data=X'',object_key=?,storage=2 WHERE id=? AND storage=?",
-                             "sii", key, cursor, backend);
-        bool changed = saved && sqlite3_changes(db) == 1;
-        saved = saved && (!changed || run_sql(db, "DELETE FROM blob_gc WHERE object_key=?", "s", key)) &&
-                run_sql(db, "COMMIT", "");
-        if (!saved) {
-            result = BARE_IO;
-            break;
-        }
-        migrated += changed;
+        bool saved=run_sql(db,"BEGIN IMMEDIATE","") && run_sql(db,update,"siis",key,cursor,backend,old_key);
+        bool changed=saved && sqlite3_changes(db)==1;
+        saved=saved && (!changed || run_sql(db,"DELETE FROM blob_gc WHERE object_key=?","s",key)) &&
+            run_sql(db,"COMMIT","");
+        if (!saved) return BARE_IO;
+        *migrated+=changed;
     }
+}
+
+bare_status storage_migrate(app_state *app)
+{
+    if (app->storage!=2) return BARE_INVALID;
+    sqlite3 *db=chat_db(app);
+    if (!db) return BARE_IO;
+    Id attachments=0, avatars=0;
+    bare_status result=migrate_objects(app,db,false,&attachments);
+    if (result==BARE_OK) result=migrate_objects(app,db,true,&avatars);
     sqlite3_close(db);
-    printf("Migrated %lld attachment(s) to S3.\n", migrated);
+    printf("Migrated %lld attachment(s) to S3.\n",attachments);
+    printf("Migrated %lld avatar(s) to S3.\n",avatars);
     return result;
 }

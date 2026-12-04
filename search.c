@@ -116,5 +116,7 @@ Json *search_messages(const Context *c, const char *q, Id cursor)
         clear(&statement);
     }
     clear(&search.fts);
+    for (size_t i=0;i<json_object_array_length(results);i++)
+        mention_text_preview(json_object_array_get_idx(results,i),"body");
     return results;
 }

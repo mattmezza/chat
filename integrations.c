@@ -205,7 +205,7 @@ void *chat_maintenance(void *app)
                 run_sql(db, "UPDATE users SET status_text='',status_emoji='',status_until=NULL WHERE status_until<=unixepoch()", "");
                 run_sql(db,"DELETE FROM bare_jobs WHERE id IN (SELECT id FROM bare_jobs "
                     "WHERE state IN('done','failed') AND available_at<unixepoch()-604800 LIMIT 100)","");
-                run_sql(db,"DELETE FROM scheduled_messages WHERE state='sent' AND due<unixepoch()-604800","");
+                run_sql(db,"DELETE FROM scheduled_messages WHERE (state='sent' AND due<unixepoch()-604800) OR (state='failed' AND due<unixepoch()-2592000)","");
                 run_sql(db, "DELETE FROM sessions WHERE expires<unixepoch()", "");
                 run_sql(db, "DELETE FROM sign_in_limits WHERE bucket<unixepoch()/300-2", "");
                 run_sql(db, "DELETE FROM invitations WHERE expires<unixepoch()", "");

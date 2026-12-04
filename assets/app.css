@@ -1141,7 +1141,6 @@ a {
 .composer {
   border: 1px solid var(--line-strong);
   border-radius: 12px;
-  overflow: hidden;
   background: var(--canvas);
 }
 .composer:focus-within {
@@ -1416,21 +1415,23 @@ a {
   color: var(--brand-ink);
 }
 .thread-compose {
-  display: flex;
+  display: grid;
   gap: 6px;
-  padding: 13px;
+  padding: 11px;
   border-top: 1px solid var(--line);
   position: sticky;
   bottom: 0;
   background: var(--canvas);
 }
-.thread-compose input {
-  flex: 1;
+.thread-compose textarea {
   min-width: 0;
   padding: 6px 8px;
   border: 1px solid var(--line-strong);
   border-radius: 7px;
+  resize: vertical;
 }
+.thread-compose .composer-format { border: 0; border-radius: 8px; }
+.thread-compose .send-options { justify-content: flex-end; }
 #drawer-body .message {
   padding: 9px 12px;
 }
@@ -2398,7 +2399,7 @@ a {
 .author-bot { align-self: center; border-radius: 5px; padding: 0 4px; background: var(--soft-2); }
 .author-status { line-height: 1; }
 .mention { padding: 0 3px; border-radius: 4px; background: var(--brand-soft); color: var(--brand-ink); font-weight: 650; }
-.composer, .thread-compose { position: relative; }
+.composer { position: relative; }
 .mention-menu {
   position: absolute; bottom: 100%; left: 8px; z-index: 6; width: min(400px,calc(100% - 16px));
   max-height: 235px; overflow: auto; padding: 5px; border: 1px solid var(--line-strong);
@@ -2498,3 +2499,8 @@ a {
 }
 .bot-detail { margin-top: 18px; }
 .bot-detail form { margin: 12px 0; }
+.status-suggestions { display: flex; gap: 6px; flex-wrap: wrap; }
+.status-suggestions button { min-width: 38px; padding: 3px 7px; }
+.composer > .composer-format { border-radius: 11px 11px 0 0; }
+.composer-area, .thread-compose { z-index: 4; }
+.composer-area { position: relative; }

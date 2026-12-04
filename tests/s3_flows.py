@@ -1,5 +1,6 @@
 """Exercise real SigV4 storage against a disposable MinIO bucket over HTTPS."""
 from contextlib import contextmanager
+from base64 import b64decode
 import io
 import os
 from pathlib import Path
@@ -55,6 +56,7 @@ def run(folder):
                    CHAT_BLOB_DIR=str(folder / "objects"))
         local = b"audio originally stored on disk"
         remote = b"video bytes stored in the S3-compatible bucket"
+        avatar = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6XBrXcAAAAASUVORK5CYII=")
         with running(env) as base:
             owner = Client(base)
             owner.register("owner@example.test", "Storage Owner")
@@ -62,6 +64,8 @@ def run(folder):
             channel = owner.call(f"/w/{ws}/state")["channels"][0]["id"]
             chat = f"/w/{ws}/c/{channel}"
             owner.call(chat + "/media?name=old.webm", local, code=201, mime="audio/webm")
+            user = owner.call("/state")["me"]["id"]
+            owner.call("/profile/avatar", avatar, mime="image/png")
         env.update(CHAT_S3_ENDPOINT=endpoint, CHAT_S3_ACCESS_KEY=access, CHAT_S3_SECRET_KEY=secret,
                    CHAT_S3_CA_FILE=str(cert))
         subprocess.run([app, "storage-migrate"], check=True, env=env)
@@ -69,6 +73,16 @@ def run(folder):
             owner = Client(base)
             owner.call("/authenticate/login", {"email":"owner@example.test", "password":"chat-test-pwd"})
             owner.session()
+            with sqlite3.connect(env["BARE_DB"]) as db:
+                key, backend = db.execute("SELECT avatar_key,avatar_storage FROM users WHERE id=?", (user,)).fetchone()
+            assert backend == 2 and subprocess.check_output(curl + [endpoint + "/" + key]) == avatar
+            assert owner.call(f"/avatars/{user}") == avatar
+            owner.call("/profile/avatar", avatar, mime="image/png")
+            with sqlite3.connect(env["BARE_DB"]) as db:
+                new_key, backend = db.execute("SELECT avatar_key,avatar_storage FROM users WHERE id=?", (user,)).fetchone()
+                assert db.execute("SELECT storage FROM blob_gc WHERE object_key=?", (key,)).fetchone() == (2,)
+            assert backend == 2 and new_key != key
+            assert subprocess.check_output(curl + [endpoint + "/" + new_key]) == avatar
             post = chat + "/media?name=video.webm&nonce=retry-media"
             message = owner.call(post, remote, code=201, mime="video/webm")
             assert owner.call(post, remote, code=201, mime="video/webm") == message

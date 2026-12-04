@@ -22,7 +22,8 @@ static bool digest_render_send(const app_state *app, Json *profile, Id count)
     if (!connection.endpoint || !from || !bare_mail_address(bytes(from)) ||
         !bare_mail_address(bytes(to)) || bare_curl_smtp(&connection,&driver)!=BARE_OK) return false;
     char total[24], url[512];
-    snprintf(total,sizeof(total),"%lld",count);
+    if (count>=101) snprintf(total,sizeof(total),"100+");
+    else snprintf(total,sizeof(total),"%lld",count);
     int length=snprintf(url,sizeof(url),"%s/?view=activity",app->origin && *app->origin ? app->origin : "http://127.0.0.1:8080");
     if (length<0 || (size_t)length>=sizeof(url)) return false;
     const bare_mail_template template={
@@ -91,9 +92,14 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
         for (size_t j=0;j<json_object_array_length(unread);j++)
             if (all || val(json_object_array_get_idx(unread,j),"reason")>1) count++;
         json_object_put(unread);
-        if (!p || !count || (item(p,"email_digest") && !flag(p,"email_digest")) ||
-            !strcmp(str(p,"notify"),"nothing")) {
+        if (!p || (item(p,"email_digest") && !flag(p,"email_digest")) || !strcmp(str(p,"notify"),"nothing")) {
             run_sql(db,"DELETE FROM digest_due WHERE user_id=?","i",user);
+        } else if (!count) {
+            Id mark=number(db,"SELECT coalesce(max(id),0) FROM activity WHERE user_id=?","i",user);
+            bool remaining=activity_count(db,user)>0;
+            if (remaining) run_sql(db,"UPDATE digest_due SET due=? WHERE user_id=?","ii",now+3600,user);
+            else run_sql(db,"DELETE FROM digest_due WHERE user_id=?1 AND NOT EXISTS(SELECT 1 FROM activity "
+                "WHERE user_id=?1 AND id>?2 AND read_at IS NULL)","ii",user,mark);
         } else {
             const char *clock=str(p,"digest_time"), *zone=str(p,"timezone");
             int minute=strlen(clock)==5 ? 60*atoi(clock)+atoi(clock+3) : 540;
@@ -157,8 +163,12 @@ static void dispatch_push(sqlite3 *db, Id now)
             add_text(payload,"title","Chat");
             add_text(payload,"body",count==1 && flag(target,"preview") && *str(recent,"preview") ? str(recent,"preview") : summary);
             add_int(payload,"count",activity_count(db,user));
-            status=push_send(str(target,"endpoint"),str(target,"p256dh"),str(target,"auth"),
-                json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN));
+            const char *text=json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN);
+            if (strlen(text)>1400) {
+                add_text(payload,"body",summary);
+                text=json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN);
+            }
+            status=push_send(str(target,"endpoint"),str(target,"p256dh"),str(target,"auth"),text);
             json_object_put(payload);
         } else {
             highest=number(db,"SELECT coalesce(max(id),?) FROM activity WHERE user_id=?","ii",cursor,user);

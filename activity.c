@@ -47,6 +47,41 @@ static Id named_recipient(sqlite3 *db, Id channel, const char *name)
         CHANNEL_READER("c"),"is",channel,name);
 }
 
+const char *mention_end(const char *start, const char **label_end)
+{
+    if (strncmp(start,"@[",2)) return NULL;
+    const char *end=strstr(start+2,"](");
+    if (!end || end-start>170 || memchr(start,'\n',(size_t)(end-start))) return NULL;
+    const char *key=end+2;
+    size_t width=!strncmp(key,"user:",5)?5:!strncmp(key,"group:",6)?6:0;
+    if (!width) return NULL;
+    const char *digits=key+width, *stop=digits+strspn(digits,"0123456789");
+    if (stop==digits || stop-digits>=20 || *stop!=')') return NULL;
+    *label_end=end;
+    return stop+1;
+}
+
+void mention_text_preview(Json *row, const char *field)
+{
+    const char *text=str(row,field);
+    if (!strstr(text,"@[")) return;
+    Buffer b={0};
+    while (*text) {
+        const char *label_end=NULL, *end=mention_end(text,&label_end);
+        if (end) {
+            buf(&b,"@%.*s",(int)(label_end-text-2),text+2);
+            text=end;
+        } else {
+            const char *next=strchr(text+1,'@');
+            if (!next) next=text+strlen(text);
+            buf(&b,"%.*s",(int)(next-text),text);
+            text=next;
+        }
+    }
+    if (!b.failed && b.data) add_text(row,field,b.data);
+    clear(&b);
+}
+
 static bool boundary(unsigned char c)
 {
     return !c || isspace(c) || strchr(",.!?;:)]}",c);
@@ -65,24 +100,20 @@ static bool mention_text(sqlite3 *db, Id ws, Id channel, Id actor, Id message, c
             continue;
         ++handled;
         const char *name=p+1;
-        if (*name=='[') {
-            const char *end=strstr(name,"](");
-            if (!end || end-name>170 || memchr(name,'\n',(size_t)(end-name))) continue;
-            const char *token=end+2;
-            bool user=!strncmp(token,"user:",5), group=!strncmp(token,"group:",6);
-            if (user || group) {
-                const char *id=token+(user ? 5 : 6), *after=id+strspn(id,"0123456789");
-                if (*after==')' && after>id && after-id<20) {
-                    char key[20];
-                    memcpy(key,id,(size_t)(after-id));
-                    key[after-id]=0;
-                    Id value=integer(key);
-                    if (value>0 && ((user && !individual(db,channel,actor,message,value)) ||
-                        (group && !guest && !group_mention(db,channel,actor,message,value)))) return false;
-                    p=after;
-                    continue;
-                }
-            }
+        const char *label_end=NULL, *end=mention_end(p,&label_end);
+        if (end) {
+            const char *key=label_end+2;
+            bool user=!strncmp(key,"user:",5);
+            const char *digits=key+(user ? 5 : 6);
+            char id[20];
+            size_t length=(size_t)(end-digits-1);
+            memcpy(id,digits,length);
+            id[length]=0;
+            Id value=integer(id);
+            if (value>0 && ((user && !individual(db,channel,actor,message,value)) ||
+                (!user && !guest && !group_mention(db,channel,actor,message,value)))) return false;
+            p=end-1;
+            continue;
         }
         if ((!strncasecmp(name,"all",3) && boundary((unsigned char)name[3])) ||
             (!strncasecmp(name,"here",4) && boundary((unsigned char)name[4]))) {
@@ -180,6 +211,8 @@ Json *activity_rows(sqlite3 *db, Id user, Id before, Id after, bool unread, Id l
     Json *result=sqlbuf.failed ? json_object_new_array() :
         rows(db,sqlbuf.data,"iiiii",user,before>0 ? before : 9223372036854775807LL,after,(Id)unread,limit);
     clear(&sqlbuf);
+    for (size_t i=0;i<json_object_array_length(result);i++)
+        mention_text_preview(json_object_array_get_idx(result,i),"preview");
     return result;
 }
 
@@ -274,11 +307,28 @@ bare_response *mention_picker(bare_request *r)
         return problem(r,422,"Mention search is too long.");
     }
     const bool guest=!strcmp(c.role,"guest");
-    Json *people=rows(c.db,"SELECT u.id,u.name,u.display_name,u.initials,u.color,u.avatar_version "
-        "FROM channels c JOIN members m ON m.workspace_id=c.workspace_id JOIN users u ON u.id=m.user_id "
-        "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id WHERE c.id=? "
-        "AND " CHANNEL_READER("c") " AND (?2='' OR instr(lower(u.name),lower(?2))=1 "
-        "OR instr(lower(u.display_name),lower(?2))=1) ORDER BY m.user_id LIMIT 8","is",c.channel,q);
+    Json *people;
+    if (*q) {
+        char pattern[162];
+        size_t length=0;
+        for (const char *p=q;*p;p++) {
+            if (strchr("\\_%",*p)) pattern[length++]='\\';
+            pattern[length++]=*p;
+        }
+        pattern[length++]='%';
+        pattern[length]=0;
+        people=rows(c.db,"WITH matches AS MATERIALIZED (SELECT id FROM users WHERE name LIKE ?2 ESCAPE '\\' "
+            "UNION SELECT id FROM users WHERE display_name<>'' AND display_name LIKE ?2 ESCAPE '\\') "
+            "SELECT u.id,u.name,u.display_name FROM matches q CROSS JOIN users u ON u.id=q.id "
+            "CROSS JOIN channels c ON c.id=?1 CROSS JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=u.id "
+            "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id WHERE "
+            CHANNEL_READER("c") " ORDER BY m.user_id LIMIT 8","is",c.channel,pattern);
+    } else {
+        people=rows(c.db,"SELECT u.id,u.name,u.display_name "
+            "FROM channels c JOIN members m ON m.workspace_id=c.workspace_id JOIN users u ON u.id=m.user_id "
+            "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id WHERE c.id=? AND "
+            CHANNEL_READER("c") " ORDER BY m.user_id LIMIT 8","i",c.channel);
+    }
     Json *groups=guest ? json_object_new_array() : rows(c.db,"SELECT id,name FROM user_groups WHERE workspace_id=? "
         "AND (?2='' OR instr(lower(name),lower(?2))=1) ORDER BY name LIMIT 5","is",c.workspace,q);
     sqlite3_close(c.db);

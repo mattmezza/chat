@@ -1,0 +1,125 @@
+"""Verify bare's digest job over verified TLS and the Web Push setup surface."""
+from base64 import urlsafe_b64encode
+from email import policy
+from email.parser import BytesParser
+import os
+from pathlib import Path
+from queue import Queue
+import socket
+import socketserver
+import ssl
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+
+from http_flows import Client, app
+
+
+class SMTPFixture(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.wfile.write(b"220 localhost Chat fixture\r\n")
+        while line := self.rfile.readline():
+            command = line.split(None, 1)[0].upper()
+            if command in (b"EHLO", b"HELO"):
+                self.wfile.write(b"250 localhost\r\n")
+            elif command in (b"MAIL", b"RCPT"):
+                self.wfile.write(b"250 OK\r\n")
+            elif command == b"DATA":
+                self.wfile.write(b"354 Finish with a period\r\n")
+                content = bytearray()
+                while row := self.rfile.readline(65536):
+                    if row == b".\r\n":
+                        break
+                    content.extend(row[1:] if row.startswith(b"..") else row)
+                self.server.captured.put(bytes(content))
+                self.wfile.write(b"250 OK\r\n")
+            elif command == b"QUIT":
+                self.wfile.write(b"221 bye\r\n")
+                return
+            else:
+                self.wfile.write(b"502 unsupported\r\n")
+
+
+class TLSFixture(socketserver.TCPServer):
+    def __init__(self, certificate, key):
+        self.captured = Queue()
+        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.tls.load_cert_chain(certificate, key)
+        super().__init__(("127.0.0.1", 0), SMTPFixture)
+
+    def get_request(self):
+        unencrypted, address = super().get_request()
+        return self.tls.wrap_socket(unencrypted, server_side=True), address
+
+
+def run(temp):
+    directory = Path(temp)
+    cert, tls_key, vapid_key = (directory / name for name in ("cert.pem", "smtp.pem", "vapid.pem"))
+    subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-out", cert, "-keyout", tls_key], check=True, capture_output=True)
+    with vapid_key.open("wb") as stream:
+        subprocess.run([app, "push-keygen"], stdout=stream, check=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        address = f"127.0.0.1:{listener.getsockname()[1]}"
+    base = "http://" + address
+    with TLSFixture(cert, tls_key) as smtp:
+        Thread(target=smtp.serve_forever, daemon=True).start()
+        env = dict(os.environ, BARE_DB=str(directory/"chat.db"), BARE_LISTEN=address,
+                   BARE_HOST=address, BARE_ORIGIN=base, BARE_STANDALONE="1",
+                   CHAT_UPLOAD_DIR=str(directory/"uploads"), CHAT_BLOB_DIR=str(directory/"objects"),
+                   CHAT_UPLOAD_MAX_BYTES="1024", CHAT_VAPID_KEY_FILE=str(vapid_key),
+                   CHAT_SMTP_URL=f"smtps://localhost:{smtp.server_address[1]}",
+                   CHAT_SMTP_CA_FILE=str(cert), CHAT_MAIL_FROM="notifications@example.test")
+        env.pop("CHAT_DEMO", None)
+        proc = subprocess.Popen([app, "start"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            while line := proc.stdout.readline():
+                if b"listening" in line:
+                    break
+            else:
+                raise RuntimeError(proc.stderr.read().decode())
+            owner, member = Client(base), Client(base)
+            owner.register("owner@example.test", "Notification Owner")
+            root = owner.call("/state")
+            ws = root["workspaces"][0]["id"]
+            assert root["upload_max"] == 1024
+            channel = owner.call(f"/w/{ws}/state")["channels"][0]["id"]
+            route = f"/w/{ws}/c/{channel}"
+            owner.call(route+"/media?name=ok.bin",b"x"*1024,mime="application/octet-stream",code=201)
+            owner.call(route+"/media?name=large.bin",b"x"*1025,mime="application/octet-stream",code=413)
+            invite = owner.settings(ws,"invite",{"email":"member@example.test","role":"member"})["url"]
+            member.register("member@example.test", "Tess Member", parse_qs(urlsplit(invite).query)["invite"][0])
+            mid = member.call("/state")["me"]["id"]
+            key = member.call("/notifications/push")["key"]
+            assert len(key) == 87
+            secret = urlsafe_b64encode(os.urandom(16)).decode().rstrip("=")
+            record = {"endpoint": "https://fcm.googleapis.com/fcm/send/fixture",
+                      "keys": {"p256dh": key, "auth": secret}}
+            member.call("/notifications/push", dict(record, endpoint="https://fcm.googleapis.com.attacker.invalid/"), code=422)
+            member.call("/notifications/push", record)
+            member.call("/notifications/push", {"remove": True, "endpoint": record["endpoint"]})
+            member.call("/account/notifications", {"notify":"mentions","email_digest":True,"push":True,
+                "digest_time":"00:00","timezone":"UTC","paused_until":0})
+            owner.call(route+"/messages/send",{"body":f"Hello @[Tess](user:{mid})"})
+            mail = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=40))
+            assert mail["To"] == "member@example.test"
+            assert mail["Subject"] == "Your Chat activity digest"
+            assert mail.get_content_type() == "multipart/alternative"
+            assert "Hi Tess" in mail.get_body(preferencelist=("plain",)).get_content()
+            assert base+"/?view=activity" in mail.get_body(preferencelist=("html",)).get_content()
+            print("Configured upload limit, Web Push registration and TLS multipart digest passed")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+            errors = proc.stderr.read().decode()
+            if errors:
+                print(errors)
+            smtp.shutdown()
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="chat-notifications-") as temp:
+        run(temp)

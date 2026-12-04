@@ -89,22 +89,13 @@ static void multiline(Buffer *b, const char *text)
                 continue;
             }
         }
-        if (!strncmp(p,"@[",2)) {
-            const char *end=strstr(p+2,"](");
-            if (end && end-p<=170 && !memchr(p,'\n',(size_t)(end-p))) {
-                const char *key=end+2;
-                size_t width=!strncmp(key,"user:",5)?5:!strncmp(key,"group:",6)?6:0;
-                if (width) {
-                    const char *digits=key+width, *stop=digits+strspn(digits,"0123456789");
-                    if (stop>digits && *stop==')') {
-                        buf(b,"<span class=\"mention\">@");
-                        escape_slice(b,p+2,(size_t)(end-p-2));
-                        buf(b,"</span>");
-                        p=stop+1;
-                        continue;
-                    }
-                }
-            }
+        const char *mention_label=NULL, *mention_stop=mention_end(p,&mention_label);
+        if (mention_stop) {
+            buf(b,"<span class=\"mention\">@");
+            escape_slice(b,p+2,(size_t)(mention_label-p-2));
+            buf(b,"</span>");
+            p=mention_stop;
+            continue;
         }
         if (!strncmp(p,"@all",4) || !strncmp(p,"@here",5)) {
             size_t n=p[1]=='a' ? 4 : 5;
@@ -152,6 +143,10 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "(c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%')) group_dm,"
             "coalesce(u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
             "u.presence,u.id avatar_user,u.avatar_version,u.timezone,u.status_text,u.status_emoji,u.status_until,"
+            "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
+            "THEN (SELECT json_group_array(json_object('name',name,'zone',timezone)) FROM (SELECT u2.name,u2.timezone "
+            "FROM channel_members x JOIN users u2 ON u2.id=x.user_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
+            "AND u2.timezone<>'' ORDER BY x.user_id LIMIT 8)) ELSE '[]' END recipient_times,"
             "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
             "CASE WHEN ?=0 THEN (SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
             "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?) ELSE 0 END unread,"
@@ -333,6 +328,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
         buf(b, "<blockquote><b>");
         escape(b, str(m, "quote_name"));
         buf(b, "</b><span>");
+        mention_text_preview(m,"quote_body");
         escape(b, str(m, "quote_body"));
         buf(b, "</span></blockquote>");
     }

@@ -85,6 +85,8 @@ int push_send(const char *, const char *, const char *, const char *);
 bool dispatch_notifications(const app_state *);
 bare_response *push_settings(bare_request *);
 void chat_jobs(const app_state *);
+const char *mention_end(const char *, const char **);
+void mention_text_preview(Json *, const char *);
 bool activity_message(sqlite3 *, Id, Id, bool);
 Id activity_count(sqlite3 *, Id);
 Json *activity_rows(sqlite3 *, Id, Id, Id, bool, Id);

@@ -258,7 +258,7 @@ static void check(Buffer *b, const char *key, const char *label, Json *p, bool i
 static void choices(Buffer *b, const char *name, const char *label, const char *value,
                     const char *const *items)
 {
-    buf(b,"<label>%s<select name=\"%s\">",label,name);
+    buf(b,"<label>%s<select name=\"%s\" aria-label=\"%s\">",label,name,label);
     for (size_t i=0;items[i];i+=2)
         view_option(b,items[i],items[i+1], *value ? !strcmp(value,items[i]) : i==0);
     buf(b,"</select></label>");
@@ -269,6 +269,12 @@ static void status_editor(Buffer *b, Json *p)
     buf(b,"<section class=\"preference-card\"><h3>Status and availability</h3><form class=\"form-stack\" data-account=\"status\"><div class=\"status-fields\">");
     field(b,"Emoji","emoji",str(p,"status_emoji"),"maxlength=\"16\" placeholder=\"☕\"");
     field(b,"Status","status",str(p,"status_text"),"maxlength=\"120\" placeholder=\"What are you up to?\"");
+    buf(b,"</div><div class=\"status-suggestions\" aria-label=\"Suggested status emoji\">");
+    const char *emoji[]={"💬","📅","☕","🎧","🌴","🏠","🤒"};
+    const char *labels[]={"Available","In a meeting","On a break","Focusing","On vacation","Working remotely","Out sick"};
+    for (size_t i=0;i<sizeof(emoji)/sizeof(*emoji);i++)
+        buf(b,"<button type=\"button\" class=\"secondary\" aria-label=\"%s\" data-status-emoji=\"%s\">%s</button>",
+            labels[i],emoji[i],emoji[i]);
     buf(b,"</div>");
     Id until = val(p,"status_until");
     if (until > (Id)time(NULL))

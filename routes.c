@@ -85,7 +85,8 @@ static void headers(bare_request *r, bare_response *response, void *unused)
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; "
         "base-uri 'none'; form-action 'self'; worker-src 'self'");
-    if (bare_request_actor(r))
+    bare_str path=bare_request_path(r);
+    if (bare_request_actor(r) || (path.len>=8 && !memcmp(path.data,"/api/v1/",8)))
         bare_response_header(response, "Cache-Control", "private, no-store");
 }
 
