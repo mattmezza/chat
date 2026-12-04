@@ -1,22 +1,22 @@
 @import "tailwindcss";
 @import "./icons.css";
 @source "../templates";
-@source "./relay";
+@source "./chat";
 @font-face {
   font-family: Inter;
-  src: url("/assets/relay/inter.woff2") format("woff2");
+  src: url("/assets/chat/inter.woff2") format("woff2");
   font-weight: 100 900;
   font-display: swap;
 }
 @font-face {
   font-family: Manrope;
-  src: url("/assets/relay/manrope.woff2") format("woff2");
+  src: url("/assets/chat/manrope.woff2") format("woff2");
   font-weight: 200 800;
   font-display: swap;
 }
 @font-face {
-  font-family: RelayIcons;
-  src: url("/assets/relay/icons.woff2") format("woff2");
+  font-family: ChatIcons;
+  src: url("/assets/chat/icons.woff2") format("woff2");
   font-display: block;
 }
 :root {
@@ -169,7 +169,7 @@ a {
   display: none !important;
 }
 .icon {
-  font-family: RelayIcons !important;
+  font-family: ChatIcons !important;
   font-style: normal;
   font-weight: normal;
   line-height: 1;
@@ -670,6 +670,30 @@ a {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.channel-heading h1 button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: start;
+}
+.channel-heading h1 button:hover { color: var(--brand-ink); }
+.mobile-search,
+.pop-menu .mobile-profile-action { display: none; }
+.author-name { font-weight: 760; text-align: start; }
+.author-name:hover { text-decoration: underline; }
+.author-avatar { flex: none; align-self: start; border-radius: 8px; }
+.author-avatar:hover { outline: 2px solid var(--brand); }
+.member-pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.member-picker { margin-block: 10px; }
+.member-selection { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.member-selection:empty { display: none; }
 .channel-heading p {
   margin: 3px 0 0;
   color: var(--muted);
@@ -2060,56 +2084,42 @@ a {
   }
 }
 @media (max-width: 620px) {
-  .shell {
-    grid-template-rows: 53px minmax(0, 1fr);
-  }
+  .shell { grid-template-rows: 46px minmax(0, 1fr); }
   .top {
-    height: 53px;
-    grid-template-columns: auto 30px minmax(60px, 1fr) auto;
-    gap: 6px;
-    padding-inline: 8px;
+    height: 46px;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    gap: 4px;
+    padding-inline: 6px 10px;
   }
+  .top-nav { grid-column: 1; grid-row: 1; }
   .brand {
-    font-size: 18px;
-    gap: 5px;
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 17px;
+    gap: 7px;
+    width: max-content;
   }
-  .brand-mark {
-    height: 26px;
-    width: 26px;
-    border-radius: 7px;
-  }
+  .brand-mark { height: 23px; width: 23px; border-radius: 6px; }
   .top .history,
-  .top [data-do="help"],
-  .top kbd {
-    display: none;
-  }
-  #mobile-sidebar {
+  .top-right > .top-button,
+  #top-search { display: none; }
+  #mobile-sidebar, .mobile-search {
     display: grid;
+    width: 36px;
+    height: 36px;
+    color: var(--rail-fg);
   }
-  .top-button {
-    width: 30px;
-    height: 30px;
-  }
-  .top-profile .avatar {
-    width: 29px;
-    height: 29px;
-  }
-  .search-trigger {
-    height: 31px;
-    gap: 5px;
-    padding: 0 6px;
-    font-size: 11px;
-  }
-  .network {
-    font-size: 0;
-  }
+  .pop-menu .mobile-profile-action { display: flex; }
+  .top-right { grid-column: 3; grid-row: 1; gap: 5px; }
+  .top-profile .avatar { width: 27px; height: 27px; }
+  .network { font-size: 0; }
   .body-grid,
   .body-grid.no-drawer {
     grid-template-columns: 1fr;
   }
   .rail {
     position: absolute;
-    top: 53px;
+    top: 46px;
     bottom: 0;
     left: 0;
     width: 59px;
@@ -2120,7 +2130,7 @@ a {
     display: none;
     position: absolute;
     left: 59px;
-    top: 53px;
+    top: 46px;
     bottom: 0;
     width: min(245px, calc(100vw - 59px));
     z-index: 11;
@@ -2133,47 +2143,23 @@ a {
     display: flex;
   }
   .drawer {
-    top: 53px;
+    top: 46px;
   }
-  .channel-header,
-  .drawer-head {
-    height: 62px;
-  }
-  .channel-header {
-    padding: 0 9px;
-    gap: 5px;
-  }
-  .channel-heading {
-    gap: 7px;
-  }
-  .channel-heading h1 {
-    font-size: 18px;
-  }
-  .channel-heading p {
-    max-width: 46vw;
-  }
-  .channel-badge {
-    width: 31px;
-    height: 31px;
-    border-radius: 8px;
-  }
-  .channel-badge .icon {
-    font-size: 18px;
-  }
-  .channel-tools {
-    gap: 3px;
-  }
-  .call-button {
-    padding: 0 6px;
-  }
-  .call-button span,
-  .call-button > .icon:last-child {
-    display: none;
-  }
+  .drawer-head { height: 53px; }
+  .channel-header { height: 48px; padding: 0 11px; gap: 6px; }
+  .channel-heading { gap: 8px; }
+  .channel-heading h1 { font-size: 17px; }
+  .channel-heading h1 button { min-height: 36px; }
+  .channel-heading p, .channel-header .details-button { display: none; }
+  .channel-badge { width: 25px; height: 25px; border-radius: 7px; }
+  .channel-badge .icon { font-size: 15px; }
+  .channel-tools { gap: 0; }
+  .call-button { width: 36px; height: 36px; justify-content: center; padding: 0; }
+  .call-button span, .call-button > .icon:last-child { display: none; }
   .message {
     padding: 9px 9px;
   }
-  .message > .avatar {
+  .message > .avatar, .message > .author-avatar .avatar {
     width: 29px;
     height: 29px;
     font-size: 9px;

@@ -1,5 +1,5 @@
-#ifndef RELAY_H
-#define RELAY_H
+#ifndef CHAT_H
+#define CHAT_H
 #include "app.h"
 #include "bare_html.h"
 #include "bare_session.h"
@@ -29,9 +29,16 @@ typedef struct {
 } Buffer;
 
 int temporary_file(void);
+bool storage_open(app_state *);
+void storage_close(app_state *);
+bool storage_stage(sqlite3 *, Id backend, char key[65]);
+bool storage_publish(bare_request *, const bare_part *, const char *key);
+int storage_read(const app_state *, bare_request *, const char *key, Id backend, size_t, const void *legacy);
+void storage_collect(const app_state *, sqlite3 *);
+bare_status storage_migrate(app_state *);
 bool write_bytes(int, const char *, size_t);
 bare_str read_upload(bare_request *);
-sqlite3 *relay_db(const app_state *);
+sqlite3 *chat_db(const app_state *);
 bool run_sql(sqlite3 *, const char *, const char *, ...);
 sqlite3_stmt *sql(sqlite3 *, const char *, const char *, ...);
 Id number(sqlite3 *, const char *, const char *, ...);
@@ -68,9 +75,9 @@ bool admin(const Context *);
 void audit(sqlite3 *, Id, Id, const char *, const char *);
 void retention(sqlite3 *, Id);
 bool message_delivery(sqlite3 *, Id, Id);
-void *relay_maintenance(void *);
-bare_status relay_authorize(bare_request *, bare_access);
-bare_response *relay_error(bare_request *, bare_status);
+void *chat_maintenance(void *);
+bare_status chat_authorize(bare_request *, bare_access);
+bare_response *chat_error(bare_request *, bare_status);
 bare_response *home(bare_request *);
 bare_response *login_page(bare_request *);
 bare_response *auth_write(bare_request *);
@@ -83,10 +90,11 @@ bare_response *media_write(bare_request *);
 bare_response *media_read(bare_request *);
 bare_response *workspace_action(bare_request *);
 bare_response *channel_action(bare_request *);
+bare_response *member_list(bare_request *);
 bare_response *insights(bare_request *);
 bare_response *room_action(bare_request *);
 bare_response *archive_import(bare_request *);
 bare_response *archive_export(bare_request *);
 bare_response *webhook(bare_request *);
-bare_status relay_seed(const app_state *);
+bare_status chat_seed(const app_state *);
 #endif

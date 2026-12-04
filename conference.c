@@ -1,4 +1,4 @@
-#include "relay.h"
+#include "chat.h"
 #include <stdio.h>
 #include <openssl/hmac.h>
 #include <time.h>
@@ -18,8 +18,8 @@ static Id peer_user(sqlite3 *db, const char *room, const char *peer)
 static void ice_config(Json *out, Id actor)
 {
     Json *ice = json_object_new_array();
-    const char *stun = getenv("RELAY_STUN"), *turn = getenv("RELAY_TURN"),
-               *username = getenv("RELAY_TURN_USER"), *password = getenv("RELAY_TURN_PASSWORD");
+    const char *stun = getenv("CHAT_STUN"), *turn = getenv("CHAT_TURN"),
+               *username = getenv("CHAT_TURN_USER"), *password = getenv("CHAT_TURN_PASSWORD");
     if (!stun || !*stun)
         stun = "stun:stun.l.google.com:19302";
     if (strcmp(stun, "off")) {
@@ -27,12 +27,12 @@ static void ice_config(Json *out, Id actor)
         add_text(st, "urls", stun);
         json_object_array_add(ice, st);
     }
-    const char *secret = getenv("RELAY_TURN_SECRET");
+    const char *secret = getenv("CHAT_TURN_SECRET");
     char ephemeral_user[80], ephemeral_password[80];
     if (secret && *secret) {
         unsigned char digest[EVP_MAX_MD_SIZE];
         unsigned length;
-        snprintf(ephemeral_user, sizeof(ephemeral_user), "%lld:relay-%lld", (Id)time(NULL) + 3600, actor);
+        snprintf(ephemeral_user, sizeof(ephemeral_user), "%lld:chat-%lld", (Id)time(NULL) + 3600, actor);
         if (HMAC(EVP_sha1(), secret, (int)strlen(secret), (const unsigned char *)ephemeral_user,
                  strlen(ephemeral_user), digest, &length) &&
             EVP_EncodeBlock((unsigned char *)ephemeral_password, digest, (int)length) > 0) {

@@ -1,4 +1,4 @@
-"""Exercise Relay over a real socket and disposable SQLite database."""
+"""Exercise Chat over a real socket and disposable SQLite database."""
 import io
 import json
 import os
@@ -13,8 +13,8 @@ from urllib import error, request, parse
 from http.cookiejar import CookieJar
 import zipfile
 
-app = Path(os.environ.get("RELAY_TEST_APP", "build/app")).resolve()
-key = "relay-fixture-key-with-more-than-32-characters"
+app = Path(os.environ.get("CHAT_TEST_APP", "build/app")).resolve()
+key = "chat-fixture-key-with-more-than-32-characters"
 
 class Client:
     def __init__(self, base):
@@ -51,7 +51,7 @@ class Client:
         self.csrf = match.group(1).decode()
 
     def register(self, email, name, invite=""):
-        self.call("/authenticate/register", {"email":email, "name":name, "password":"relay-test-pwd", "invite":invite})
+        self.call("/authenticate/register", {"email":email, "name":name, "password":"chat-test-pwd", "invite":invite})
         self.session()
 
     def settings(self, ws, action, data, **kwargs):
@@ -104,7 +104,8 @@ def run(base, database):
     owner.call(f"{endpoint}/c/{private}/details/manager",{"user":mid,"manager":True})
     member.call(f"{endpoint}/c/{private}/insights/channel")
     assert "channels" not in member.call(f"{endpoint}/c/{private}/insights/channel")
-    owner.settings(ws,"group-member",{"id":owner.settings(ws,"group",{"name":"team"})["id"],"user":mid})
+    group_id=owner.settings(ws,"group",{"name":"team"})["id"]
+    owner.settings(ws,"group-member",{"id":group_id,"user":mid})
     section=owner.settings(ws,"section",{"name":"Projects"})["id"]
     owner.settings(ws,"place",{"id":section,"channel":general})
     assert owner.call(endpoint+"/state")["placements"] == [{"section_id":section,"channel_id":general}]
@@ -134,7 +135,7 @@ def run(base, database):
     with zipfile.ZipFile(io.BytesIO(output)) as exported:
         assert "manifest.json" in exported.namelist()
         manifest=json.loads(exported.read("manifest.json"))
-        assert manifest["format"]=="relay-export-v1"
+        assert manifest["format"]=="chat-export-v1"
         files=json.loads(exported.read(f"channels/{general}/attachments.json"))
         asset=next(file for file in files if file["message_id"]==channel_media)
         assert exported.read(f"attachments/{asset['id']}")==b"recording-data"
@@ -171,7 +172,7 @@ def run(base, database):
     assert b"History entry 0<" in older
     assert owner.call(endpoint+"/insights/workspace")["summary"][0]["bytes"] == len(b"recording-data")
     assert owner.call(endpoint+"/insights/organization")["workspaces"][0]["seats"] == 2
-    assert any(row["user_id"]==mid for row in owner.call(endpoint+"/insights/settings")["groups"])
+    assert owner.call(endpoint+f"/members/group?target={group_id}")["members"][0]["id"]==mid
     guest.call(endpoint+"/insights/audit",code=403)
     assert any(row["action"]=="slack.imported" for row in owner.call(endpoint+"/insights/audit")["events"])
     second=owner.settings(ws,"workspace",{"name":"Second workspace"})["id"]
@@ -188,10 +189,35 @@ def run(base, database):
 
     owner.settings(ws,"invite",{"email":"sso@example.test","role":"member"})
     sso.call("/auth/sso",code=401)
-    headers={"X-Relay-Broker-Key":key,"X-Relay-SSO-Email":"sso@example.test","X-Relay-SSO-Subject":"dex-user-stable"}
+    headers={"X-Chat-Broker-Key":key,"X-Chat-SSO-Email":"sso@example.test","X-Chat-SSO-Subject":"dex-user-stable"}
     sso.call("/auth/sso",headers=headers)
     sso.session()
+    sso_id=sso.call("/state")["me"]["id"]
     assert sso.call("/state")["me"]["email"]=="sso@example.test"
+    owner_id=root["me"]["id"]
+    group_dm=member.settings(ws,"dm",{"users":[owner_id,sso_id]})["id"]
+    assert owner.settings(ws,"dm",{"users":[sso_id,mid]})["id"]==group_dm
+    assert owner.settings(ws,"dm",{"users":[mid,sso_id]})["id"]==group_dm
+    owner.settings(ws,"dm",{"users":[sso_id,sso_id]},code=422)
+    owner.settings(ws,"dm",{"users":[mid,gid]},code=403)
+    group_url=f"{endpoint}/c/{group_dm}"
+    owner.call(group_url+"/messages/send",{"body":"Private group fixture"})
+    details=sso.call(group_url+"/details/details")
+    assert details["member_count"]==3 and details["can_convert"]
+    guest.call(group_url+"/timeline",code=404)
+    sso.call(group_url+"/details/convert",{"name":"planning-group"})
+    assert b"Private group fixture" in member.call(group_url+"/timeline")
+    assert b"converted to a private channel" in member.call(group_url+"/timeline")
+    assert owner.settings(ws,"dm",{"users":[mid,sso_id]})["id"]!=group_dm
+    browser_dm=next(c for c in member.call(endpoint+"/state")["channels"] if c["id"]==group_dm)
+    assert browser_dm["kind"]=="private" and browser_dm["name"]=="planning-group"
+    admin_invite=owner.settings(ws,"invite",{"email":"admin@example.test","role":"admin"})["url"]
+    unrelated_admin=Client(base)
+    unrelated_admin.register("admin@example.test","Unrelated admin",parse.parse_qs(parse.urlsplit(admin_invite).query)["invite"][0])
+    unrelated_admin.call(group_url+"/timeline",code=404)
+    assert not unrelated_admin.call(endpoint+"/insights/search?q=Private%20group%20fixture")["messages"]
+    assert all(row["id"]!=group_dm for row in unrelated_admin.call(endpoint+"/state")["channels"])
+
 
     room=owner.call(chat+"/meeting/start",{"peer":"a"*32,"mode":"voice"})["room"]
     member.call(chat+"/meeting/join",{"room":room,"peer":"b"*32})
@@ -206,21 +232,48 @@ def run(base, database):
     assert b"Imported root" not in owner.call(f"{endpoint}/c/{imported_id}/timeline")
     assert any(row["action"]=="retention.applied" for row in owner.call(endpoint+"/insights/audit")["events"])
     with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO users(email,name,initials) VALUES('last@example.test','Zola Zebra','ZZ')")
+        last=conn.execute("SELECT max(id) FROM users").fetchone()[0]
+        conn.executemany("INSERT INTO users(email,name,initials) VALUES(?,?,'TM')",
+                         ((f"bulk-{i}@example.test", f"Bulk Member {i:04d}") for i in range(1200)))
+        conn.execute("INSERT INTO members(workspace_id,user_id,role) SELECT ?,id,'member' FROM users WHERE id>=?",(ws,last))
+        conn.execute("INSERT INTO channel_members(channel_id,user_id) SELECT ?,user_id FROM members WHERE workspace_id=? AND user_id>=?",(general,ws,last))
+        conn.execute("INSERT INTO group_members(group_id,user_id) SELECT ?,user_id FROM members WHERE workspace_id=? AND user_id>=?",(group_id,ws,last))
+    state=owner.call(endpoint+"/state")
+    assert "people" not in state
+    base_settings=owner.call(endpoint+"/insights/settings")
+    assert not ({"members","groups","invitations"} & base_settings.keys())
+    assert len(owner.call(chat+"/details/details")["members"])<=6
+    for view in ("people","dm","permissions","storage","channel","group"):
+        target=general if view=="channel" else group_id
+        route=endpoint+f"/members/{view}?target={target}"
+        first=owner.call(route)
+        assert len(first["members"])==40 and first["next"]
+        following=owner.call(route+f"&after={first['next']}")
+        assert following["members"][0]["id"]>first["members"][-1]["id"]
+        assert owner.call(route+"&q=zola")["members"][0]["id"]==last
+    assert not owner.call(endpoint+f"/members/channel-add?target={general}&q=zola")["members"]
+    assert not owner.call(endpoint+f"/members/group-add?target={group_id}&q=zola")["members"]
+    assert "email" not in member.call(endpoint+"/members/people")["members"][0] or not member.call(endpoint+"/members/people")["members"][0]["email"]
+    assert not guest.call(endpoint+"/members/dm")["members"]
+    guest.call(endpoint+"/members/permissions",code=403)
+    member.call(endpoint+f"/members/group?target={group_id}",code=403)
+    with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]
     print("HTTP workflows passed")
 
 if __name__ == "__main__":
-    with TemporaryDirectory(prefix="relay-http-") as temp:
-        db=Path(temp,"relay.db")
+    with TemporaryDirectory(prefix="chat-http-") as temp:
+        db=Path(temp,"chat.db")
         uploads=Path(temp,"uploads")
         with socket.socket() as listener:
             listener.bind(("127.0.0.1",0))
             address="127.0.0.1:"+str(listener.getsockname()[1])
         base="http://"+address
-        env=dict(os.environ,BARE_DB=str(db),BARE_LISTEN=address,RELAY_UPLOAD_DIR=str(uploads),RELAY_SSO_KEY=key,
-                 RELAY_SSO_ISSUER="https://identity.example.test")
-        for ignored in ["BARE_ORIGIN","BARE_HOST","BARE_STANDALONE","RELAY_DEMO","RELAY_OPEN_SIGNUP"]:
+        env=dict(os.environ,BARE_DB=str(db),BARE_LISTEN=address,CHAT_UPLOAD_DIR=str(uploads),CHAT_BLOB_DIR=str(Path(temp,"objects")),CHAT_SSO_KEY=key,
+                 CHAT_SSO_ISSUER="https://identity.example.test")
+        for ignored in ["BARE_ORIGIN","BARE_HOST","BARE_STANDALONE","CHAT_DEMO","CHAT_OPEN_SIGNUP"]:
             env.pop(ignored,None)
         env.update(BARE_ORIGIN=base,BARE_HOST=address,BARE_STANDALONE="1")
         subprocess.run([app,"migrate","apply"],env=env,check=True,stdout=subprocess.DEVNULL)

@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 import time
 from urllib import error, parse, request
 
-APP = Path(os.environ.get("RELAY_TEST_APP","build/app")).resolve()
+APP = Path(os.environ.get("CHAT_TEST_APP","build/app")).resolve()
 DEX = "ghcr.io/dexidp/dex:v2.46.1"
 PROXY = "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6"
 CADDY = "caddy:2.11.9-alpine"
@@ -68,7 +68,7 @@ class DexLogin(HTMLParser):
                 self.fields=self.current
             self.current=None
 
-with TemporaryDirectory(prefix="relay-oidc-") as folder, ExitStack() as stack:
+with TemporaryDirectory(prefix="chat-oidc-") as folder, ExitStack() as stack:
     temp=Path(folder)
     dex_port,proxy_port,app_port,edge_port=ports(4)
     base=f"https://127.0.0.1:{edge_port}"
@@ -88,33 +88,33 @@ with TemporaryDirectory(prefix="relay-oidc-") as folder, ExitStack() as stack:
         "issuer":issuer,"storage":{"type":"memory"},
         "web":{"https":f"127.0.0.1:{dex_port}","tlsCert":"/fixture/cert.pem","tlsKey":"/fixture/key.pem"},
         "oauth2":{"skipApprovalScreen":True,"responseTypes":["code"]},"enablePasswordDB":True,
-        "staticClients":[{"id":"relay-test","name":"Relay fixture","secret":oauth_secret,"redirectURIs":[base+"/oauth2/callback"]}],
-        "staticPasswords":[{"email":email,"username":"person","hash":bcrypt,"userID":"relay-fixture-subject"}]
+        "staticClients":[{"id":"chat-test","name":"Chat fixture","secret":oauth_secret,"redirectURIs":[base+"/oauth2/callback"]}],
+        "staticPasswords":[{"email":email,"username":"person","hash":bcrypt,"userID":"chat-fixture-subject"}]
     }))
     dex=run_container(stack,folder,DEX,["dex","serve","/fixture/dex.json"])
     wait_for(issuer+"/.well-known/openid-configuration",context,dex)
 
-    broker_config=Path("deploy/oauth2-proxy.cfg.example").read_text().replace("127.0.0.1:4180",f"127.0.0.1:{proxy_port}").replace("https://relay.example.com",base).replace("example.com","example.test")
+    broker_config=Path("deploy/oauth2-proxy.cfg.example").read_text().replace("127.0.0.1:4180",f"127.0.0.1:{proxy_port}").replace("https://chat.example.com",base).replace("example.com","example.test")
     (temp/"oauth2-proxy.cfg").write_text(broker_config)
     proxy_args=["--config=/fixture/oauth2-proxy.cfg",f"--oidc-issuer-url={issuer}",
-        "--client-id=relay-test",f"--client-secret={oauth_secret}",
+        "--client-id=chat-test",f"--client-secret={oauth_secret}",
         "--cookie-secret="+base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
         "--approval-prompt=auto","--provider-ca-file=/fixture/cert.pem"]
     proxy=run_container(stack,folder,PROXY,proxy_args)
     wait_for(f"http://127.0.0.1:{proxy_port}/ping",container=proxy)
     config=Path("deploy/Caddyfile").read_text()
-    config=config.replace("{$RELAY_EDGE_HOST:relay.example.com} {",base+" {\n    tls /fixture/cert.pem /fixture/key.pem")
+    config=config.replace("{$CHAT_EDGE_HOST:chat.example.com} {",base+" {\n    tls /fixture/cert.pem /fixture/key.pem")
     (temp/"Caddyfile").write_text("{\n    admin off\n    auto_https disable_redirects\n}\n"+config)
     edge=run_container(stack,folder,CADDY,["caddy","run","--config","/fixture/Caddyfile","--adapter","caddyfile"],{
-        "RELAY_BROKER_UPSTREAM":f"127.0.0.1:{proxy_port}","RELAY_WEB_UPSTREAM":f"127.0.0.1:{app_port}","RELAY_SSO_KEY":broker_key
+        "CHAT_BROKER_UPSTREAM":f"127.0.0.1:{proxy_port}","CHAT_WEB_UPSTREAM":f"127.0.0.1:{app_port}","CHAT_SSO_KEY":broker_key
     })
 
     env=dict(os.environ,BARE_ORIGIN=base,BARE_HOST=parse.urlsplit(base).netloc,BARE_LISTEN=f"127.0.0.1:{app_port}",
-             BARE_DB=str(temp/"workspace.db"),RELAY_UPLOAD_DIR=str(temp/"uploads"),RELAY_SSO_KEY=broker_key,RELAY_SSO_ISSUER=issuer)
-    for name in ["RELAY_DEMO","RELAY_OPEN_SIGNUP","BARE_STANDALONE","BARE_TLS_CERT","BARE_TLS_KEY"]:
+             BARE_DB=str(temp/"workspace.db"),CHAT_UPLOAD_DIR=str(temp/"uploads"),CHAT_BLOB_DIR=str(temp/"objects"),CHAT_SSO_KEY=broker_key,CHAT_SSO_ISSUER=issuer)
+    for name in ["CHAT_DEMO","CHAT_OPEN_SIGNUP","BARE_STANDALONE","BARE_TLS_CERT","BARE_TLS_KEY"]:
         env.pop(name,None)
     subprocess.run([APP,"migrate","apply"],env=env,check=True,stdout=subprocess.DEVNULL)
-    log=stack.enter_context((temp/"relay.log").open("wb"))
+    log=stack.enter_context((temp/"chat.log").open("wb"))
     app=subprocess.Popen([APP,"serve"],env=env,stdout=log,stderr=log)
     def stop_app():
         app.terminate()
@@ -141,7 +141,7 @@ with TemporaryDirectory(prefix="relay-oidc-") as folder, ExitStack() as stack:
 
     try:
         browser().open(request.Request(base+"/auth/sso",headers={
-            "X-Relay-Broker-Key":broker_key,"X-Relay-SSO-Email":email,"X-Relay-SSO-Subject":"fake"
+            "X-Chat-Broker-Key":broker_key,"X-Chat-SSO-Email":email,"X-Chat-SSO-Subject":"fake"
         }),timeout=8)
     except error.HTTPError as denied:
         assert denied.code==401

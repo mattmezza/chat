@@ -1,4 +1,4 @@
-#include "relay.h"
+#include "chat.h"
 #include "contracts.gen.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -129,8 +129,12 @@ bare_response *state_view(bare_request *r)
         Json *channels = rows(
             c.db,
             "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.name AS slug,"
-            "CASE WHEN c.kind='dm' AND c.name LIKE 'slack-%' THEN c.topic WHEN c.kind='dm' THEN "
+            "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
+            "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT u2.name person FROM channel_members x "
+            "JOIN users u2 ON u2.id=x.user_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
+            "ORDER BY x.user_id LIMIT 8)), 'Group message') WHEN c.kind='dm' THEN "
             "coalesce(u.name,'Direct message') ELSE c.name END AS name,"
+            "(c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%')) group_dm,"
             "coalesce(u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
             "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
             "(SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
@@ -146,7 +150,7 @@ bare_response *state_view(bare_request *r)
             "AND m2.user_id=u.id "
             "WHERE c.workspace_id=? AND c.id>? AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
             "OR "
-            "(c.kind='private' AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT 251",
+            "(c.kind='private' AND c.members_only=0 AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT 251",
             "iiiiiiss", a, a, a, a, w, after, c.role, c.role);
         Id next = 0;
         if (json_object_array_length(channels) > 250) {
@@ -168,16 +172,6 @@ bare_response *state_view(bare_request *r)
                  "s.id=sc.section_id "
                  "WHERE s.workspace_id=? AND s.user_id=?",
                  "ii", w, a));
-        add(out, "people",
-            rows(c.db,
-                 "SELECT u.id,u.name,u.initials,u.color,m.role,m.seen FROM members m JOIN users u ON "
-                 "u.id=m.user_id "
-                 "WHERE m.workspace_id=? AND (?<>'guest' OR u.id=? OR u.id IN (SELECT other.user_id FROM "
-                 "channel_members mine JOIN channel_members other "
-                 "ON other.channel_id=mine.channel_id JOIN channels c ON c.id=mine.channel_id WHERE "
-                 "mine.user_id=? AND c.workspace_id=?)) "
-                 "ORDER BY CASE WHEN u.id=? THEN 0 ELSE 1 END,u.name",
-                 "isiiii", w, c.role, a, a, w, a));
         add(out, "groups",
             rows(c.db,
                  "SELECT g.id,g.name,(SELECT count(*) FROM group_members m WHERE m.group_id=g.id) members FROM "
@@ -214,10 +208,25 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
     buf(b, "<article class=\"message group\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"", id, id);
     escape(b, who);
     buf(b, "\" data-mine=\"%d\">", val(m, "user_id") == c->actor->id);
+    Id author = val(m, "user_id");
+    bool dm_link = author && author != c->actor->id &&
+                   number(db, "SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role<>'guest'",
+                          "ii", c->workspace, author) && strcmp(c->role, "guest");
+    if (dm_link) {
+        buf(b, "<button type=\"button\" class=\"author-avatar\" data-do=\"message-author\" data-user=\"%lld\" aria-label=\"Message ", author);
+        escape(b, who);
+        buf(b, "\">");
+    }
     avatar(b, str(m, "initials"), str(m, "color"), who);
-    buf(b, "<div class=\"message-content\"><div class=\"message-byline\"><b>");
+    if (dm_link)
+        buf(b, "</button>");
+    buf(b, "<div class=\"message-content\"><div class=\"message-byline\">");
+    if (dm_link)
+        buf(b, "<button type=\"button\" class=\"author-name\" data-do=\"message-author\" data-user=\"%lld\">", author);
+    else
+        buf(b, "<b>");
     escape(b, who);
-    buf(b, "</b><time data-time=\"%lld\"></time>", val(m, "created"));
+    buf(b, "%s<time data-time=\"%lld\"></time>", dm_link ? "</button>" : "</b>", val(m, "created"));
     if (val(m, "edited"))
         buf(b, "<small>(edited)</small>");
     buf(b, "</div>");
@@ -537,43 +546,42 @@ bare_response *media_write(bare_request *r)
     size_t length = part ? bare_part_size(part) : bare_upload_size(r);
     if (!length || length > MAX_MEDIA)
         return problem(r, 422, "Choose a file up to 32 MiB.");
-    bare_str bytes = {0};
-    if (part) {
-        char *buffer = malloc(length);
-        size_t used = 0;
-        while (buffer && used < length) {
-            size_t n = 0;
-            if (bare_part_read(part, used, buffer + used, length - used, &n) != BARE_OK || !n)
-                break;
-            used += n;
-        }
-        if (used == length)
-            bytes = (bare_str){buffer, length};
-        else
-            free(buffer);
-    } else
-        bytes = read_upload(r);
-    if (!bytes.data)
-        return problem(r, 500, "The attachment could not be read.");
     Context c;
-    if (!context_open(&c, r, true) || !c.channel) {
-        free((void *)bytes.data);
+    if (!context_open(&c, r, false) || !c.channel)
         return problem(r, 404, "Channel unavailable.");
-    }
-    Id id = insert_message(&c, caption, integer(query(r, "quote")), integer(query(r, "thread")), nonce);
-    bool stored =
-        id && (number(c.db, "SELECT 1 FROM files WHERE message_id=? AND name=? AND mime=? AND size=?", "issi",
-                      id, name, mime, (Id)bytes.len) ||
-               (!number(c.db, "SELECT 1 FROM files WHERE message_id=?", "i", id) &&
-                run_sql(c.db, "INSERT INTO files(message_id,user_id,name,mime,size,data) VALUES(?,?,?,?,?,?)",
-                        "iissib", id, c.actor->id, name, mime, (Id)bytes.len, bytes)));
-    if (stored && !strcmp(query(r, "recording"), "1"))
-        audit(c.db, c.workspace, c.actor->id, "meeting.recording_saved", name);
-    stored = stored && run_sql(c.db, "COMMIT", "");
+    Id quote = integer(query(r, "quote")), thread = integer(query(r, "thread"));
+    const app_state *app = bare_request_app_context(r);
+    Id id = *nonce ? number(c.db,
+        "SELECT m.id FROM messages m JOIN files f ON f.message_id=m.id WHERE m.channel_id=? AND m.user_id=? "
+        "AND m.nonce=? AND m.body=? AND coalesce(m.quote_id,0)=? AND coalesce(m.thread_id,0)=? "
+        "AND f.name=? AND f.mime=? AND f.size=?",
+        "iissiissi", c.channel, c.actor->id, nonce, caption, quote, thread, name, mime, (Id)length) : 0;
+    char key[65];
+    bool staged = id || storage_stage(c.db, app->storage, key);
     sqlite3_close(c.db);
-    free((void *)bytes.data);
-    if (!stored)
-        return problem(r, 422, "Unable to attach this file.");
+    if (!staged)
+        return problem(r, 503, "The upload could not be staged. Try again.");
+    if (!id) {
+        if (!storage_publish(r, part, key))
+            return problem(r, 503, "Attachment storage is unavailable. Try again.");
+        if (!context_open(&c, r, true) || !c.channel)
+            return problem(r, 404, "Channel unavailable.");
+        id = insert_message(&c, caption, quote, thread, nonce);
+        bool existing = id && number(c.db, "SELECT 1 FROM files WHERE message_id=?", "i", id);
+        bool stored = id && (existing
+            ? number(c.db, "SELECT 1 FROM files WHERE message_id=? AND name=? AND mime=? AND size=?",
+                     "issi", id, name, mime, (Id)length) > 0
+            : run_sql(c.db,
+                "INSERT INTO files(message_id,user_id,name,mime,size,data,object_key,storage) "
+                "VALUES(?,?,?,?,?,X'',?,?)", "iissisi", id, c.actor->id, name, mime, (Id)length, key, (Id)app->storage)
+              && run_sql(c.db, "DELETE FROM blob_gc WHERE object_key=?", "s", key));
+        if (stored && !existing && !strcmp(query(r, "recording"), "1"))
+            audit(c.db, c.workspace, c.actor->id, "meeting.recording_saved", name);
+        stored = stored && run_sql(c.db, "COMMIT", "");
+        sqlite3_close(c.db);
+        if (!stored)
+            return problem(r, 422, "Unable to attach this file.");
+    }
     Json *out = json_object_new_object();
     add_int(out, "id", id);
     return reply(r, out, 201);
@@ -586,30 +594,36 @@ bare_response *media_read(bare_request *r)
         return problem(r, 404, "File unavailable.");
     Id id = integer(param(r, "file"));
     sqlite3_stmt *s = sql(c.db,
-                          "SELECT f.name,f.mime,f.size,f.data,m.channel_id FROM files f JOIN messages m ON "
-                          "m.id=f.message_id WHERE f.id=?",
+                          "SELECT f.name,f.mime,f.size,f.object_key,f.storage,f.data,m.channel_id FROM files f "
+                          "JOIN messages m ON m.id=f.message_id WHERE f.id=?",
                           "i", id);
     if (!s || sqlite3_step(s) != SQLITE_ROW ||
-        !channel_access(c.db, sqlite3_column_int64(s, 4), c.actor->id, NULL, NULL)) {
+        !channel_access(c.db, sqlite3_column_int64(s, 6), c.actor->id, NULL, NULL)) {
         sqlite3_finalize(s);
         sqlite3_close(c.db);
         return problem(r, 404, "File unavailable.");
     }
     const char *mime = media_type(col(s, 1));
-    int fd = temporary_file();
-    if (fd < 0 || !write_bytes(fd, sqlite3_column_blob(s, 3), (size_t)sqlite3_column_int64(s, 2))) {
-        if (fd >= 0)
-            close(fd);
-        sqlite3_finalize(s);
-        sqlite3_close(c.db);
-        return problem(r, 500, "File could not be read.");
-    }
-    bool download =
-        *query(r, "download") || !strcmp(mime, "application/octet-stream") || !strcmp(mime, "application/pdf");
-    const bare_file_options options = {.content_type = mime, .attachment = download ? col(s, 0) : NULL};
-    bare_response *out = bare_file_reply(r, fd, &options);
-    bare_response_header(out, "X-Content-Type-Options", "nosniff");
+    const char *key = request_string(r, (bare_str){col(s, 3), strlen(col(s, 3))});
+    Id backend = sqlite3_column_int64(s, 4);
+    size_t size = (size_t)sqlite3_column_int64(s, 2);
+    const char *filename = request_string(r, (bare_str){col(s, 0), strlen(col(s, 0))});
+    int fd = backend ? -1 : storage_read(bare_request_app_context(r), r, "", 0, size, sqlite3_column_blob(s, 5));
     sqlite3_finalize(s);
     sqlite3_close(c.db);
+    if (backend)
+        fd = storage_read(bare_request_app_context(r), r, key, backend, size, NULL);
+    if (fd < 0)
+        return problem(r, 503, "Attachment storage is unavailable. Try again.");
+    bool download =
+        *query(r, "download") || !strcmp(mime, "application/octet-stream") || !strcmp(mime, "application/pdf");
+    char etag[70] = "";
+    if (*key)
+        snprintf(etag, sizeof(etag), "\"%s\"", key);
+    const bare_file_options options = {.content_type = mime, .attachment = download ? filename : NULL,
+                                       .etag = *etag ? etag : NULL};
+    bare_response *out = bare_file_reply(r, fd, &options);
+    bare_response_header(out, "Cache-Control", "private, no-cache");
+    bare_response_header(out, "X-Content-Type-Options", "nosniff");
     return out;
 }

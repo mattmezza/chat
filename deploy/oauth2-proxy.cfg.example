@@ -1,6 +1,6 @@
 provider = "oidc"
 http_address = "127.0.0.1:4180"
-redirect_url = "https://relay.example.com/oauth2/callback"
+redirect_url = "https://chat.example.com/oauth2/callback"
 upstreams = ["static://202"]
 email_domains = ["example.com"]
 scope = "openid profile email"
@@ -12,4 +12,4 @@ insecure_oidc_skip_nonce = false
 code_challenge_method = "S256"
 cookie_secure = true
 cookie_samesite = "lax"
-cookie_name = "__Host-relay_oidc"
+cookie_name = "__Host-chat_oidc"

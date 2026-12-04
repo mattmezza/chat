@@ -1,9 +1,9 @@
-#include "relay.h"
+#include "chat.h"
 #include <string.h>
 
-bare_status relay_seed(const app_state *app)
+bare_status chat_seed(const app_state *app)
 {
-    sqlite3 *db = relay_db(app);
+    sqlite3 *db = chat_db(app);
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
         sqlite3_close(db);
         return BARE_IO;

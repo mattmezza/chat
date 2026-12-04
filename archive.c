@@ -1,7 +1,8 @@
-#include "relay.h"
+#include "chat.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <stdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -162,9 +163,9 @@ static Id slack_dm(Context *c, Json *meta, Json *users)
 static Id slack_channel(Context *c, Json *channels, Json *users, const char *folder)
 {
     Json *meta = item(channels, folder);
-    if (flag(meta, "relay_import_dm"))
+    if (flag(meta, "chat_import_dm"))
         return slack_dm(c, meta, users);
-    const char *kind = flag(meta, "is_private") || flag(meta, "relay_import_private") ? "private" : "public";
+    const char *kind = flag(meta, "is_private") || flag(meta, "chat_import_private") ? "private" : "public";
     const char *named = str(meta, "name"), *name = *named ? named : folder;
     if (!slug_ok(name))
         return -1;
@@ -313,9 +314,9 @@ bare_response *archive_import(bare_request *r)
                         continue;
                     const char *id = str(line, "id"), *name = str(line, "name");
                     if (dm)
-                        add_int(line, "relay_import_dm", 1);
+                        add_int(line, "chat_import_dm", 1);
                     if (!strcmp(base, "groups.json"))
-                        add_int(line, "relay_import_private", 1);
+                        add_int(line, "chat_import_private", 1);
                     if (*id)
                         add(people ? users : channels, id, json_object_get(line));
                     if (!people && *name && strcmp(name, id))
@@ -388,6 +389,29 @@ static bool zip_bytes(struct archive *zip, const char *name, const char *data, s
               (!len || archive_write_data(zip, data, len) == (la_ssize_t)len);
     archive_entry_free(entry);
     return ok;
+}
+
+static bool zip_file(struct archive *zip, const char *path, size_t size, int fd)
+{
+    struct archive_entry *entry = archive_entry_new();
+    if (!entry)
+        return false;
+    archive_entry_set_pathname(entry, path);
+    archive_entry_set_filetype(entry, AE_IFREG);
+    archive_entry_set_perm(entry, 0600);
+    archive_entry_set_size(entry, (la_int64_t)size);
+    bool saved = lseek(fd, 0, SEEK_SET) == 0 && archive_write_header(zip, entry) == ARCHIVE_OK;
+    archive_entry_free(entry);
+    char buffer[32768];
+    while (saved && size) {
+        ssize_t n = read(fd, buffer, size < sizeof(buffer) ? size : sizeof(buffer));
+        if (n < 0 && errno == EINTR)
+            continue;
+        saved = n > 0 && archive_write_data(zip, buffer, (size_t)n) == n;
+        if (saved)
+            size -= (size_t)n;
+    }
+    return saved;
 }
 
 static bool zip_rows(struct archive *zip, const char *name, Json *data)
@@ -468,18 +492,22 @@ bare_response *archive_export(bare_request *r)
                                     "WHERE m.channel_id=? ORDER BY m.id",
                                     "i", id));
         sqlite3_stmt *files = success ? sql(c.db,
-                                            "SELECT f.id,f.data,f.size FROM files f JOIN messages m ON "
+                                            "SELECT f.id,f.data,f.size,f.object_key,f.storage FROM files f JOIN messages m ON "
                                             "m.id=f.message_id WHERE m.channel_id=? ORDER BY f.id",
                                             "i", id)
                                       : NULL;
         int step = SQLITE_DONE;
         while (files && (step = sqlite3_step(files)) == SQLITE_ROW) {
             snprintf(path, sizeof(path), "attachments/%lld", sqlite3_column_int64(files, 0));
-            if (bare_request_cancelled(r) ||
-                !zip_bytes(zip, path, sqlite3_column_blob(files, 1), (size_t)sqlite3_column_int64(files, 2))) {
-                success = false;
+            size_t size = (size_t)sqlite3_column_int64(files, 2);
+            int attachment = bare_request_cancelled(r) ? -1 :
+                storage_read(bare_request_app_context(r), r, col(files, 3), sqlite3_column_int64(files, 4),
+                             size, sqlite3_column_blob(files, 1));
+            success = attachment >= 0 && zip_file(zip, path, size, attachment);
+            if (attachment >= 0)
+                close(attachment);
+            if (!success)
                 break;
-            }
         }
         if (step != SQLITE_DONE)
             success = false;
@@ -487,7 +515,7 @@ bare_response *archive_export(bare_request *r)
     }
     json_object_put(channels);
     Json *manifest = json_object_new_object();
-    add_text(manifest, "format", "relay-export-v1");
+    add_text(manifest, "format", "chat-export-v1");
     add(manifest, "channels", scope);
     add(manifest, "workspace", rows(c.db, "SELECT id,name FROM workspaces WHERE id=?", "i", w));
     if (success)
@@ -509,5 +537,5 @@ bare_response *archive_export(bare_request *r)
         return problem(r, 500, "The export could not be prepared.");
     }
     return bare_file_reply(
-        r, fd, &(bare_file_options){.content_type = "application/zip", .attachment = "relay-export.zip"});
+        r, fd, &(bare_file_options){.content_type = "application/zip", .attachment = "chat-export.zip"});
 }

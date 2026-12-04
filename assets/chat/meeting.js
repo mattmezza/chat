@@ -40,7 +40,7 @@ export function createMeeting(ui) {
   function markup(current) {
     const state = getState();
     const channel = state.data.channels.find((c) => c.id === current.channel);
-    root.innerHTML = `<header class="dialog-head"><div><h2>${esc(channel?.name || "Relay meeting")}</h2>
+    root.innerHTML = `<header class="dialog-head"><div><h2>${esc(channel?.name || "Chat meeting")}</h2>
             <span class="meeting-status" id="meeting-status">${current.mode === "voice" ? "Voice meeting" : "Video meeting"}</span>
             <span class="meeting-status recording" id="recording-status" role="status" hidden></span></div></header>
             <div class="meeting-stage"><div class="screen-stage"><video id="screen-video" autoplay playsinline muted></video><canvas id="screen-canvas"></canvas></div>

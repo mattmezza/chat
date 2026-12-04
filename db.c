@@ -1,4 +1,4 @@
-#include "relay.h"
+#include "chat.h"
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <ctype.h>
@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-sqlite3 *relay_db(const app_state *app)
+sqlite3 *chat_db(const app_state *app)
 {
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(app->database_path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL);
@@ -29,11 +29,11 @@ static sqlite3_stmt *prepare(sqlite3 *db, const char *statement, const char *typ
     if (!db)
         return NULL;
     if (sqlite3_prepare_v2(db, statement, -1, &stmt, NULL) != SQLITE_OK) {
-        fprintf(stderr, "relay sqlite prepare: %s\n", sqlite3_errmsg(db));
+        fprintf(stderr, "chat sqlite prepare: %s\n", sqlite3_errmsg(db));
         return NULL;
     }
     if (strlen(types) != (size_t)sqlite3_bind_parameter_count(stmt)) {
-        fprintf(stderr, "relay sqlite binding mismatch: %s\n", statement);
+        fprintf(stderr, "chat sqlite binding mismatch: %s\n", statement);
         sqlite3_finalize(stmt);
         return NULL;
     }
@@ -82,7 +82,7 @@ bool run_sql(sqlite3 *db, const char *statement, const char *types, ...)
         return false;
     int result = sqlite3_step(stmt);
     if (result != SQLITE_DONE && result != SQLITE_CONSTRAINT)
-        fprintf(stderr, "relay sqlite write: %s\n", sqlite3_errmsg(db));
+        fprintf(stderr, "chat sqlite write: %s\n", sqlite3_errmsg(db));
     sqlite3_finalize(stmt);
     return result == SQLITE_DONE;
 }
@@ -391,7 +391,7 @@ bool channel_access(sqlite3 *db, Id channel, Id user, Id *workspace, const char 
             "SELECT c.workspace_id,m.role FROM channels c JOIN members m ON m.workspace_id=c.workspace_id "
             "AND m.user_id=? LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id "
             "WHERE c.id=? AND (cm.user_id IS NOT NULL OR (c.kind='public' AND m.role<>'guest') OR "
-            "(c.kind='private' AND m.role IN ('owner','admin')))",
+            "(c.kind='private' AND c.members_only=0 AND m.role IN ('owner','admin')))",
             "ii", user, channel);
     bool allowed = stmt && sqlite3_step(stmt) == SQLITE_ROW;
     if (allowed) {
@@ -412,7 +412,7 @@ bool channel_access(sqlite3 *db, Id channel, Id user, Id *workspace, const char 
 bool context_open(Context *c, bare_request *r, bool write)
 {
     *c = (Context){.req = r, .actor = bare_request_actor(r)};
-    if (!c->actor || !(c->db = relay_db(bare_request_app_context(r))))
+    if (!c->actor || !(c->db = chat_db(bare_request_app_context(r))))
         return false;
     bare_str workspace_id = bare_request_param(r, "workspace"), channel_id = bare_request_param(r, "channel");
     c->workspace = integer(request_string(r, workspace_id));
@@ -483,11 +483,11 @@ void retention(sqlite3 *db, Id ws)
 
 int temporary_file(void)
 {
-    const char *dir = getenv("RELAY_UPLOAD_DIR");
+    const char *dir = getenv("CHAT_UPLOAD_DIR");
     if (!dir || !*dir)
         dir = "uploads";
     char *path = NULL;
-    if (asprintf(&path, "%s/relay.XXXXXX", dir) < 0)
+    if (asprintf(&path, "%s/chat.XXXXXX", dir) < 0)
         return -1;
     int fd = mkostemp(path, O_CLOEXEC);
     if (fd >= 0 && unlink(path)) {

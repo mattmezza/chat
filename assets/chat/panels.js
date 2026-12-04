@@ -47,7 +47,6 @@ export function createPanels(ui) {
   const groups = () => asList(getState().data.groups);
   const channels = () =>
     asList(getState().data.channels).filter((c) => c.kind !== "dm");
-  const people = () => asList(getState().data.people);
   const roles = ["admin", "member", "guest"];
   const channelOptions = (id = 0, none = true) =>
     (none ? option(0, "No channel", id === 0) : "") +
@@ -191,51 +190,139 @@ export function createPanels(ui) {
       if (more) resultPage(type, +more.dataset.more).catch(error);
     };
   }
-  function directory(mode) {
-    const dialog = popup(
-      mode === "people" ? "People" : "New direct message",
-      `<div class="dialog-search">${icon("search")}<input type="search" data-focus aria-label="Find a teammate" placeholder="Find a teammate"></div><div id="directory-list"></div>`,
-    );
-    const list = $("#directory-list", dialog);
-    const me = getState().data.me.id;
-    useSearch(dialog, async (name) => {
-      const filtered = people().filter(
-        (p) => p.id !== me && p.name.toLowerCase().includes(name.toLowerCase()),
-      );
-      list.innerHTML =
-        filtered
-          .map(
-            (
-              p,
-            ) => `<button class="people-row" type="button" data-person="${p.id}">${avatar(p, online(p.seen))}
-                <span><b>${esc(p.name)}</b><small>${esc(p.role)}${online(p.seen) ? " · Online" : ""}</small></span>${icon("chevron-right")}</button>`,
-          )
-          .join("") || empty("No teammates found.");
-      if (mode === "people" && !name && groups().length)
-        list.insertAdjacentHTML(
-          "beforeend",
-          `<p class="mt-4">User groups</p>${groups()
-            .map(
-              (g) =>
-                `<div class="people-row">${icon("users")} <span><b>@${esc(g.name)}</b><small>${g.members} members</small></span></div>`,
-            )
-            .join("")}`,
-        );
-    });
-    list.onclick = async (event) => {
-      const entry = event.target.closest("[data-person]");
-      if (!entry) return;
-      entry.disabled = true;
+  function memberBrowser(root, view, { target = 0, label = "Find a teammate", render }) {
+    root.innerHTML = `<div class="dialog-search">${icon("search")}<input type="search" maxlength="80" data-focus aria-label="${esc(label)}" placeholder="${esc(label)}"></div>
+        <div data-member-results aria-live="polite"></div><div class="member-pagination" hidden>
+          <button class="secondary" type="button" data-member-prev>Previous</button>
+          <span data-member-page></span><button class="secondary" type="button" data-member-next>Next</button></div>`;
+    const field = $("input", root);
+    const results = $("[data-member-results]", root);
+    const nav = $(".member-pagination", root);
+    const prev = $("[data-member-prev]", root);
+    const next = $("[data-member-next]", root);
+    const workspace = workspacePath();
+    let cursors = [0], page = 0, nextCursor = 0, pending, timer;
+    async function load(index = page) {
+      pending?.abort();
+      const request = new AbortController();
+      pending = request;
+      prev.disabled = next.disabled = true;
       try {
-        const result = await wsAction("dm", { user: +entry.dataset.person });
-        $("#dialog").close();
-        await refresh();
-        await selectChannel(result.id);
+        const params = new URLSearchParams({ q: field.value.trim(), after: cursors[index], target });
+        const data = await api(`${workspace}/members/${view}?${params}`, undefined, {signal: request.signal});
+        if (request.signal.aborted || !root.isConnected || workspace !== workspacePath()) return;
+        page = index;
+        nextCursor = data.next;
+        results.innerHTML = render(asList(data.members));
+        nav.hidden = !page && !nextCursor;
+        prev.disabled = !page;
+        next.disabled = !nextCursor;
+        $("[data-member-page]", root).textContent = `Page ${page + 1}`;
       } catch (reason) {
-        error(reason);
-        entry.disabled = false;
+        if (!request.signal.aborted) {
+          results.textContent = reason.message;
+          prev.disabled = !page;
+        }
       }
+    }
+    field.addEventListener("input", () => {
+      pending?.abort();
+      clearTimeout(timer);
+      cursors = [0];
+      page = 0;
+      nextCursor = 0;
+      results.replaceChildren();
+      nav.hidden = true;
+      timer = setTimeout(load, 170);
+    });
+    prev.onclick = () => page && load(page - 1);
+    next.onclick = () => {
+      if (!nextCursor) return;
+      cursors[page + 1] = nextCursor;
+      load(page + 1);
     };
+    load();
+    return { load, results };
+  }
+  const personRow = (person, action, selected = false) =>
+    `<button class="people-row" type="button" data-${action}="${person.id}" data-name="${esc(person.name)}" ${action === "pick" ? `aria-pressed="${selected}"` : ""}>
+       ${avatar(person, online(person.seen))}<span><b>${esc(person.name)}</b><small>${esc(person.role)}${online(person.seen) ? " · Online" : ""}</small></span>
+       ${icon(action === "pick" ? (selected ? "check" : "plus") : "chevron-right")}</button>`;
+
+  async function openDM(users) {
+    const result = await wsAction("dm", { users });
+    if ($("#dialog").open) $("#dialog").close();
+    await refresh();
+    await selectChannel(result.id);
+  }
+  function directory(mode) {
+    const compose = mode === "dms";
+    const dialog = popup(
+      compose ? "New direct message" : "People",
+      (compose ? '<div class="member-selection" aria-label="Selected recipients"></div>' : "") +
+        '<div class="member-picker"></div>' +
+        (compose ? '<div class="dialog-buttons"><button type="button" class="primary" data-open-dm disabled>Open conversation</button></div>' :
+          (groups().length ? `<details class="member-picker"><summary>User groups</summary>${groups().map((g) =>
+            `<div class="people-row">${icon("users")}<span><b>@${esc(g.name)}</b><small>${g.members} members</small></span></div>`).join("")}</details>` : "")),
+    );
+    const picked = new Map();
+    const browser = memberBrowser($(".member-picker", dialog), compose ? "dm" : "people", {
+      render: (rows) => rows.map((p) => personRow(p, compose ? "pick" : "person", picked.has(p.id))).join("") ||
+        empty("No teammates found."),
+    });
+    const selection = $(".member-selection", dialog);
+    const submit = $("[data-open-dm]", dialog);
+    function sync() {
+      selection.innerHTML = [...picked].map(([id, name]) =>
+        `<button type="button" class="secondary" data-drop-recipient="${id}" aria-label="Remove ${esc(name)}">${esc(name)} ${icon("x")}</button>`,
+      ).join("");
+      submit.disabled = !picked.size;
+      for (const button of browser.results.querySelectorAll("[data-pick]")) {
+        const selected = picked.has(+button.dataset.pick);
+        button.setAttribute("aria-pressed", String(selected));
+        $(".icon:last-child", button).className = `icon i-${selected ? "check" : "plus"}`;
+      }
+    }
+    browser.results.onclick = async (event) => {
+      const entry = event.target.closest("[data-person], [data-pick]");
+      if (!entry) return;
+      if (!compose) {
+        entry.disabled = true;
+        try { await openDM([+entry.dataset.person]); }
+        catch (reason) { error(reason); entry.disabled = false; }
+        return;
+      }
+      const id = +entry.dataset.pick;
+      if (picked.has(id)) picked.delete(id);
+      else if (picked.size < 8) picked.set(id, entry.dataset.name);
+      else return toast("A group message can have up to nine people.");
+      sync();
+    };
+    if (!compose) return;
+    selection.onclick = (event) => {
+      const entry = event.target.closest("[data-drop-recipient]");
+      if (entry) { picked.delete(+entry.dataset.dropRecipient); sync(); }
+    };
+    submit.onclick = async () => {
+      submit.disabled = true;
+      try { await openDM([...picked.keys()]); }
+      catch (reason) { error(reason); submit.disabled = false; }
+    };
+  }
+
+  function convertDM() {
+    const id = getChannel().id;
+    modalForm(
+      "Convert to a private channel",
+      "<p>Everyone in this conversation will keep access. Anyone added to the channel can read its previous messages and files.</p>" +
+        input("name", "Channel name", "", 'data-focus required maxlength="80" pattern="[a-z0-9][a-z0-9_-]*" placeholder="project-planning"'),
+      "Convert to private channel",
+      async (fields) => {
+        await channelAction("convert", {name: fields.get("name")});
+        await refresh();
+        await selectChannel(id, {force: true});
+      },
+    );
   }
   function channelForm(edit) {
     const channel = edit ? getChannel() : null;
@@ -355,56 +442,63 @@ export function createPanels(ui) {
       },
     );
   }
-  function manageChannel() {
-    const members = asList(getState().details?.members);
-    const me = getState().data.me.id;
-    const candidates = people().filter(
-      (p) => !members.some((row) => row.id === p.id),
+  function memberManager({title, view, target, writable, update, columns, row, remove, promote}) {
+    const root = popup(title,
+      (writable ? '<div data-member-add class="member-picker"></div>' : "") +
+      '<div data-member-table class="data-box"></div>',
     );
-    const root = popup(
-      "Channel members",
-      `<form class="form-stack" id="add-channel-member">${select("user", "Add teammate", candidates.map((p) => option(p.id, p.name)).join(""))}
-            <button class="primary" type="submit" ${!candidates.length ? "disabled" : ""}>Add to channel</button></form>
-            <div class="data-box mt-4">${table(
-              ["Teammate", "Channel role", "Action"],
-              members.map((row) => [
-                esc(row.name),
-                row.id !== me && row.role !== "guest"
-                  ? `<select aria-label="Role for ${esc(row.name)}" data-promote="${row.id}">${option("member", "Member", !row.manager)}${option("manager", "Manager", !!row.manager)}</select>`
-                  : row.manager
-                    ? "Manager"
-                    : esc(row.role),
-                row.id !== me
-                  ? `<button class="icon-button" data-remove="${row.id}" aria-label="Remove ${esc(row.name)}">${icon("x")}</button>`
-                  : "",
-              ]),
-              "No channel members.",
-            )}</div>`,
-    );
-    async function update(action, data) {
-      await channelAction(action, data);
-      await refresh();
-      await loadDetails();
-      manageChannel();
+    const roster = memberBrowser($("[data-member-table]", root), view, {
+      target, label: "Search members", render: (data) => table(columns, data.map(row), "No matching members."),
+    });
+    const add = writable ? memberBrowser($("[data-member-add]", root), view + "-add", {
+      target, label: "Find someone to add", render: (data) => data.map((p) => personRow(p, "add-member")).join("") || empty("No eligible teammates found."),
+    }) : null;
+    async function change(button, action, user, role) {
+      button.disabled = true;
+      try {
+        await update(action, user, role);
+        await Promise.all([roster.load(), add?.load()]);
+      } catch (reason) {
+        error(reason);
+        roster.load();
+        button.disabled = false;
+      }
     }
-    $("#add-channel-member", root).onsubmit = (event) => {
-      event.preventDefault();
-      update("add", { user: +new FormData(event.target).get("user") }).catch(
-        error,
-      );
+    if (add) add.results.onclick = (event) => {
+      const button = event.target.closest("[data-add-member]");
+      if (button) change(button, "add", +button.dataset.addMember);
     };
-    $(".data-box", root).onchange = (event) => {
-      if (event.target.dataset.promote)
-        update("manager", {
-          user: +event.target.dataset.promote,
-          manager: event.target.value === "manager",
-        }).catch(error);
-    };
-    $(".data-box", root).onclick = (event) => {
+    if (remove) roster.results.onclick = (event) => {
       const button = event.target.closest("[data-remove]");
-      if (button)
-        update("remove", { user: +button.dataset.remove }).catch(error);
+      if (button) change(button, "remove", +button.dataset.remove);
     };
+    if (promote) roster.results.onchange = (event) => {
+      const button = event.target;
+      if (button.dataset.promote) change(button, "manager", +button.dataset.promote, button.value === "manager");
+    };
+  }
+
+  function manageChannel() {
+    const state = getState();
+    const manage = !!state.details?.can_manage && getChannel().kind !== "dm";
+    const me = state.data.me.id;
+    memberManager({
+      title: "Channel members", view: "channel", target: getChannel().id,
+      writable: manage, remove: manage, promote: manage,
+      columns: ["Teammate", "Channel role", ...(manage ? ["Action"] : [])],
+      row: (p) => [
+        esc(p.name),
+        manage && p.id !== me && p.role !== "guest"
+          ? `<select aria-label="Role for ${esc(p.name)}" data-promote="${p.id}">${option("member", "Member", !p.manager)}${option("manager", "Manager", !!p.manager)}</select>`
+          : p.manager ? "Manager" : esc(p.role),
+        ...(manage ? [p.id === me ? "" : `<button class="icon-button" data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">${icon("x")}</button>`] : []),
+      ],
+      update: async (action, user, manager) => {
+        await channelAction(action, {user, manager});
+        await refresh();
+        await loadDetails();
+      },
+    });
   }
   async function analytics(view = "workspace", days = 30) {
     const route =
@@ -518,25 +612,7 @@ export function createPanels(ui) {
       breakdown +=
         box(
           "Storage by seat",
-          table(
-            [
-              "Teammate",
-              "Role",
-              "Messages in history",
-              "Files",
-              "Message text",
-              "Total",
-            ],
-            asList(data.people).map((row) => [
-              esc(row.name),
-              esc(row.role),
-              count(row.messages),
-              formatSize(row.bytes),
-              formatSize(row.text_bytes),
-              formatSize(row.bytes + row.text_bytes),
-            ]),
-            "No members in this workspace.",
-          ),
+          '<div id="seat-storage"></div>',
         ) +
         box(
           "Channel activity",
@@ -585,6 +661,15 @@ export function createPanels(ui) {
     );
     $(".page-head select", appPanel).onchange = (event) =>
       analytics(view, +event.target.value).catch(error);
+    if (view === "workspace")
+      memberBrowser($("#seat-storage", appPanel), "storage", {
+        render: (rows) => table(
+          ["Teammate", "Role", "Messages in history", "Files", "Message text", "Total"],
+          rows.map((row) => [esc(row.name), esc(row.role), count(row.messages), formatSize(row.bytes),
+            formatSize(row.text_bytes), formatSize((row.bytes || 0) + (row.text_bytes || 0))]),
+          "No matching members.",
+        ),
+      });
     pageClick(async (element) =>
       analytics(element.dataset.setting.split("-")[1], days),
     );
@@ -608,7 +693,7 @@ export function createPanels(ui) {
               option(
                 theme,
                 theme[0].toUpperCase() + theme.slice(1),
-                local.get("relay-theme", "light") === theme,
+                local.get("chat-theme", "light") === theme,
               ),
             )
             .join(""),
@@ -702,43 +787,18 @@ export function createPanels(ui) {
         },
       );
     const groupPeople = (id) => {
-      const group = data.groups.filter((row) => row.id === id),
-        assigned = group.filter((row) => row.user_id);
-      const dlg = popup(
-        "@" + group[0].name,
-        `<form class="form-stack">${select(
-          "user",
-          "Add group member",
-          asList(data.members)
-            .filter((p) => !assigned.some((m) => m.user_id === p.id))
-            .map((p) => option(p.id, p.name))
-            .join(""),
-        )}
-                <button type="submit" class="primary">Add member</button></form><div class="data-box mt-4">${table(
-                  ["Member", "Action"],
-                  assigned.map((entry) => [
-                    esc(entry.member),
-                    `<button class="icon-button" type="button" data-group-remove="${entry.user_id}" aria-label="Remove ${esc(entry.member)}">${icon("x")}</button>`,
-                  ]),
-                  "No members yet.",
-                )}</div>`,
-      );
-      const update = async (user, remove) => {
-        await wsAction("group-member", { id, user, remove });
-        const again = await settingsData();
-        data.groups = again.groups;
-        await settings("groups");
-        groupPeople(id);
-      };
-      $("form", dlg).onsubmit = (event) => {
-        event.preventDefault();
-        const user = +new FormData(event.target).get("user");
-        if (user) update(user, false).catch(error);
-      };
-      $(".data-box", dlg).onclick = (event) => {
-        const row = event.target.closest("[data-group-remove]");
-        if (row) update(+row.dataset.groupRemove, true).catch(error);
-      };
+      const group = groups().find((row) => row.id === id);
+      if (!group) return;
+      memberManager({
+        title: "@" + group.name, view: "group", target: id, writable: true, remove: true,
+        columns: ["Member", "Action"],
+        row: (p) => [esc(p.name), `<button class="icon-button" type="button" data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">${icon("x")}</button>`],
+        update: async (action, user) => {
+          await wsAction("group-member", {id, user, remove: action === "remove"});
+          await refresh();
+          await settings("groups");
+        },
+      });
     };
     const addIntegration = () =>
       modalForm(
@@ -773,7 +833,7 @@ export function createPanels(ui) {
           });
           popup(
             "Integration created",
-            `<p>${kind === "inbound" ? "Send a JSON body with a text field to " + esc(location.origin) + "/hooks/messages using this token as a Bearer credential." : "Use this signing secret to verify the X-Relay-Signature header on outbound requests."}
+            `<p>${kind === "inbound" ? "Send a JSON body with a text field to " + esc(location.origin) + "/hooks/messages using this token as a Bearer credential." : "Use this signing secret to verify the X-Chat-Signature header on outbound requests."}
                     Copy the secret now.</p><label>Secret<input readonly data-focus value="${esc(result.token)}"></label>`,
           );
           await settings("apps");
@@ -802,47 +862,8 @@ export function createPanels(ui) {
         );
     if (tab === "people")
       content =
-        box(
-          "Members and roles",
-          table(
-            ["Teammate", "Email", "Role", ""],
-            asList(data.members).map((row) => {
-              const can =
-                row.role !== "owner" &&
-                row.id !== getState().data.me.id &&
-                (row.role !== "admin" || getState().data.role === "owner");
-              return [
-                esc(row.name),
-                esc(row.email),
-                can
-                  ? `<select aria-label="Role for ${esc(row.name)}" data-member-role="${row.id}">${roles
-                      .filter(
-                        (role) =>
-                          role !== "admin" || getState().data.role === "owner",
-                      )
-                      .map((role) => option(role, role, role === row.role))
-                      .join("")}</select>`
-                  : esc(row.role),
-                can
-                  ? `<button data-setting="remove-member" data-id="${row.id}" class="icon-button" title="Remove member" aria-label="Remove ${esc(row.name)}">${icon("trash")}</button>`
-                  : "",
-              ];
-            }),
-          ),
-          button("invite", "Invite teammate", "user-plus", "primary"),
-        ) +
-        box(
-          "Pending invitations",
-          table(
-            ["Email", "Role", "Expires"],
-            asList(data.invitations).map((row) => [
-              esc(row.email),
-              esc(row.role),
-              esc(time(row.expires, { month: "short", day: "numeric" })),
-            ]),
-            "No outstanding invitations.",
-          ),
-        );
+        box("Members and roles", '<div id="permission-members"></div>', button("invite", "Invite teammate", "user-plus", "primary")) +
+        box("Pending invitations", '<div id="pending-invitations"></div>');
     if (tab === "groups")
       content = box(
         "User groups",
@@ -885,13 +906,44 @@ export function createPanels(ui) {
         ) +
         box(
           "Move workspace content",
-          `<p>Import a Slack JSON export or download Relay content and files you can access.</p><div class="flex flex-wrap gap-2">
+          `<p>Import a Slack JSON export or download Chat content and files you can access.</p><div class="flex flex-wrap gap-2">
                 ${button("import", "Import Slack export", "import")}<a class="secondary" href="${workspacePath()}/export">${icon("download")} Export content</a>
                 <input id="slack-import" type="file" accept=".zip,application/zip" hidden></div>`,
         );
     if (tab === "audit")
       content = box("Workspace activity", '<div id="audit-results"></div>');
     showPanel("settings", "Workspace settings", nav + content);
+    let permissions;
+    if (tab === "people") {
+      permissions = memberBrowser($("#permission-members", appPanel), "permissions", {
+        render: (rows) => table(["Teammate", "Email", "Role", ""], rows.map((p) => {
+          const state = getState().data;
+          const edit = p.role !== "owner" && p.id !== state.me.id && (p.role !== "admin" || state.role === "owner");
+          return [
+            esc(p.name), esc(p.email),
+            edit ? `<select aria-label="Role for ${esc(p.name)}" data-member-role="${p.id}">${roles
+              .filter((role) => role !== "admin" || state.role === "owner")
+              .map((role) => option(role, role, role === p.role)).join("")}</select>` : esc(p.role),
+            edit ? `<button data-setting="remove-member" data-id="${p.id}" class="icon-button" aria-label="Remove ${esc(p.name)}">${icon("trash")}</button>` : "",
+          ];
+        }), "No matching members."),
+      });
+      memberBrowser($("#pending-invitations", appPanel), "invites", {
+        label: "Search invitations",
+        render: (rows) => table(["Email", "Role", "Expires"], rows.map((p) =>
+          [esc(p.email), esc(p.role), esc(time(p.expires, {month: "short", day: "numeric"}))]), "No matching invitations."),
+      });
+      permissions.results.onchange = async (event) => {
+        const element = event.target;
+        if (!element.dataset.memberRole) return;
+        element.disabled = true;
+        try {
+          await wsAction("role", {user: +element.dataset.memberRole, role: element.value});
+          await refresh();
+        } catch (reason) { error(reason); }
+        await permissions.load();
+      };
+    }
     pageClick(async (target) => {
       const action = target.dataset.setting;
       if (action.startsWith("tab-")) return settings(action.slice(4));
@@ -922,7 +974,7 @@ export function createPanels(ui) {
           async () => {
             await wsAction("remove", { user: idOf(target) });
             await refresh();
-            await settings("people");
+            await permissions.load();
           },
         );
       if (action === "integration") return addIntegration();
@@ -936,19 +988,6 @@ export function createPanels(ui) {
       if (action === "import") return $("#slack-import").click();
       if (action === "audit-more") return auditPage(idOf(target));
     });
-    for (const element of appPanel.querySelectorAll("[data-member-role]")) {
-      element.onchange = () =>
-        wsAction("role", {
-          user: +element.dataset.memberRole,
-          role: element.value,
-        }).then(
-          () => settings("people"),
-          (reason) => {
-            error(reason);
-            settings("people").catch(error);
-          },
-        );
-    }
     const appearance = $("#workspace-appearance", appPanel);
     if (appearance)
       appearance.onsubmit = async (event) => {
@@ -1052,6 +1091,8 @@ export function createPanels(ui) {
       "section-menu": sectionMenu,
       "move-channel": move,
       "channel-members": manageChannel,
+      "message-author": (target) => openDM([+target.dataset.user]),
+      "convert-dm": convertDM,
       analytics: () => analytics(),
       "channel-analytics": () => analytics("channel"),
       preferences,

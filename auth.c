@@ -1,4 +1,4 @@
-#include "relay.h"
+#include "chat.h"
 #include "bare_identity.h"
 #ifdef BARE_DEV
 #include "dev.h"
@@ -22,10 +22,10 @@ static bool secure(const bare_request *r)
     return app->origin && !strncmp(app->origin, "https://", 8);
 }
 
-bare_status relay_authorize(bare_request *r, bare_access access)
+bare_status chat_authorize(bare_request *r, bare_access access)
 {
     (void)access;
-    sqlite3 *db = relay_db(bare_request_app_context(r));
+    sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db)
         return BARE_INTERNAL;
     Actor *a = bare_request_alloc(r, sizeof(*a));
@@ -35,7 +35,7 @@ bare_status relay_authorize(bare_request *r, bare_access access)
     }
     *a = (Actor){0};
     char digest[65];
-    bare_str cookie = bare_request_cookie(r, "relay");
+    bare_str cookie = bare_request_cookie(r, "chat");
     if (bare_secret_digest(cookie, digest)) {
         sqlite3_stmt *s =
             sql(db, "SELECT user_id,csrf FROM sessions WHERE token=? AND expires>unixepoch()", "s", digest);
@@ -45,7 +45,7 @@ bare_status relay_authorize(bare_request *r, bare_access access)
         }
         sqlite3_finalize(s);
     }
-    a->demo = a->id && enabled("RELAY_DEMO") &&
+    a->demo = a->id && enabled("CHAT_DEMO") &&
               number(db, "SELECT id FROM users WHERE id=? AND email='maya@studio.example' AND password IS NULL",
                      "i", a->id);
     sqlite3_close(db);
@@ -55,7 +55,7 @@ bare_status relay_authorize(bare_request *r, bare_access access)
     return BARE_OK;
 }
 
-bare_response *relay_error(bare_request *r, bare_status status)
+bare_response *chat_error(bare_request *r, bare_status status)
 {
     int code = status == BARE_UNAUTHENTICATED ? 401
                : status == BARE_FORBIDDEN     ? 403
@@ -85,7 +85,7 @@ static bare_response *session(bare_request *r, sqlite3 *db, Id user, bool redire
     bare_response *response =
         stored ? (redirect ? bare_redirect(r, "/") : ok(r)) : problem(r, 500, "Session could not be created.");
     if (stored) {
-        bare_response_cookie(response, "relay", ticket.token, 2592000, secure(r));
+        bare_response_cookie(response, "chat", ticket.token, 2592000, secure(r));
         bare_response_header(response, "Cache-Control", "private, no-store");
     }
     bare_session_clear(&ticket);
@@ -112,10 +112,10 @@ static bare_response *render_page(bare_request *r, const char *view, bare_html_f
 
 bare_response *home(bare_request *r)
 {
-    if (relay_authorize(r, BARE_SESSION) != BARE_OK) {
-        if (!enabled("RELAY_DEMO"))
+    if (chat_authorize(r, BARE_SESSION) != BARE_OK) {
+        if (!enabled("CHAT_DEMO"))
             return bare_redirect(r, "/login");
-        sqlite3 *db = relay_db(bare_request_app_context(r));
+        sqlite3 *db = chat_db(bare_request_app_context(r));
         Id demo = number(db, "SELECT id FROM users WHERE email='maya@studio.example' AND password IS NULL", "");
         bare_response *out = demo ? session(r, db, demo, true) : bare_redirect(r, "/login");
         sqlite3_close(db);
@@ -137,11 +137,11 @@ bare_response *home(bare_request *r)
 bare_response *login_page(bare_request *r)
 {
 #ifdef APP_HTML
-    sqlite3 *db = relay_db(bare_request_app_context(r));
+    sqlite3 *db = chat_db(bare_request_app_context(r));
     bool first = !number(db, "SELECT count(*) FROM members", "");
     sqlite3_close(db);
     const char *invite = query(r, "invite");
-    bool create = *invite || first || enabled("RELAY_OPEN_SIGNUP");
+    bool create = *invite || first || enabled("CHAT_OPEN_SIGNUP");
     const char *title = create ? "Make yourself at home." : "Welcome back.";
     const char *setup = create ? "Create account" : "Sign in";
     const char *mode = create ? "register" : "login";
@@ -149,7 +149,7 @@ bare_response *login_page(bare_request *r)
         create ? "<label>Full name<input name=\"name\" autocomplete=\"name\" required maxlength=\"80\"></label>"
                : "";
     const char *sso_html =
-        *get("RELAY_SSO_KEY")
+        *get("CHAT_SSO_KEY")
             ? "<a class=\"login-sso\" href=\"/oauth2/start?rd=%2Fauth%2Fsso\">Continue with SSO</a>"
             : "";
     bare_html_field fields[] = {{.name = "title", .value = {title, strlen(title)}},
@@ -289,7 +289,7 @@ bare_response *auth_write(bare_request *r)
         json_object_put(j);
         return problem(r, 422, "Enter a valid email and password. New passwords need at least 10 characters.");
     }
-    sqlite3 *db = relay_db(bare_request_app_context(r));
+    sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db) {
         json_object_put(j);
         return problem(r, 503, "Sign-in is temporarily unavailable.");
@@ -320,7 +320,7 @@ bare_response *auth_write(bare_request *r)
         bool first = !number(db, "SELECT count(*) FROM members", "");
         char initials[3];
         initials_of(name, initials);
-        if (started && (first || *invite || enabled("RELAY_OPEN_SIGNUP")) &&
+        if (started && (first || *invite || enabled("CHAT_OPEN_SIGNUP")) &&
             run_sql(db, "INSERT INTO users(email,name,initials,password) VALUES(?,?,?,?)", "ssss", email, name,
                     initials, stored)) {
             id = sqlite3_last_insert_rowid(db);
@@ -358,13 +358,13 @@ bare_response *auth_write(bare_request *r)
 static bare_status proxy_identity(void *unused, bare_request *r, bare_verified_identity *id)
 {
     (void)unused;
-    const char *key = get("RELAY_SSO_KEY"), *issuer = get("RELAY_SSO_ISSUER");
-    bare_str proof = bare_request_header(r, "X-Relay-Broker-Key");
+    const char *key = get("CHAT_SSO_KEY"), *issuer = get("CHAT_SSO_ISSUER");
+    bare_str proof = bare_request_header(r, "X-Chat-Broker-Key");
     if (strlen(key) < 32 || !*issuer || proof.len != strlen(key) || CRYPTO_memcmp(proof.data, key, proof.len))
         return BARE_UNAUTHENTICATED;
     *id = (bare_verified_identity){.issuer = {issuer, strlen(issuer)},
-                                   .subject = bare_request_header(r, "X-Relay-SSO-Subject"),
-                                   .email = bare_request_header(r, "X-Relay-SSO-Email")};
+                                   .subject = bare_request_header(r, "X-Chat-SSO-Subject"),
+                                   .email = bare_request_header(r, "X-Chat-SSO-Email")};
     return BARE_OK;
 }
 
@@ -378,7 +378,7 @@ bare_response *sso(bare_request *r)
                *email = request_string(r, verified.email);
     if (!email_ok(email))
         return problem(r, 422, "Your identity provider must share a verified email.");
-    sqlite3 *db = relay_db(bare_request_app_context(r));
+    sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
         sqlite3_close(db);
         return problem(r, 503, "Sign-in is temporarily unavailable.");
@@ -426,12 +426,12 @@ bare_response *sso(bare_request *r)
 
 bare_response *signout(bare_request *r)
 {
-    sqlite3 *db = relay_db(bare_request_app_context(r));
+    sqlite3 *db = chat_db(bare_request_app_context(r));
     char digest[65];
-    if (bare_secret_digest(bare_request_cookie(r, "relay"), digest))
+    if (bare_secret_digest(bare_request_cookie(r, "chat"), digest))
         run_sql(db, "DELETE FROM sessions WHERE token=?", "s", digest);
     sqlite3_close(db);
     bare_response *out = ok(r);
-    bare_response_cookie(out, "relay", "", 0, secure(r));
+    bare_response_cookie(out, "chat", "", 0, secure(r));
     return out;
 }

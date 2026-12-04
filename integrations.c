@@ -1,4 +1,4 @@
-#include "relay.h"
+#include "chat.h"
 #include "contracts.gen.h"
 #include <arpa/inet.h>
 #include <curl/curl.h>
@@ -35,7 +35,7 @@ bare_response *webhook(bare_request *r)
     if (hook_message_input_bind(r, &input) != BARE_OK)
         return problem(r, 422, "Supply a text message.");
     const char *body = request_string(r, input.text), *nonce = request_string(r, input.nonce);
-    sqlite3 *db = relay_db(bare_request_app_context(r));
+    sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
         sqlite3_close(db);
         return problem(r, 503, "Integration temporarily unavailable.");
@@ -121,19 +121,19 @@ static bool send_hook(const char *endpoint, const char *secret, const char *payl
         return false;
     unsigned char mac[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
-    char signature[96] = "X-Relay-Signature: sha256=", delivery[80];
+    char signature[96] = "X-Chat-Signature: sha256=", delivery[80];
     HMAC(EVP_sha256(), secret, (int)strlen(secret), (const unsigned char *)payload, strlen(payload), mac, &len);
     size_t offset = strlen(signature);
     for (unsigned i = 0; i < len && offset + 2 < sizeof(signature); i++, offset += 2)
         snprintf(signature + offset, 3, "%02x", mac[i]);
-    snprintf(delivery, sizeof(delivery), "X-Relay-Delivery: %lld", id);
+    snprintf(delivery, sizeof(delivery), "X-Chat-Delivery: %lld", id);
     struct curl_slist *headers = NULL;
     headers = curl_slist_append(headers, "Content-Type: application/json");
     headers = curl_slist_append(headers, signature);
     headers = curl_slist_append(headers, delivery);
     size_t total = 0;
     curl_easy_setopt(curl, CURLOPT_URL, endpoint);
-    const char *trust = getenv("RELAY_WEBHOOK_CA_FILE");
+    const char *trust = getenv("CHAT_WEBHOOK_CA_FILE");
     if (trust && *trust)
         curl_easy_setopt(curl, CURLOPT_CAINFO, trust);
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
@@ -153,7 +153,7 @@ static bool send_hook(const char *endpoint, const char *secret, const char *payl
     curl_easy_cleanup(curl);
     bool delivered = status == CURLE_OK && code >= 200 && code < 300;
     if (!delivered)
-        fprintf(stderr, "relay webhook delivery %lld: %s (HTTP %ld)\n", id, curl_easy_strerror(status), code);
+        fprintf(stderr, "chat webhook delivery %lld: %s (HTTP %ld)\n", id, curl_easy_strerror(status), code);
     return delivered;
 }
 
@@ -184,16 +184,16 @@ static void deliver(sqlite3 *db)
     json_object_put(pending);
 }
 
-void *relay_maintenance(void *app)
+void *chat_maintenance(void *app)
 {
     /* Cancellation is limited to the wait between batches of operations. */
-    curl_global_init(CURL_GLOBAL_DEFAULT);
     unsigned tick = 0;
     for (;;) {
         pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
-        sqlite3 *db = relay_db(app);
+        sqlite3 *db = chat_db(app);
         if (db) {
             deliver(db);
+            storage_collect(app, db);
             if (tick++ % 15 == 0 && run_sql(db, "BEGIN IMMEDIATE", "")) {
                 Json *workspaces = rows(db, "SELECT id FROM workspaces WHERE retention>0", "");
                 for (size_t i = 0; i < json_object_array_length(workspaces); i++)

@@ -1,0 +1,96 @@
+#include "chat.h"
+#include <stdio.h>
+#include <string.h>
+
+#define MEMBER_PAGE 40
+
+static const char *const member_query =
+    "SELECT u.id,u.name,u.initials,u.color,m.role,m.seen,"
+    "CASE WHEN ?7='permissions' THEN u.email ELSE '' END email,coalesce(cm.manager,0) manager "
+    "FROM members m JOIN users u ON u.id=m.user_id "
+    "LEFT JOIN channel_members cm ON cm.channel_id=?5 AND cm.user_id=u.id "
+    "WHERE m.workspace_id=?1 AND m.user_id>?2 "
+    "AND (?3='' OR instr(lower(u.name),lower(?3))>0 OR "
+    "(?7='permissions' AND instr(lower(u.email),lower(?3))>0)) "
+    "AND CASE ?7 "
+    "WHEN 'channel' THEN cm.user_id IS NOT NULL "
+    "WHEN 'channel-add' THEN cm.user_id IS NULL "
+    "WHEN 'group' THEN EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=?5 AND gm.user_id=u.id) "
+    "WHEN 'group-add' THEN NOT EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=?5 AND gm.user_id=u.id) "
+    "WHEN 'people' THEN (u.id<>?4 AND (?6<>'guest' OR EXISTS(SELECT 1 FROM channel_members mine "
+    "JOIN channels c ON c.id=mine.channel_id JOIN channel_members other ON other.channel_id=c.id "
+    "AND other.user_id=u.id WHERE mine.user_id=?4 AND c.workspace_id=?1))) "
+    "WHEN 'dm' THEN (u.id<>?4 AND m.role<>'guest' AND ?6<>'guest') "
+    "ELSE 1 END "
+    "ORDER BY m.user_id LIMIT 41";
+
+static void storage_usage(sqlite3 *db, Id workspace, Json *page)
+{
+    for (size_t i = 0; i < json_object_array_length(page); ++i) {
+        Json *person = json_object_array_get_idx(page, i);
+        Id user = val(person, "id");
+        sqlite3_stmt *stmt = sql(db,
+            "SELECT count(*),coalesce(sum(length(CAST(m.body AS BLOB))),0) FROM messages m JOIN "
+            "channels c ON c.id=m.channel_id WHERE m.user_id=? AND c.workspace_id=?", "ii", user, workspace);
+        if (stmt && sqlite3_step(stmt) == SQLITE_ROW) {
+            add_int(person, "messages", sqlite3_column_int64(stmt, 0));
+            add_int(person, "text_bytes", sqlite3_column_int64(stmt, 1));
+        }
+        sqlite3_finalize(stmt);
+        add_int(person, "bytes", number(db,
+            "SELECT coalesce(sum(f.size),0) FROM files f JOIN messages m ON m.id=f.message_id JOIN "
+            "channels c ON c.id=m.channel_id WHERE f.user_id=? AND c.workspace_id=?", "ii", user, workspace));
+    }
+}
+
+bare_response *member_list(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false))
+        return problem(r, 403, "Workspace access is required.");
+    const char *view = param(r, "view"), *needle = query(r, "q");
+    Id target = integer(query(r, "target")), after = integer(query(r, "after")), workspace = c.workspace;
+    bool allowed;
+    if (!strcmp(view, "people") || !strcmp(view, "dm"))
+        allowed = true;
+    else if (!strcmp(view, "channel") || !strcmp(view, "channel-add")) {
+        Id actual = 0;
+        c.channel = target;
+        allowed = channel_access(c.db, target, c.actor->id, &actual, NULL) && workspace == actual &&
+                  (!strcmp(view, "channel") || (channel_manage(&c) &&
+                   number(c.db, "SELECT 1 FROM channels WHERE id=? AND kind<>'dm'", "i", target)));
+    } else if (!strcmp(view, "group") || !strcmp(view, "group-add"))
+        allowed = admin(&c) && number(c.db, "SELECT 1 FROM user_groups WHERE workspace_id=? AND id=?",
+                                      "ii", workspace, target);
+    else
+        allowed = admin(&c) && (!strcmp(view, "permissions") || !strcmp(view, "invites") || !strcmp(view, "storage"));
+    if (!allowed) {
+        sqlite3_close(c.db);
+        return problem(r, 403, "This member list requires permission.");
+    }
+    if (strlen(needle) > 160 || after < 0) {
+        sqlite3_close(c.db);
+        return problem(r, 422, "Check the search fields.");
+    }
+    Json *page;
+    if (!strcmp(view, "invites")) {
+        page = rows(c.db, "SELECT rowid id,email,role,expires FROM invitations WHERE workspace_id=? AND "
+                          "expires>unixepoch() AND accepted IS NULL AND rowid>? AND "
+                          "(?='' OR instr(lower(email),lower(?))>0) ORDER BY rowid LIMIT 41",
+                    "iiss", workspace, after, needle, needle);
+    } else {
+        page = rows(c.db, member_query, "iisiiss", workspace, after, needle, c.actor->id, target, c.role, view);
+    }
+    Id next = 0;
+    if (json_object_array_length(page) > MEMBER_PAGE) {
+        next = val(json_object_array_get_idx(page, MEMBER_PAGE - 1), "id");
+        json_object_array_del_idx(page, MEMBER_PAGE, 1);
+    }
+    if (!strcmp(view, "storage"))
+        storage_usage(c.db, workspace, page);
+    sqlite3_close(c.db);
+    Json *out = json_object_new_object();
+    add(out, "members", page);
+    add_int(out, "next", next);
+    return reply(r, out, 200);
+}

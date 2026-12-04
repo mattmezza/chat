@@ -16,9 +16,9 @@ import time
 
 from http_flows import Client, app
 
-with TemporaryDirectory(prefix="relay-hooks-") as temp, ExitStack() as stack:
+with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
     folder=Path(temp)
-    network="relay-hooks-"+secrets.token_hex(5)
+    network="chat-hooks-"+secrets.token_hex(5)
     ip="203.0.113.15"
     subprocess.run(["docker","network","create","--internal","--subnet","203.0.113.0/24",network],check=True,stdout=subprocess.DEVNULL)
     stack.callback(subprocess.run,["docker","network","rm",network],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -37,8 +37,8 @@ with TemporaryDirectory(prefix="relay-hooks-") as temp, ExitStack() as stack:
                 body = self.rfile.read(int(self.headers["Content-Length"])).decode()
                 with open("/fixture/deliveries.jsonl", "a") as output:
                     output.write(json.dumps({
-                        "body": body, "signature": self.headers["X-Relay-Signature"],
-                        "id": self.headers["X-Relay-Delivery"], "path": self.path
+                        "body": body, "signature": self.headers["X-Chat-Signature"],
+                        "id": self.headers["X-Chat-Delivery"], "path": self.path
                     }) + "\\n")
                 self.send_response(503 if self.path == "/retry" else 202)
                 self.send_header("Content-Length", "0")
@@ -69,12 +69,12 @@ with TemporaryDirectory(prefix="relay-hooks-") as temp, ExitStack() as stack:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1",0))
         address=f"127.0.0.1:{listener.getsockname()[1]}"
-    db=folder/"relay.db"
-    env=dict(os.environ,BARE_DB=str(db),RELAY_UPLOAD_DIR=str(folder/"uploads"),BARE_LISTEN=address,RELAY_WEBHOOK_CA_FILE=str(cert))
-    for name in ["BARE_ORIGIN","BARE_HOST","BARE_STANDALONE","RELAY_DEMO","RELAY_OPEN_SIGNUP"]:
+    db=folder/"chat.db"
+    env=dict(os.environ,BARE_DB=str(db),CHAT_UPLOAD_DIR=str(folder/"uploads"),CHAT_BLOB_DIR=str(folder/"objects"),BARE_LISTEN=address,CHAT_WEBHOOK_CA_FILE=str(cert))
+    for name in ["BARE_ORIGIN","BARE_HOST","BARE_STANDALONE","CHAT_DEMO","CHAT_OPEN_SIGNUP"]:
         env.pop(name,None)
     subprocess.run([app,"migrate","apply"],env=env,check=True,stdout=subprocess.DEVNULL)
-    with (folder/"relay.log").open("wb") as log:
+    with (folder/"chat.log").open("wb") as log:
         proc=subprocess.Popen([app,"serve"],env=env,stdout=subprocess.PIPE,stderr=log)
         assert b"listening" in proc.stdout.readline()
     def stop():
@@ -94,7 +94,7 @@ with TemporaryDirectory(prefix="relay-hooks-") as temp, ExitStack() as stack:
             if len(receipts)==2 and receipts[0][1]=="delivered" and receipts[1][2]==1:
                 break
             time.sleep(.2)
-    assert receipts==[(hook["id"],"delivered",1,1),(retry["id"],"pending",1,1)],(receipts,(folder/"relay.log").read_text())
+    assert receipts==[(hook["id"],"delivered",1,1),(retry["id"],"pending",1,1)],(receipts,(folder/"chat.log").read_text())
     result=next(json.loads(line) for line in (folder/"deliveries.jsonl").read_text().splitlines() if json.loads(line)["path"]=="/ok")
     expected=hmac.new(hook["token"].encode(),result["body"].encode(),hashlib.sha256).hexdigest()
     assert hmac.compare_digest(result["signature"],"sha256="+expected)

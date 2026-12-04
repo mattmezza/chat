@@ -1,21 +1,21 @@
-const SHELL = "relay-shell-v1";
+const SHELL = "chat-shell-v1";
 const files = [
   "/offline",
   "/manifest.webmanifest",
   "/assets/app.css",
   "/assets/htmx.js",
   "/assets/alpine.js",
-  "/assets/relay/theme.js",
-  "/assets/relay/app.js",
-  "/assets/relay/panels.js",
-  "/assets/relay/meeting.js",
-  "/assets/relay/register.js",
-  "/assets/relay/login.js",
-  "/assets/relay/icon-192.png",
-  "/assets/relay/icon-512.png",
-  "/assets/relay/inter.woff2",
-  "/assets/relay/manrope.woff2",
-  "/assets/relay/icons.woff2",
+  "/assets/chat/theme.js",
+  "/assets/chat/app.js",
+  "/assets/chat/panels.js",
+  "/assets/chat/meeting.js",
+  "/assets/chat/register.js",
+  "/assets/chat/login.js",
+  "/assets/chat/icon-192.png",
+  "/assets/chat/icon-512.png",
+  "/assets/chat/inter.woff2",
+  "/assets/chat/manrope.woff2",
+  "/assets/chat/icons.woff2",
 ];
 self.addEventListener("install", (event) =>
   event.waitUntil(
@@ -32,7 +32,7 @@ self.addEventListener("activate", (event) =>
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith("relay-shell-") && key !== SHELL)
+            .filter((key) => (key.startsWith("chat-shell-") || key.startsWith("relay-shell-")) && key !== SHELL)
             .map((key) => caches.delete(key)),
         ),
       )

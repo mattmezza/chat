@@ -1,22 +1,22 @@
-{$RELAY_EDGE_HOST:relay.example.com} {
+{$CHAT_EDGE_HOST:chat.example.com} {
     route {
-        request_header -X-Relay-Broker-Key
-        request_header -X-Relay-SSO-Subject
-        request_header -X-Relay-SSO-Email
+        request_header -X-Chat-Broker-Key
+        request_header -X-Chat-SSO-Subject
+        request_header -X-Chat-SSO-Email
         handle /oauth2/* {
-            reverse_proxy {$RELAY_BROKER_UPSTREAM:127.0.0.1:4180}
+            reverse_proxy {$CHAT_BROKER_UPSTREAM:127.0.0.1:4180}
         }
         handle /auth/sso {
-            forward_auth {$RELAY_BROKER_UPSTREAM:127.0.0.1:4180} {
+            forward_auth {$CHAT_BROKER_UPSTREAM:127.0.0.1:4180} {
                 uri /oauth2/auth
-                copy_headers X-Auth-Request-User>X-Relay-SSO-Subject X-Auth-Request-Email>X-Relay-SSO-Email
+                copy_headers X-Auth-Request-User>X-Chat-SSO-Subject X-Auth-Request-Email>X-Chat-SSO-Email
             }
-            reverse_proxy {$RELAY_WEB_UPSTREAM:127.0.0.1:8080} {
-                header_up X-Relay-Broker-Key {$RELAY_SSO_KEY}
+            reverse_proxy {$CHAT_WEB_UPSTREAM:127.0.0.1:8080} {
+                header_up X-Chat-Broker-Key {$CHAT_SSO_KEY}
             }
         }
         handle {
-            reverse_proxy {$RELAY_WEB_UPSTREAM:127.0.0.1:8080}
+            reverse_proxy {$CHAT_WEB_UPSTREAM:127.0.0.1:8080}
         }
     }
 }

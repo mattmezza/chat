@@ -1,6 +1,6 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/relay/panels.js";
-import { createMeeting } from "/assets/relay/meeting.js";
+import { createPanels } from "/assets/chat/panels.js";
+import { createMeeting } from "/assets/chat/meeting.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -218,7 +218,7 @@ function confirmAction(title, body, label, callback) {
 }
 
 function setTheme(choice) {
-  local.set("relay-theme", choice);
+  local.set("chat-theme", choice);
   const theme =
     choice === "system"
       ? matchMedia("(prefers-color-scheme: dark)").matches
@@ -226,13 +226,13 @@ function setTheme(choice) {
         : "light"
       : choice;
   document.documentElement.dataset.theme = theme;
-  $("[data-do=theme] .icon").className =
-    `icon i-${theme === "dark" ? "sun" : "moon"}`;
+  for (const glyph of document.querySelectorAll("[data-do=theme] .icon"))
+    glyph.className = `icon i-${theme === "dark" ? "sun" : "moon"}`;
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  if (local.get("relay-theme") === "system") setTheme("system");
+  if (local.get("chat-theme") === "system") setTheme("system");
 });
-setTheme(local.get("relay-theme", "light"));
+setTheme(local.get("chat-theme", "light"));
 
 function initials(name) {
   return name
@@ -254,7 +254,7 @@ function sidebarRow(channel) {
 function section(title, key, body, addOp, label) {
   const collapsed =
     local.get(
-      `relay-collapse-${state.data.me.id}-${state.workspace}-${key}`,
+      `chat-collapse-${state.data.me.id}-${state.workspace}-${key}`,
     ) === "1";
   return `<section class="side-section"><div class="side-heading"><button class="section-toggle" data-collapse="${key}" aria-expanded="${!collapsed}">${icon(collapsed ? "chevron-right" : "chevron-down")}<span>${esc(title)}</span></button>
         ${addOp ? `<button class="icon-button" data-do="${addOp}" data-section="${key}" aria-label="${esc(label)}" title="${esc(label)}">${icon(key.startsWith("custom-") ? "ellipsis" : "plus")}</button>` : ""}</div><div ${collapsed ? "hidden" : ""}>${body}</div></section>`;
@@ -262,7 +262,7 @@ function section(title, key, body, addOp, label) {
 function sidebar() {
   if (!state.data) return;
   const work = workspace();
-  const name = work?.name || "Relay";
+  const name = work?.name || "Chat";
   const me = state.data.me;
   document.documentElement.dataset.accent = work?.color || "violet";
   $(".workspace-title span").textContent = name;
@@ -350,7 +350,7 @@ function refreshHeader() {
     : icon(channel.kind === "private" ? "lock" : "hash");
   $("#channel-title").textContent = channel.name;
   $("#channel-topic").textContent =
-    channel.topic || (dm ? "Direct message" : "Channel conversation");
+    (dm ? (channel.group_dm ? "Group message" : "Direct message") : channel.topic) || "Channel conversation";
   composer.placeholder = `Message ${dm ? channel.name : "#" + channel.name}`;
   const people = defined(state.details?.members);
   $("#face-stack").innerHTML =
@@ -358,17 +358,18 @@ function refreshHeader() {
       .slice(0, 3)
       .map((p) => avatar(p))
       .join("") +
-    (people.length ? `<span class="face-count">${people.length}</span>` : "");
+    (state.details?.member_count ? `<span class="face-count">${state.details.member_count}</span>` : "");
   $("#call-button span").textContent = channel.room
     ? "Join call"
     : "Start call";
   $("#call-banner").hidden = !channel.room;
-  document.title = `${dm ? "" : "#"}${channel.name} · ${workspace()?.name || "Relay"}`;
+  document.title = `${dm ? "" : "#"}${channel.name} · ${workspace()?.name || "Chat"}`;
 }
 function drawerOpen(open) {
   grid.classList.toggle("no-drawer", !open);
   $(".details-button").classList.toggle("selected", open);
   $(".details-button").setAttribute("aria-expanded", String(open));
+  $("#channel-title").setAttribute("aria-expanded", String(open));
 }
 function renderDetails() {
   if (state.thread || !selected()) return;
@@ -386,9 +387,9 @@ function renderDetails() {
     ? "Conversation details"
     : "Channel details";
   detailsBody.innerHTML = `<div class="drawer-cover"><span class="channel-badge">${icon(mainIcon)}</span><h3>${dm ? "" : "#"}${esc(channel.name)}</h3>
-        <p>${esc(channel.topic || (dm ? "A conversation between you and " + channel.name + "." : "No topic has been added."))}</p>
-        <div class="drawer-meta">${icon(dm ? "messages-square" : channel.kind === "private" ? "lock" : "globe")} ${dm ? "Direct message" : channel.kind === "private" ? "Private channel" : "Public channel"}</div></div>
-        <section class="drawer-block"><h3>Members <small>${people.length}</small></h3>${
+        <p>${esc(dm ? "" : channel.topic || "No topic has been added.")}</p>
+        <div class="drawer-meta">${icon(dm ? "messages-square" : channel.kind === "private" ? "lock" : "globe")} ${dm ? (channel.group_dm ? "Group message" : "Direct message") : channel.kind === "private" ? "Private channel" : "Public channel"}</div></div>
+        <section class="drawer-block"><h3>Members <small>${detail.member_count || 0}</small></h3>${
           people.length
             ? people
                 .slice(0, 6)
@@ -404,7 +405,9 @@ function renderDetails() {
             ? `<button class="drawer-link" data-do="channel-members">${icon("users")} <span>Manage members</span>${icon("chevron-right")}</button>`
             : !dm && !guest && !channel.joined
               ? `<button class="drawer-link" data-do="join-channel">${icon("plus")} <span>Join channel</span></button>`
-              : ""
+              : (detail.member_count || 0) > people.length
+                ? `<button class="drawer-link" data-do="channel-members">${icon("users")} <span>View members</span>${icon("chevron-right")}</button>`
+                : ""
         }</section>
         <section class="drawer-block"><h3>Conversation</h3>
         <button class="drawer-link" data-do="move-channel">${icon("folder-open")} <span>Move to section</span>${icon("chevron-right")}</button>
@@ -414,6 +417,7 @@ function renderDetails() {
         <a class="drawer-link" href="${path()}/export">${icon("download")} <span>Export conversation</span>${icon("chevron-right")}</a>`
             : ""
         }
+        ${detail.can_convert ? `<button class="drawer-link" data-do="convert-dm">${icon("lock")} <span>Convert to private channel</span>${icon("chevron-right")}</button>` : ""}
         ${detail.can_manage && !dm ? `<button class="drawer-link" data-do="edit-channel">${icon("square-pen")} <span>Edit channel</span>${icon("chevron-right")}</button>` : ""}
         </section>
         ${detail.recordings?.length ? `<section class="drawer-block"><h3>Meeting recordings</h3>${detail.recordings.map((f) => `<a class="drawer-link" href="/files/${f.id}" target="_blank" rel="noopener">${icon("video")} <span>${esc(f.name)}</span>${icon("external-link")}</a>`).join("")}</section>` : ""}`;
@@ -433,7 +437,7 @@ function setUrl(push = true) {
   const params = new URLSearchParams({ w: state.workspace, c: state.channel });
   const target = `/?${params}`;
   if (target !== location.pathname + location.search)
-    history[push ? "pushState" : "replaceState"]({ relay: true }, "", target);
+    history[push ? "pushState" : "replaceState"]({ chat: true }, "", target);
 }
 
 async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
@@ -445,7 +449,7 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
   if (!slot) return;
   const first = !slot.childElementCount;
   const order = Symbol();
-  slot.relayOrder = order;
+  slot.chatOrder = order;
   const nearBottom =
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
   const scrollBefore = scroller.scrollTop;
@@ -463,7 +467,7 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
     });
     if (
       generation !== selectedGeneration ||
-      slot.relayOrder !== order ||
+      slot.chatOrder !== order ||
       !placeholder.querySelector(".message-page")
     )
       return;
@@ -561,7 +565,7 @@ function updateComposerContext() {
         <button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel">${icon("x")}</button>`;
 }
 const draftKey = () =>
-  `relay-draft-${state.data?.me?.id}-${state.workspace}-${state.channel}`;
+  `chat-draft-${state.data?.me?.id}-${state.workspace}-${state.channel}`;
 function clearContext(reset = false) {
   state.quote = null;
   state.editing = 0;
@@ -611,8 +615,7 @@ async function selectChannel(
   setUrl(push);
   refreshHeader();
   if (!change && !jump && !thread) return;
-  const revealDetails =
-    local.get("relay-drawer", innerWidth > 920 ? "1" : "0") === "1";
+  const revealDetails = innerWidth > 920 && local.get("chat-drawer", "1") === "1";
   drawerOpen(revealDetails);
   if (revealDetails)
     detailsBody.innerHTML =
@@ -743,7 +746,7 @@ async function openThread(id, jump = 0) {
 function closeDrawer() {
   state.thread = 0;
   drawerOpen(false);
-  local.set("relay-drawer", "0");
+  local.set("chat-drawer", "0");
   renderDetails();
 }
 function nonce() {
@@ -785,7 +788,7 @@ async function upload(file, options = {}) {
 }
 
 function queueKey() {
-  return `relay-outbox-${state.data?.me?.id}`;
+  return `chat-outbox-${state.data?.me?.id}`;
 }
 function queued() {
   try {
@@ -864,7 +867,7 @@ $("#composer").addEventListener("submit", async (event) => {
           throw Error(
             "Device storage is full. Your draft is still in the composer.",
           );
-        toast("Message queued. Relay will send it when you reconnect.");
+        toast("Message queued. Chat will send it when you reconnect.");
       }
     }
     if (state.channel === current.channel) {
@@ -1140,14 +1143,14 @@ const operations = {
   chat: () => state.channel && selectChannel(state.channel, { push: false }),
   help: () =>
     popup(
-      "Using Relay",
+      "Using Chat",
       `<p><strong>⌘ / Ctrl + K</strong> searches your workspace. <strong>Enter</strong> sends a message and <strong>Shift + Enter</strong> adds a line.</p>
         <p>Use the controls on a message to quote, react, reply in a thread, or save it. Open a call to share your screen.</p>`,
     ),
   details: () => {
     if (!grid.classList.contains("no-drawer")) closeDrawer();
     else {
-      local.set("relay-drawer", "1");
+      local.set("chat-drawer", "1");
       drawerOpen(true);
       renderDetails();
     }
@@ -1185,8 +1188,8 @@ const operations = {
       installPrompt = null;
     } else
       popup(
-        "Install Relay",
-        "<p>Use your browser’s Install app or Add to Home Screen command. Relay opens in its own window when installed.</p>",
+        "Install Chat",
+        "<p>Use your browser’s Install app or Add to Home Screen command. Chat opens in its own window when installed.</p>",
       );
   },
   signout: async () => {
@@ -1215,7 +1218,7 @@ document.addEventListener("click", async (event) => {
       return;
     }
     if (data.collapse) {
-      const key = `relay-collapse-${state.data.me.id}-${state.workspace}-${data.collapse}`;
+      const key = `chat-collapse-${state.data.me.id}-${state.workspace}-${data.collapse}`;
       local.set(key, local.get(key) === "1" ? "0" : "1");
       sidebar();
       return;
@@ -1283,8 +1286,8 @@ document.addEventListener("keydown", (event) => {
       event.preventDefault();
       dialog.close();
     }
-    window.dispatchEvent(new Event("relay-close-profile"));
-    window.dispatchEvent(new Event("relay-close-workspace"));
+    window.dispatchEvent(new Event("chat-close-profile"));
+    window.dispatchEvent(new Event("chat-close-workspace"));
   }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();

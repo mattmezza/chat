@@ -1,4 +1,4 @@
-#include "relay.h"
+#include "chat.h"
 #include "embedded.h"
 #include <assert.h>
 #include <stdio.h>
@@ -13,7 +13,7 @@ static bool contains(bare_str body, const char *needle)
 
 int main(void)
 {
-    char path[] = "/tmp/relay-test.XXXXXX";
+    char path[] = "/tmp/chat-test.XXXXXX";
     int file = mkstemp(path);
     assert(file >= 0);
     close(file);
@@ -21,8 +21,8 @@ int main(void)
     assert(bare_db_open(&(bare_db_options){.path = path}, &state.db) == BARE_OK);
     assert(bare_db_migrate(state.db, app_migrations, app_migration_count, BARE_MIGRATE_APPLY, NULL, NULL) ==
            BARE_OK);
-    assert(relay_seed(&state) == BARE_OK);
-    assert(relay_seed(&state) == BARE_OK);
+    assert(chat_seed(&state) == BARE_OK);
+    assert(chat_seed(&state) == BARE_OK);
     const bare_app app = app_routes(&state);
     assert(bare_app_check(&app) == BARE_OK);
     bare_test_response out;
@@ -38,11 +38,11 @@ int main(void)
     assert(bare_test_request(&app, &input, &out) == BARE_OK && out.code == 200 &&
            contains(out.body, "Welcome back."));
     bare_test_response_destroy(&out);
-    assert(setenv("RELAY_DEMO", "1", 1) == 0);
+    assert(setenv("CHAT_DEMO", "1", 1) == 0);
     input.target = "/";
     assert(bare_test_request(&app, &input, &out) == BARE_OK && out.code == 303);
     bare_str cookie = bare_test_header(&out, "Set-Cookie");
-    assert(cookie.len >= 70 && contains(cookie, "relay="));
+    assert(cookie.len >= 70 && contains(cookie, "chat="));
     char session[71];
     snprintf(session, sizeof(session), "%.*s", 70, cookie.data);
     bare_test_response_destroy(&out);

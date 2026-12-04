@@ -6,6 +6,9 @@ CC ?= cc
 PYTHON ?= python3
 PKG_CONFIG ?= pkg-config
 PROFILE ?= native
+VERSION ?= dev
+override NETWORK = 1
+override TLS = 1
 CFLAGS ?= -O2 -g
 include starter.mk
 
@@ -18,13 +21,13 @@ endif
 ifeq ($(IMAGES),1)
 IMAGE_LIBS ?= $(shell $(PKG_CONFIG) --libs $(if $(filter -static,$(LDFLAGS)),--static) libpng libjpeg)
 endif
-override LDLIBS += $(shell $(PKG_CONFIG) --libs json-c libarchive libcurl) $(IMAGE_LIBS) $(TLS_LIBS) $(CRYPTO_LIBS) -pthread -lm
+override LDLIBS += $(shell $(PKG_CONFIG) $(if $(filter -static,$(LDFLAGS)),--static) --libs json-c libarchive) $(IMAGE_LIBS) $(TLS_LIBS) $(CRYPTO_LIBS) -pthread -lm
 
 BARE_LIB_DIR ?= $(BUILD)/libbare
 BARE_LIB = $(BARE_LIB_DIR)/libbare.a
 LIB_PROFILE = api
-OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o seed.o chat.o workspace.o conference.o integrations.o archive.o)
-override CPPFLAGS += -DAPP_STARTER='"$(STARTER)"'
+OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o seed.o chat.o workspace.o members.o storage.o conference.o integrations.o archive.o)
+override CPPFLAGS += -DCHAT_VERSION='"$(VERSION)"' -DAPP_STARTER='"$(STARTER)"'
 ifeq ($(DATABASE),1)
 override CPPFLAGS += -DAPP_DATABASE
 OBJECTS += $(BUILD)/migrations.gen.o
@@ -33,7 +36,7 @@ ifeq ($(BROWSER),1)
 ifneq ($(PROFILE),api)
 LIB_PROFILE = $(PROFILE)
 override CPPFLAGS += -DAPP_HTML
-OBJECTS += $(BUILD)/assets.gen.o $(BUILD)/relay.assets.o
+OBJECTS += $(BUILD)/assets.gen.o $(BUILD)/chat.assets.o
 ifeq ($(DEV),1)
 override CPPFLAGS += -DBARE_DEV -I$(BARE_HOME)/tools/scaffolds/reload
 OBJECTS += $(BUILD)/dev.o
@@ -75,7 +78,7 @@ TAILWIND_STAMP = $(BARE_HOME)/tools/frontend/node_modules/.package-lock.json
 $(TAILWIND_STAMP): $(BARE_HOME)/tools/frontend/package-lock.json
 	npm --prefix $(BARE_HOME)/tools/frontend ci --no-audit --no-fund
 
-$(BUILD)/app.css: $(BUILD)/templates.list assets/app.css assets/icons.css $(wildcard assets/relay/*.js) $(TEMPLATES) $(TAILWIND_STAMP)
+$(BUILD)/app.css: $(BUILD)/templates.list assets/app.css assets/icons.css $(wildcard assets/chat/*.js) $(TEMPLATES) $(TAILWIND_STAMP)
 	NODE_PATH=$(abspath $(BARE_HOME)/tools/frontend/node_modules) $(TAILWIND) -i assets/app.css -o $@ --minify
 
 $(BUILD)/deps/%/.sha256: $(BARE_HOME)/tools/dependencies.py $(BARE_HOME)/third_party/versions.json | $(BUILD)
@@ -113,19 +116,23 @@ test: check $(BUILD)/app-test
 
 -include $(OBJECTS:.o=.d) $(BUILD)/main.d $(BUILD)/tests.d
 
-RELAY_ASSETS = $(wildcard assets/relay/*)
-$(BUILD)/relay.assets.c: $(RELAY_ASSETS) tools/embed_assets.py | $(BUILD)
-	$(PYTHON) tools/embed_assets.py $@ $(RELAY_ASSETS)
+CHAT_ASSETS = $(wildcard assets/chat/*)
+$(BUILD)/chat.assets.c: $(CHAT_ASSETS) tools/embed_assets.py | $(BUILD)
+	$(PYTHON) tools/embed_assets.py $@ $(CHAT_ASSETS)
 
-$(BUILD)/relay.assets.o: $(BUILD)/relay.assets.c $(BUILD)/configuration
+$(BUILD)/chat.assets.o: $(BUILD)/chat.assets.c $(BUILD)/configuration
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 .PHONY: run demo
 run: all
 	$(BUILD)/app migrate apply
-	$(BUILD)/app serve
+	CHAT_BLOB_DIR="$(BUILD)/local-objects" $(BUILD)/app serve
 
 demo: all
 	BARE_DB="$(BUILD)/demo.db" $(BUILD)/app migrate apply
 	BARE_DB="$(BUILD)/demo.db" $(BUILD)/app seed
-	RELAY_DEMO=1 BARE_DB="$(BUILD)/demo.db" $(BUILD)/app serve
+	CHAT_BLOB_DIR="$(BUILD)/demo-objects" CHAT_DEMO=1 BARE_DB="$(BUILD)/demo.db" $(BUILD)/app serve
+
+.PHONY: release
+release:
+	@./tools/release.sh "$(name)"

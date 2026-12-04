@@ -7,10 +7,10 @@ import {resolve,join} from 'node:path';
 import {createServer} from 'node:net';
 import {chromium} from 'playwright';
 
-const temp=mkdtempSync(join(tmpdir(),'relay-browser-'));
-const app=resolve(process.env.RELAY_TEST_APP||'build/app');
-const env={...process.env,BARE_DB:join(temp,'relay.db'),RELAY_UPLOAD_DIR:join(temp,'uploads'),RELAY_STUN:'off'};
-for (const name of ['BARE_ORIGIN','BARE_HOST','BARE_STANDALONE','RELAY_DEMO','RELAY_OPEN_SIGNUP','RELAY_SSO_KEY','RELAY_TURN']) delete env[name];
+const temp=mkdtempSync(join(tmpdir(),'chat-browser-'));
+const app=resolve(process.env.CHAT_TEST_APP||'build/app');
+const env={...process.env,BARE_DB:join(temp,'chat.db'),CHAT_UPLOAD_DIR:join(temp,'uploads'),CHAT_BLOB_DIR:join(temp,'objects'),CHAT_STUN:'off'};
+for (const name of ['BARE_ORIGIN','BARE_HOST','BARE_STANDALONE','CHAT_DEMO','CHAT_OPEN_SIGNUP','CHAT_SSO_KEY','CHAT_TURN']) delete env[name];
 const bound=createServer().listen(0,'127.0.0.1');
 await once(bound,'listening');
 const port=bound.address().port;
@@ -23,7 +23,7 @@ let serverLog='';
 server.stderr.on('data',data=>serverLog+=data);
 const [started]=await once(server.stdout,'data');
 assert.match(started.toString(),/listening/);
-const realScreen=process.env.RELAY_NATIVE_SCREEN==='1';
+const realScreen=process.env.CHAT_NATIVE_SCREEN==='1';
 const browser=await chromium.launch({headless:!realScreen,
     args:['--no-sandbox','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream',
         '--autoplay-policy=no-user-gesture-required','--auto-select-desktop-capture-source=Entire screen']});
@@ -69,7 +69,7 @@ async function register(page,name,email,url='/login') {
     await page.goto(base+url);
     await page.getByLabel('Full name').fill(name);
     await page.getByLabel('Email address').fill(email);
-    await page.getByLabel('Password').fill('relay-browser-password');
+    await page.getByLabel('Password').fill('chat-browser-password');
     await page.getByRole('button',{name:'Create account'}).click();
     await page.locator('#message-body').waitFor(timeout);
     await page.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
@@ -133,12 +133,12 @@ try {
     await owner.locator('#dialog [data-result]').first().waitFor(timeout);
     await owner.keyboard.press('Escape');
     assert.equal(await owner.locator('#dialog').evaluate(dialog=>dialog.open),false);
-    await owner.locator('[data-do=theme]').click();
+    await owner.locator('.top-right > [data-do=theme]').click();
     assert.equal(await owner.locator('html').getAttribute('data-theme'),'dark');
     await owner.reload();
     await owner.locator('#message-body').waitFor(timeout);
     assert.equal(await owner.locator('html').getAttribute('data-theme'),'dark');
-    await owner.locator('[data-do=theme]').click();
+    await owner.locator('.top-right > [data-do=theme]').click();
 
     await owner.locator('[data-do=new-channel]').first().click();
     await owner.getByLabel('Channel name').fill('browser-lab');
@@ -227,21 +227,59 @@ try {
     await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
     await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
 
+    await member.goto(base+'/?w='+ws+'&c='+channel);
+    await (await message(member,'Browser message')).getByRole('button',{name:'Browser Owner',exact:true}).click();
+    await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
+    const third=await pageFor();
+    const thirdInvite=await json(owner,endpoint+'/invite',{email:'third@example.test',role:'member'});
+    await register(third,'Browser Third','third@example.test',thirdInvite.url);
+    await openRole(owner,'DMs').click();
+    await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Member');
+    await owner.locator('[data-pick]').getByText('Browser Member').click();
+    await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Third');
+    await owner.locator('[data-pick]').getByText('Browser Third').click();
+    await openRole(owner,'Open conversation').click();
+    await owner.getByRole('heading',{name:'Browser Member, Browser Third',exact:true}).waitFor(timeout);
+    await post(owner,'Group history follows this conversation.');
+    await message(owner,'Group history follows this conversation.');
+    const convert=owner.getByRole('button',{name:'Convert to private channel',exact:true});
+    if (!await convert.isVisible()) await openRole(owner,'Browser Member, Browser Third').click();
+    await convert.click();
+    await owner.getByLabel('Channel name').fill('group-browser');
+    await owner.locator('#dialog').getByRole('button',{name:'Convert to private channel',exact:true}).click();
+    await owner.getByRole('heading',{name:'group-browser',exact:true}).waitFor(timeout);
+    await message(owner,'Group history follows this conversation.');
+    await openRole(owner,'People').click();
+    await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Third');
+    await owner.locator('[data-person]').getByText('Browser Third').waitFor(timeout);
+    await owner.keyboard.press('Escape');
+
     const mobile=await pageFor({width:390,height:844});
     const session=await owner.context().storageState();
     await mobile.context().addCookies(session.cookies);
     await mobile.goto(base+'/?w='+ws+'&c='+channel);
     await mobile.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
+    assert.equal(await mobile.locator('#top-search').isVisible(),false);
+    assert.equal(await mobile.locator('#channel-topic').isVisible(),false);
+    await openRole(mobile,'Search workspace').click();
+    await mobile.getByRole('searchbox').waitFor(timeout);
+    await mobile.keyboard.press('Escape');
+    await openRole(mobile,'Profile menu').click();
+    await openRole(mobile,'Switch appearance').click();
+    assert.equal(await mobile.locator('html').getAttribute('data-theme'),'dark');
+    await openRole(mobile,'general').click();
+    await mobile.locator('#drawer').getByText('Public channel',{exact:true}).waitFor(timeout);
+    await mobile.locator('#drawer [data-do=close-drawer]').click();
     await mobile.locator('#mobile-sidebar').click();
     assert.equal(await mobile.locator('.sidebar').isVisible(),true);
     await mobile.getByRole('link',{name:'browser-lab',exact:true}).click();
     assert.equal(await mobile.locator('.sidebar').isVisible(),false);
     assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
-    if (process.env.RELAY_SCREENSHOTS) {
-        await mobile.screenshot({path:'build/relay-mobile.png'});
+    if (process.env.CHAT_SCREENSHOTS) {
+        await mobile.screenshot({path:'build/chat-mobile.png'});
         await owner.goto(base+'/?w='+ws+'&c='+channel);
         await owner.locator('#timeline .message').first().waitFor(timeout);
-        await owner.screenshot({path:'build/relay-tested-desktop.png'});
+        await owner.screenshot({path:'build/chat-tested-desktop.png'});
     }
     await mobile.evaluate(async()=>{await navigator.serviceWorker.ready;});
     await mobile.waitForFunction(()=>navigator.serviceWorker.controller);
@@ -257,9 +295,9 @@ try {
     assert.deepEqual(errors,[]);
     console.log('Browser workflows passed, including three-peer video, screen annotations, recording, and one-to-one voice');
 } catch(error) {
-    if (process.env.RELAY_SCREENSHOTS) {
+    if (process.env.CHAT_SCREENSHOTS) {
         for (const [index,context] of contexts.entries()) {
-            for (const page of context.pages()) await page.screenshot({path:`build/relay-failure-${index}.png`}).catch(()=>{});
+            for (const page of context.pages()) await page.screenshot({path:`build/chat-failure-${index}.png`}).catch(()=>{});
         }
         writeFileSync('build/browser-server.log',serverLog);
     }

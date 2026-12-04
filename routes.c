@@ -1,10 +1,10 @@
-#include "relay.h"
+#include "chat.h"
 #include "contracts.gen.h"
 #include "embedded.h"
 #include <string.h>
 
 #ifdef APP_HTML
-#include "relay_assets.h"
+#include "chat_assets.h"
 #ifdef BARE_DEV
 #include "dev.h"
 
@@ -24,10 +24,10 @@ static bare_response *asset(bare_request *r)
         name = "manifest.webmanifest";
     if (matching(path, "/offline"))
         name = "offline.html";
-    for (size_t i = 0; i < relay_asset_count; i++) {
-        if (strcmp(name, relay_assets[i].name))
+    for (size_t i = 0; i < chat_asset_count; i++) {
+        if (strcmp(name, chat_assets[i].name))
             continue;
-        bare_response *out = bare_reply(r, 200, relay_assets[i].mime, relay_assets[i].data);
+        bare_response *out = bare_reply(r, 200, chat_assets[i].mime, chat_assets[i].data);
         bare_response_header(out, "Cache-Control",
                              !strcmp(name, "sw.js") ? "no-cache" : "public, max-age=3600");
         bare_response_header(out, "X-Content-Type-Options", "nosniff");
@@ -111,7 +111,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/assets/app.css", BARE_PUBLIC, css),
     ROUTE(BARE_GET, "/assets/htmx.js", BARE_PUBLIC, htmx),
     ROUTE(BARE_GET, "/assets/alpine.js", BARE_PUBLIC, alpine),
-    ROUTE(BARE_GET, "/assets/relay/{asset}", BARE_PUBLIC, asset),
+    ROUTE(BARE_GET, "/assets/chat/{asset}", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/sw.js", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/manifest.webmanifest", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/offline", BARE_PUBLIC, asset),
@@ -139,6 +139,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/settings/{action}", BARE_SESSION, workspace_action),
+    ROUTE(BARE_GET, "/w/{workspace}/members/{view}", BARE_SESSION, member_list),
     ROUTE(BARE_GET, "/w/{workspace}/insights/{view}", BARE_SESSION, insights),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/insights/{view}", BARE_SESSION, insights),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/meeting/{action}", BARE_SESSION, room_action),
@@ -163,11 +164,11 @@ bare_app app_routes(app_state *state)
                       .route_count = sizeof(routes) / sizeof(*routes),
                       .context = state,
                       .public_origin = state->origin,
-                      .authorize = relay_authorize,
+                      .authorize = chat_authorize,
 #ifdef BARE_DEV
                       .before = app_dev_prepare,
 #endif
-                      .on_error = relay_error,
+                      .on_error = chat_error,
                       .layers = &layer,
                       .layer_count = 1,
                       .protect_session_writes = true};

@@ -1,9 +1,14 @@
 #ifndef APP_H
 #define APP_H
 #include "bare_db.h"
+#include "bare_drivers.h"
 
 typedef struct {
     bare_db *db;
+    bare_s3_options s3_options;
+    bare_blob_driver local, s3;
+    bare_local_blobs *local_blobs;
+    int storage;
     const char *origin, *database_path;
 #ifdef APP_API_AUTH
     const char *api_key;

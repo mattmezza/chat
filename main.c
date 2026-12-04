@@ -1,4 +1,4 @@
-#include "relay.h"
+#include "chat.h"
 #include "embedded.h"
 #include "bare_contract.h"
 #include "bare_drivers.h"
@@ -49,10 +49,10 @@ static const char *bool_json_text(bool value)
 
 static void print_version(void)
 {
-    printf("{\"bare\":\"%s\",\"starter\":\"%s\",\"libevent\":\"%s\",\"sqlite\":\"%s\","
+    printf("{\"chat\":\"%s\",\"bare\":\"%s\",\"starter\":\"%s\",\"libevent\":\"%s\",\"sqlite\":\"%s\","
            "\"yyjson\":\"%s\",\"openssl\":\"%s\",\"wslay\":\"%s\","
            "\"tls\":%s,\"network\":%s,\"images\":%s,\"test_provider\":false,",
-           BARE_VERSION, APP_STARTER, bare_http_version(), bare_db_version(),
+           CHAT_VERSION, BARE_VERSION, APP_STARTER, bare_http_version(), bare_db_version(),
            bare_json_version(), OpenSSL_version(OPENSSL_VERSION), bare_websocket_version(),
            bool_json_text(bare_http_tls_enabled()), bool_json_text(bare_curl_version() != NULL),
            bool_json_text(bare_png_version() != NULL));
@@ -80,7 +80,7 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     bare_status status = bare_server_start(app, options, &server);
     if (status != BARE_OK) return status;
     pthread_t maintenance;
-    bool maintained = pthread_create(&maintenance, NULL, relay_maintenance, app->context) == 0;
+    bool maintained = pthread_create(&maintenance, NULL, chat_maintenance, app->context) == 0;
     printf("listening %s://%s\n", options->tls_certificate ? "https" : "http", bare_server_address(server));
     fflush(stdout);
     int received;
@@ -138,15 +138,17 @@ static bool valid_runtime(const app_state *state, const bare_server_options *opt
 static bare_status run(app_state *state, const bare_app *app, int argc, char **argv)
 {
 #ifdef APP_DATABASE
-    if (argc == 2 && !strcmp(argv[1], "seed")) return relay_seed(state);
+    if (argc == 2 && !strcmp(argv[1], "seed")) return chat_seed(state);
     if (argc == 3 && !strcmp(argv[1], "migrate")) return migrate(state->db, argv[2]);
     if (argc == 3 && !strcmp(argv[1], "backup")) return bare_db_backup(state->db, argv[2]);
 #endif
+    bool start = argc == 2 && !strcmp(argv[1], "start");
+    bool move_storage = argc == 2 && !strcmp(argv[1], "storage-migrate");
     bool doctor = argc == 2 && !strcmp(argv[1], "doctor");
-    if (!doctor && argc != 1 && (argc != 2 || strcmp(argv[1], "serve"))) {
-        fputs("Usage: app serve | check | openapi | version --json | doctor"
+    if (!doctor && !start && !move_storage && argc != 1 && (argc != 2 || strcmp(argv[1], "serve"))) {
+        fputs("Usage: chat start | serve | check | openapi | version --json | doctor"
 #ifdef APP_DATABASE
-              " | migrate status|plan|apply | backup FILE | seed"
+              " | migrate status|plan|apply | backup FILE | seed | storage-migrate"
 #endif
               "\n", stderr);
         return BARE_INVALID;
@@ -156,7 +158,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         fputs("Set BARE_STANDALONE to 0 or 1.\n", stderr);
         return BARE_INVALID;
     }
-    const char *uploads = setting("RELAY_UPLOAD_DIR", "uploads");
+    const char *uploads = setting("CHAT_UPLOAD_DIR", "uploads");
     if (mkdir(uploads,0700) && errno!=EEXIST) return BARE_IO;
     const bare_server_options options = {
         .listen_address = setting("BARE_LISTEN", "127.0.0.1:8080"),
@@ -171,25 +173,38 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
     };
     if (!valid_runtime(state, &options)) return BARE_INVALID;
 #ifdef APP_DATABASE
+    if (start) {
+        bare_status updated = migrate(state->db, "apply");
+        if (updated != BARE_OK) return updated;
+    }
     bool pending = false;
     bare_status status = bare_db_migrate(state->db, app_migrations, app_migration_count,
                                          BARE_MIGRATE_STATUS, migration_line, &pending);
     if (status != BARE_OK) return status;
     if (pending) {
-        fputs("Pending migrations. Run ./build/app migrate apply.\n", stderr);
+        fputs("Pending migrations. Run chat migrate apply.\n", stderr);
         return BARE_CONFLICT;
     }
 #endif
+    if (!storage_open(state)) return BARE_INVALID;
+    if (move_storage) {
+        status = storage_migrate(state);
+        storage_close(state);
+        return status;
+    }
     if (doctor) {
         puts("Configuration and migration checks passed.");
+        storage_close(state);
         return BARE_OK;
     }
-    return serve(app, &options);
+    status = serve(app, &options);
+    storage_close(state);
+    return status;
 }
 
 int main(int argc, char **argv)
 {
-    app_state state = {.origin = setting("BARE_ORIGIN", NULL), .database_path = setting("BARE_DB", "relay.db")};
+    app_state state = {.origin = setting("BARE_ORIGIN", NULL), .database_path = setting("BARE_DB", "chat.db")};
 #ifdef APP_API_AUTH
     state.api_key = setting("BARE_API_KEY", NULL);
 #endif
@@ -198,6 +213,10 @@ int main(int argc, char **argv)
     state.dev_secret = setting("BARE_RELOAD_SECRET", NULL);
 #endif
     const bare_app app = app_routes(&state);
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+        printf("Chat %s\n", CHAT_VERSION);
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "version") && !strcmp(argv[2], "--json")) {
         print_version();
         return 0;
@@ -217,6 +236,6 @@ int main(int argc, char **argv)
             if (status == BARE_OK) status = closed;
         }
     }
-    if (status != BARE_OK) fprintf(stderr, "app failed (bare status %d).\n", status);
+    if (status != BARE_OK) fprintf(stderr, "chat failed (bare status %d).\n", status);
     return status != BARE_OK;
 }
