@@ -24,7 +24,7 @@ server.stderr.on('data',data=>serverLog+=data);
 const [started]=await once(server.stdout,'data');
 assert.match(started.toString(),/listening/);
 const realScreen=process.env.CHAT_NATIVE_SCREEN==='1';
-const browser=await chromium.launch({headless:!realScreen,
+const browser=await chromium.launch({channel:'chromium',headless:!realScreen,
     args:['--no-sandbox','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream',
         '--autoplay-policy=no-user-gesture-required','--auto-select-desktop-capture-source=Entire screen']});
 const errors=[];
@@ -441,21 +441,21 @@ try {
     await message(member,'Pipeline update');
     await member.context().grantPermissions(['notifications']);
     await member.evaluate(async()=>{ await navigator.serviceWorker.ready; });
-    const worker=member.context().serviceWorkers()[0];
-    assert.ok(worker);
-    const delivered=await worker.evaluate(async()=>{
-        const event=new Event('push');
-        let completion;
-        event.data={json:()=>({title:'Chat fixture',body:'One coalesced update',count:2})};
-        event.waitUntil=(promise)=>{ completion=promise; };
-        self.dispatchEvent(event);
-        await completion;
-        const notices=await self.registration.getNotifications({tag:'chat-activity'});
-        const bodies=notices.map(notice=>notice.body);
-        notices.forEach(notice=>notice.close());
-        return bodies;
+    const pushSession=await member.context().newCDPSession(member);
+    const registrations=once(pushSession,'ServiceWorker.workerRegistrationUpdated');
+    await pushSession.send('ServiceWorker.enable');
+    const [{registrations:workers}]=await registrations;
+    const worker=workers.find(registration=>registration.scopeURL===base+'/' && !registration.isDeleted);
+    assert.ok(worker,'Chat has an active service worker registration');
+    await pushSession.send('ServiceWorker.deliverPushMessage',{
+        origin:base,registrationId:worker.registrationId,
+        data:JSON.stringify({title:'Chat fixture',body:'One coalesced update',count:2}),
     });
-    assert.deepEqual(delivered,['One coalesced update']);
+    await member.waitForFunction(async()=>{
+        const registration=await navigator.serviceWorker.ready;
+        const notices=await registration.getNotifications({tag:'chat-activity'});
+        return notices.length===1 && notices[0].title==='Chat fixture' && notices[0].body==='One coalesced update';
+    },null,timeout);
     assert.deepEqual(errors,[]);
     console.log('Browser workflows passed, including three-peer video, screen annotations, recording, and one-to-one voice');
 } catch(error) {

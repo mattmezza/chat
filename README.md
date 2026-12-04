@@ -108,7 +108,7 @@ The example [Caddyfile](deploy/Caddyfile) connects Chat to an OIDC provider thro
 
 ### Sending, searching, and activity
 
-- Use the clock beside **Send** to choose a local date and time up to one year ahead. Scheduled messages and thread replies run through bare’s durable job queue. Open **Profile → Scheduled messages** to cancel a pending send. Chat rechecks conversation access at delivery time. A removed parent message or archived channel can make the scheduled message fail.
+- Use the clock beside **Send** to schedule a text message or thread reply up to one year ahead through bare’s durable job queue. Attachments, audio, and video send immediately when uploaded. Open **Profile → Scheduled messages** to cancel a pending send. Chat rechecks conversation access at delivery time. A removed parent message or archived channel can make the scheduled message fail.
 - **Search** or **Ctrl / ⌘ + K** opens workspace search. Combine words and quoted phrases with `from:`, `in:`, `before:`, `after:`, `on:`, `has:file`, `is:saved`, `is:thread`, and `is:dm`. For example, search for `"launch notes" from:olivia in:general after:2026-01-01`. Dates use UTC boundaries. Search covers text in conversations you can access.
 - Use **Preferences** to set your font, identity, availability, message display, and time zone. Chat warns before sending DMs outside a recipient’s local hours, defined as 08:00 through 18:59. You can still send immediately.
 - Type `@` to search by full name, display name, or group handle. `@all` targets members of the conversation, and `@here` targets its currently online members. Guests can mention people they share a conversation with. Use the bell on a parent message to follow that thread and the bell in the top bar to open Activity.
