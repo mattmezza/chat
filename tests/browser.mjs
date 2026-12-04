@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict';
+import {execFileSync,spawn} from 'node:child_process';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {once} from 'node:events';
+import {tmpdir} from 'node:os';
+import {resolve,join} from 'node:path';
+import {createServer} from 'node:net';
+import {chromium} from 'playwright';
+
+const temp=mkdtempSync(join(tmpdir(),'relay-browser-'));
+const app=resolve(process.env.RELAY_TEST_APP||'build/app');
+const env={...process.env,BARE_DB:join(temp,'relay.db'),RELAY_UPLOAD_DIR:join(temp,'uploads'),RELAY_STUN:'off'};
+for (const name of ['BARE_ORIGIN','BARE_HOST','BARE_STANDALONE','RELAY_DEMO','RELAY_OPEN_SIGNUP','RELAY_SSO_KEY','RELAY_TURN']) delete env[name];
+const bound=createServer().listen(0,'127.0.0.1');
+await once(bound,'listening');
+const port=bound.address().port;
+await new Promise(resolve=>bound.close(resolve));
+const base=`http://127.0.0.1:${port}`;
+env.BARE_LISTEN=`127.0.0.1:${port}`;
+execFileSync(app,['migrate','apply'],{env});
+const server=spawn(app,['serve'],{env});
+let serverLog='';
+server.stderr.on('data',data=>serverLog+=data);
+const [started]=await once(server.stdout,'data');
+assert.match(started.toString(),/listening/);
+const realScreen=process.env.RELAY_NATIVE_SCREEN==='1';
+const browser=await chromium.launch({headless:!realScreen,
+    args:['--no-sandbox','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream',
+        '--autoplay-policy=no-user-gesture-required','--auto-select-desktop-capture-source=Entire screen']});
+const errors=[];
+const contexts=[];
+const timeout={timeout:15_000};
+
+function displayFixture() {
+    navigator.mediaDevices.getDisplayMedia=async()=>{
+        const canvas=document.createElement('canvas');
+        canvas.width=800;canvas.height=450;
+        const context=canvas.getContext('2d');
+        let frame=0;
+        const timer=setInterval(()=>{
+            context.fillStyle='#563b87';context.fillRect(0,0,800,450);
+            context.fillStyle='#e5cdf8';context.fillRect((frame++*12)%650,70,150,90);
+        },70);
+        const stream=canvas.captureStream(15);
+        stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer),{once:true});
+        return stream;
+    };
+}
+async function pageFor(viewport={width:1440,height:900}) {
+    const context=await browser.newContext({viewport,permissions:['camera','microphone'],acceptDownloads:true});
+    contexts.push(context);
+    if (!realScreen) await context.addInitScript(displayFixture);
+    const page=await context.newPage();
+    page.setDefaultTimeout(12_000);
+    page.on('pageerror',error=>errors.push(error.message));
+    page.on('dialog',dialog=>dialog.accept());
+    return page;
+}
+async function json(page,url,data) {
+    return page.evaluate(async([url,data])=>{
+        const token=document.querySelector('meta[name=csrf-token]').content;
+        const options=data===undefined?undefined:{method:'POST',headers:{'X-CSRF-Token':token,'Content-Type':'application/json'},body:JSON.stringify(data)};
+        const response=await fetch(url,options), value=await response.json();
+        if(!response.ok) throw Error(`${response.status} ${value.error}`);
+        return value;
+    },[url,data]);
+}
+async function register(page,name,email,url='/login') {
+    await page.goto(base+url);
+    await page.getByLabel('Full name').fill(name);
+    await page.getByLabel('Email address').fill(email);
+    await page.getByLabel('Password').fill('relay-browser-password');
+    await page.getByRole('button',{name:'Create account'}).click();
+    await page.locator('#message-body').waitFor(timeout);
+    await page.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
+}
+const openRole=(page,name)=>page.getByRole('button',{name,exact:true});
+const post=async(page,text)=>{
+    await page.locator('#message-body').fill(text);
+    await openRole(page,'Send message').click();
+};
+async function message(page,value) {
+    const row=page.locator('#timeline .message').filter({hasText:value}).last();
+    await row.waitFor(timeout);
+    return row;
+}
+async function start(page,mode='video') {
+    await page.locator('#call-button').click();
+    await page.getByLabel('Meeting type').selectOption(mode);
+    await page.locator('#dialog').getByRole('button',{name:'Start call',exact:true}).click();
+    await page.locator('#meeting[open]').waitFor(timeout);
+}
+async function joinCall(page) {
+    await page.getByRole('button',{name:'Join call',exact:true}).first().waitFor(timeout);
+    await page.locator('#call-button').click();
+    await page.locator('#meeting[open]').waitFor(timeout);
+}
+async function connected(page,count) {
+    await page.waitForFunction(n=>document.querySelectorAll('.meeting-tile[data-connection=connected]').length===n,count,timeout);
+}
+
+try {
+    const owner=await pageFor(), member=await pageFor(), guest=await pageFor();
+    await register(owner,'Browser Owner','owner@example.test');
+    const root=await json(owner,'/state');
+    const ws=root.workspaces[0].id;
+    const channel=(await json(owner,`/w/${ws}/state`)).channels[0].id;
+    const endpoint=`/w/${ws}/settings`;
+    const invite=await json(owner,endpoint+'/invite',{email:'member@example.test',role:'member'});
+    const guestInvite=await json(owner,endpoint+'/invite',{email:'guest@example.test',role:'guest',channel});
+    await register(member,'Browser Member','member@example.test',invite.url);
+    await register(guest,'Browser Guest','guest@example.test',guestInvite.url);
+    assert.equal(await guest.getByRole('button',{name:'Create channel',exact:true}).count(),0);
+
+    await post(owner,'Browser message **bold text**');
+    const row=await message(owner,'Browser message');
+    assert.equal(await row.locator('strong').textContent(),'bold text');
+    await message(member,'Browser message');
+    await row.hover();
+    await row.getByRole('button',{name:'Quote message',exact:true}).click();
+    await owner.locator('#composer-context').getByText('Quoting Browser Owner').waitFor(timeout);
+    await post(owner,'Browser quote');
+    const quoted=await message(owner,'Browser quote');
+    assert.match(await quoted.locator('blockquote').textContent(),/Browser message/);
+    await quoted.hover();
+    await quoted.getByRole('button',{name:'Save message',exact:true}).click();
+    await openRole(owner,'Saved').click();
+    await owner.locator('#panel-page').getByText('Browser quote',{exact:true}).waitFor(timeout);
+    await openRole(owner,'Home').click();
+
+    await owner.locator('#top-search').click();
+    await owner.getByRole('searchbox').fill('Browser quote');
+    await owner.locator('#dialog [data-result]').first().waitFor(timeout);
+    await owner.keyboard.press('Escape');
+    assert.equal(await owner.locator('#dialog').evaluate(dialog=>dialog.open),false);
+    await owner.locator('[data-do=theme]').click();
+    assert.equal(await owner.locator('html').getAttribute('data-theme'),'dark');
+    await owner.reload();
+    await owner.locator('#message-body').waitFor(timeout);
+    assert.equal(await owner.locator('html').getAttribute('data-theme'),'dark');
+    await owner.locator('[data-do=theme]').click();
+
+    await owner.locator('[data-do=new-channel]').first().click();
+    await owner.getByLabel('Channel name').fill('browser-lab');
+    await owner.getByLabel('Topic').fill('Created by the browser test');
+    await owner.locator('#dialog').getByRole('button',{name:'Create channel'}).click();
+    await owner.getByRole('heading',{name:'browser-lab',exact:true}).waitFor(timeout);
+    await owner.locator('[data-do=new-section]').click();
+    await owner.getByLabel('Section name').fill('Browser projects');
+    await owner.locator('#dialog').getByRole('button',{name:'Create section'}).click();
+    await owner.getByRole('button',{name:'Browser projects',exact:true}).waitFor(timeout);
+    await owner.locator('[data-do=move-channel]').click();
+    await owner.getByLabel('Section').selectOption({label:'Browser projects'});
+    await owner.locator('#dialog').getByRole('button',{name:'Move',exact:true}).click();
+    const custom=owner.locator('.side-section').filter({hasText:'Browser projects'});
+    await custom.locator('.side-row').getByText('browser-lab',{exact:true}).waitFor(timeout);
+
+    await openRole(owner,'Insights').click();
+    await owner.getByRole('heading',{name:'Workspace insights'}).waitFor(timeout);
+    await openRole(owner,'Organization').click();
+    await owner.getByRole('heading',{name:'Organization insights'}).waitFor(timeout);
+    await owner.getByRole('link',{name:'general',exact:true}).click();
+    await owner.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
+
+    await openRole(owner,'Record voice message').click();
+    await owner.locator('#dialog').getByText('Recording…',{exact:true}).waitFor(timeout);
+    await owner.waitForTimeout(1000);
+    await owner.locator('#dialog').getByRole('button',{name:'Stop',exact:true}).click();
+    await owner.locator('#dialog').getByRole('button',{name:'Send recording',exact:true}).click();
+    await owner.locator('#timeline audio').waitFor(timeout);
+
+    await openRole(owner,'Record video message').click();
+    await owner.locator('#dialog').getByText('Recording…',{exact:true}).waitFor(timeout);
+    await owner.waitForTimeout(1000);
+    await owner.locator('#dialog').getByRole('button',{name:'Stop',exact:true}).click();
+    await owner.locator('#dialog').getByRole('button',{name:'Send recording',exact:true}).click();
+    await owner.locator('#timeline video').waitFor(timeout);
+
+    await owner.evaluate(()=>navigator.serviceWorker.ready);
+    await owner.context().setOffline(true);
+    await post(owner,'Queued while offline');
+    await owner.getByText(/Message queued/).waitFor(timeout);
+    await owner.context().setOffline(false);
+    await message(member,'Queued while offline');
+    assert.equal(await member.locator('#timeline .message-body').getByText('Queued while offline',{exact:true}).count(),1);
+
+    await start(owner,'video'); await joinCall(member);
+    await Promise.all([connected(owner,1),connected(member,1)]);
+    await joinCall(guest);
+    await Promise.all([connected(owner,2),connected(member,2),connected(guest,2)]);
+    await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')].some(video=>video.videoWidth>0),{},{timeout:15_000});
+    await owner.locator('#meeting').getByRole('button',{name:'Share screen',exact:true}).click();
+    await member.waitForFunction(()=>document.querySelector('#screen-video')?.videoWidth>0,{},timeout);
+    await owner.locator('#meeting').getByRole('button',{name:'Annotate',exact:true}).click();
+    const canvas=owner.locator('#screen-canvas');
+    const drawn=await canvas.boundingBox();
+    await owner.mouse.move(drawn.x+drawn.width*.35,drawn.y+drawn.height*.35);
+    await owner.mouse.down();
+    for (let i=0;i<5;i++) {
+        await owner.waitForTimeout(50);
+        await owner.mouse.move(drawn.x+drawn.width*(.4+i*.04),drawn.y+drawn.height*.50);
+    }
+    await owner.mouse.up();
+    await member.waitForFunction(()=>{
+        const canvas=document.querySelector('#screen-canvas');
+        return canvas && canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some((value,index)=>index%4===3&&value);
+    },{},timeout);
+    await owner.locator('#meeting').getByRole('button',{name:'Record',exact:true}).click();
+    await member.waitForFunction(()=>document.querySelector('#recording-status')?.textContent.includes('Browser Owner'),null,timeout);
+    await owner.waitForTimeout(1100);
+    await owner.locator('#meeting').getByRole('button',{name:'Stop recording',exact:true}).click();
+    await owner.getByText('Meeting recording saved.',{exact:true}).waitFor(timeout);
+    await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
+    await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
+    await message(owner,'Meeting recording');
+
+    const memberId=(await json(member,'/state')).me.id;
+    const dm=(await json(owner,endpoint+'/dm',{user:memberId})).id;
+    await owner.goto(base+`/?w=${ws}&c=${dm}`);
+    await member.goto(base+`/?w=${ws}&c=${dm}`);
+    await owner.getByRole('heading',{name:'Browser Member',level:1,exact:true}).waitFor(timeout);
+    await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
+    await start(owner,'voice'); await joinCall(member);
+    await Promise.all([connected(owner,1),connected(member,1)]);
+    await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
+        .some(video=>video.srcObject?.getAudioTracks().some(track=>!track.muted)),null,timeout);
+    await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
+    await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
+
+    const mobile=await pageFor({width:390,height:844});
+    const session=await owner.context().storageState();
+    await mobile.context().addCookies(session.cookies);
+    await mobile.goto(base+'/?w='+ws+'&c='+channel);
+    await mobile.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
+    await mobile.locator('#mobile-sidebar').click();
+    assert.equal(await mobile.locator('.sidebar').isVisible(),true);
+    await mobile.getByRole('link',{name:'browser-lab',exact:true}).click();
+    assert.equal(await mobile.locator('.sidebar').isVisible(),false);
+    assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+    if (process.env.RELAY_SCREENSHOTS) {
+        await mobile.screenshot({path:'build/relay-mobile.png'});
+        await owner.goto(base+'/?w='+ws+'&c='+channel);
+        await owner.locator('#timeline .message').first().waitFor(timeout);
+        await owner.screenshot({path:'build/relay-tested-desktop.png'});
+    }
+    await mobile.evaluate(async()=>{await navigator.serviceWorker.ready;});
+    await mobile.waitForFunction(()=>navigator.serviceWorker.controller);
+    const devtools=await mobile.context().newCDPSession(mobile);
+    const manifest=await devtools.send('Page.getAppManifest');
+    assert.equal(JSON.parse(manifest.data).display,'standalone');
+    await mobile.context().setOffline(true);
+    await mobile.reload();
+    await mobile.getByRole('heading',{name:'You’re offline.'}).waitFor(timeout);
+    await mobile.context().setOffline(false);
+    await mobile.getByRole('link',{name:'Try again'}).click();
+    await mobile.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
+    assert.deepEqual(errors,[]);
+    console.log('Browser workflows passed, including three-peer video, screen annotations, recording, and one-to-one voice');
+} catch(error) {
+    if (process.env.RELAY_SCREENSHOTS) {
+        for (const [index,context] of contexts.entries()) {
+            for (const page of context.pages()) await page.screenshot({path:`build/relay-failure-${index}.png`}).catch(()=>{});
+        }
+        writeFileSync('build/browser-server.log',serverLog);
+    }
+    throw error;
+} finally {
+    await browser.close();
+    server.kill('SIGTERM');
+    await once(server,'exit');
+    rmSync(temp,{recursive:true,force:true});
+}

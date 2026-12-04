@@ -1,0 +1,9 @@
+/build/
+/*.db*
+/mail/
+/files/
+/exports/
+/uploads/
+/node_modules/
+
+__pycache__/

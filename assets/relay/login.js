@@ -1,0 +1,40 @@
+const form = document.querySelector("#login-form");
+const error = document.querySelector("#login-error");
+if (form.elements.invite.value) {
+  const existing = document.createElement("button");
+  existing.className = "login-sso";
+  existing.type = "button";
+  existing.textContent = "I already have an account";
+  existing.onclick = () => {
+    const registering = form.dataset.intent === "register";
+    form.dataset.intent = registering ? "login" : "register";
+    form.elements.name.required = !registering;
+    form.elements.name.closest("label").hidden = registering;
+    form.querySelector(".primary").textContent = registering
+      ? "Sign in"
+      : "Create account";
+    existing.textContent = registering
+      ? "Create a new account"
+      : "I already have an account";
+  };
+  form.append(existing);
+}
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  error.hidden = true;
+  form.querySelector(".primary").disabled = true;
+  try {
+    const response = await fetch("/authenticate/" + form.dataset.intent, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.fromEntries(new FormData(form))),
+    });
+    if (!response.ok) throw Error((await response.json()).error);
+    location.replace("/");
+  } catch (reason) {
+    error.textContent = reason.message;
+    error.hidden = false;
+  } finally {
+    form.querySelector(".primary").disabled = false;
+  }
+});

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#241644">
+<meta name="csrf-token" content="{{csrf}}">
+<meta name="description" content="Relay is your team’s workspace for messages, files, and meetings.">
+<title>Relay · Workspace</title>
+<link rel="icon" href="/assets/relay/icon-192.png">
+<link rel="apple-touch-icon" href="/assets/relay/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/assets/app.css">
+<script defer src="/assets/relay/theme.js"></script>
+<script defer src="/assets/alpine.js"></script>
+<script type="module" src="/assets/relay/app.js"></script>
+{{{reload}}}
+</head>
+<body>
+<div id="shell" class="shell" x-data="{ profile: false, workspace: false }" @relay-close-profile.window="profile=false" @relay-close-workspace.window="workspace=false">
+<header class="top">
+    <a class="brand" href="/" aria-label="Relay home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>Relay</strong></a>
+    <div class="top-nav">
+        <button class="icon-button top-button" id="mobile-sidebar" data-do="sidebar" aria-label="Toggle channels">{{>panel_icon}}</button>
+        <button class="icon-button history top-button" data-do="back" aria-label="Go back"><i class="icon i-arrow-left" aria-hidden="true"></i></button>
+        <button class="icon-button history top-button" data-do="forward" aria-label="Go forward"><i class="icon i-arrow-right" aria-hidden="true"></i></button>
+    </div>
+    <button id="top-search" class="search-trigger" type="button" data-do="search"><i class="icon i-search" aria-hidden="true"></i><span>Search in workspace</span><kbd>⌘ K</kbd></button>
+    <div class="top-right">
+        <span class="network" id="network" hidden><i class="icon i-wifi-off" aria-hidden="true"></i> Offline</span>
+        <button class="icon-button top-button" data-do="theme" title="Toggle light and dark" aria-label="Toggle light and dark"><i class="icon i-moon" aria-hidden="true"></i></button>
+        <button class="icon-button top-button" data-do="help" title="Workspace help" aria-label="Workspace help"><i class="icon i-circle-help" aria-hidden="true"></i></button>
+        <div class="profile-wrap">
+            <button class="top-profile" type="button" aria-label="Profile menu" @click="profile=!profile" :aria-expanded="profile ? 'true' : 'false'" id="profile-toggle"><span class="avatar lavender">·</span></button>
+            <div class="pop-menu align-right" x-cloak x-show="profile" @click.outside="profile=false" @click="profile=false">
+                <div class="pop-profile" id="profile-label"></div>
+                <button data-do="preferences"><i class="icon i-settings" aria-hidden="true"></i> Preferences</button>
+                <button data-do="install"><i class="icon i-download" aria-hidden="true"></i> Install Relay</button>
+                <button data-do="signout"><i class="icon i-log-out" aria-hidden="true"></i> Sign out</button>
+            </div>
+        </div>
+    </div>
+</header>
+<main class="body-grid" id="body-grid">
+    <nav class="rail" aria-label="Workspace navigation">
+        <button class="rail-workspace" id="rail-workspace" title="Switch workspace" @click.stop="workspace=!workspace" :aria-expanded="workspace ? 'true' : 'false'">·</button>
+        <div class="pop-menu workspace-menu" id="workspace-menu" x-cloak x-show="workspace" @click.outside="workspace=false" @click="workspace=false"></div>
+        <div class="rail-rule"></div>
+        <button class="rail-button active" type="button" data-do="chat" title="Home"><i class="icon i-house" aria-hidden="true"></i><span>Home</span></button>
+        <button class="rail-button" type="button" data-do="dms" title="Direct messages"><i class="icon i-messages-square" aria-hidden="true"></i><span>DMs</span></button>
+        <button class="rail-button" type="button" data-do="saved" title="Saved messages"><i class="icon i-bookmark" aria-hidden="true"></i><span>Saved</span></button>
+        <button class="rail-button" type="button" data-do="analytics" title="Workspace analytics"><i class="icon i-chart-no-axes-column" aria-hidden="true"></i><span>Insights</span></button>
+        <div class="rail-bottom">
+            <button class="rail-button" type="button" data-do="settings" title="Workspace settings"><i class="icon i-settings" aria-hidden="true"></i><span>Settings</span></button>
+        </div>
+    </nav>
+    <aside class="sidebar" aria-label="Channels and conversations">
+        <div class="workspace-head">
+            <button id="workspace-toggle" class="workspace-title" @click.stop="workspace=!workspace" :aria-expanded="workspace ? 'true' : 'false'"><span>Workspace</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
+            <button class="icon-button new-chat" type="button" data-do="dms" title="New message" aria-label="New message"><i class="icon i-square-pen" aria-hidden="true"></i></button>
+        </div>
+        <div class="side-scroll" id="side-scroll">
+            <div class="side-primary">
+                <button data-do="threads"><i class="icon i-messages-square" aria-hidden="true"></i> Threads</button>
+                <button data-do="people"><i class="icon i-users" aria-hidden="true"></i> People</button>
+            </div>
+            <div class="sidebar-groups" id="sidebar-groups"><span class="loading-label">Loading conversations…</span></div>
+        </div>
+        <div class="sidebar-footer"><span class="presence-indicator"></span><span id="sidebar-network">Workspace online</span><button data-do="settings" class="icon-button" title="Workspace settings" aria-label="Workspace settings"><i class="icon i-ellipsis" aria-hidden="true"></i></button></div>
+    </aside>
+    <section class="content" id="content">
+        <section class="conversation" id="conversation" aria-label="Conversation">
+            <header class="channel-header">
+                <div class="channel-heading"><span id="channel-badge" class="channel-badge"><i class="icon i-hash" aria-hidden="true"></i></span>
+                    <div><h1 id="channel-title">Loading…</h1><p id="channel-topic"></p></div>
+                </div>
+                <div class="channel-tools">
+                    <button class="face-stack" id="face-stack" data-do="details" title="Channel members" aria-label="Channel members"></button>
+                    <span class="header-divider"></span>
+                    <button class="call-button" data-do="call" id="call-button"><i class="icon i-video" aria-hidden="true"></i><span>Start call</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
+                    <button class="icon-button details-button selected" data-do="details" aria-label="Toggle channel details" title="Channel details">{{>panel_icon}}</button>
+                </div>
+            </header>
+            <div id="call-banner" class="call-banner" hidden><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button data-do="join-call">Join call</button></div>
+            <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
+            <div class="composer-area" id="composer-area">
+                <form id="composer" class="composer">
+                    <div id="composer-context" class="composer-context" hidden></div>
+                    <div class="composer-format">
+                        <button type="button" class="icon-button" data-format="bold" title="Bold" aria-label="Bold"><i class="icon i-bold" aria-hidden="true"></i></button>
+                        <button type="button" class="icon-button" data-format="italic" title="Italic" aria-label="Italic"><i class="icon i-italic" aria-hidden="true"></i></button>
+                        <button type="button" class="icon-button" data-format="strike" title="Strikethrough" aria-label="Strikethrough"><i class="icon i-strikethrough" aria-hidden="true"></i></button>
+                        <span></span>
+                        <button type="button" class="icon-button" data-format="link" title="Add a link" aria-label="Add a link"><i class="icon i-link" aria-hidden="true"></i></button>
+                        <button type="button" class="icon-button" data-format="list" title="Bulleted list" aria-label="Bulleted list"><i class="icon i-list" aria-hidden="true"></i></button>
+                        <button type="button" class="icon-button" data-format="code" title="Inline code" aria-label="Inline code"><i class="icon i-code-xml" aria-hidden="true"></i></button>
+                    </div>
+                    <textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea>
+                    <div class="composer-actions">
+                        <div class="composer-options">
+                            <button type="button" class="icon-button attach-button" data-do="attach" title="Attach a file" aria-label="Attach a file"><i class="icon i-plus" aria-hidden="true"></i></button>
+                            <button type="button" class="icon-button" data-do="emoji" title="Add emoji" aria-label="Add emoji"><i class="icon i-smile" aria-hidden="true"></i></button>
+                            <button type="button" class="icon-button" data-do="record-voice" title="Record voice message" aria-label="Record voice message"><i class="icon i-mic" aria-hidden="true"></i></button>
+                            <button type="button" class="icon-button" data-do="record-video" title="Record video message" aria-label="Record video message"><i class="icon i-video" aria-hidden="true"></i></button>
+                        </div>
+                        <button class="send-button" type="submit" title="Send message" aria-label="Send message"><i class="icon i-send" aria-hidden="true"></i></button>
+                    </div>
+                    <input type="file" id="attachment" hidden>
+                </form>
+                <p class="composer-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</p>
+            </div>
+        </section>
+        <section class="panel-page" id="panel-page" hidden></section>
+    </section>
+    <aside class="drawer" id="drawer" aria-label="Channel details">
+        <div class="drawer-head"><h2 id="drawer-title">Channel details</h2><button type="button" class="icon-button" data-do="close-drawer" aria-label="Close details"><i class="icon i-x" aria-hidden="true"></i></button></div>
+        <div class="drawer-scroll" id="drawer-body"><div class="drawer-loading">Loading channel details…</div></div>
+    </aside>
+</main>
+</div>
+<dialog id="dialog" class="dialog"><div id="dialog-body"></div></dialog>
+<dialog id="meeting" class="meeting"><div id="meeting-body"></div></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="/assets/relay/register.js"></script>
+</body>
+</html>

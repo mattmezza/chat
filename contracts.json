@@ -1,0 +1,110 @@
+{
+  "empty_input": {
+    "kind": "input",
+    "fields": {}
+  },
+  "health_output": {
+    "kind": "output",
+    "fields": {
+      "status": {
+        "type": "text",
+        "max": 16
+      }
+    }
+  },
+  "message_action_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {
+        "type": "i64",
+        "source": "path",
+        "min": 1
+      },
+      "channel": {
+        "type": "i64",
+        "source": "path",
+        "min": 1
+      },
+      "action": {
+        "type": "text",
+        "source": "path",
+        "max": 8,
+        "choices": [
+          "send",
+          "edit",
+          "delete",
+          "reaction",
+          "save"
+        ]
+      },
+      "body": {
+        "type": "text",
+        "max": 32000,
+        "required": false,
+        "nonblank": true
+      },
+      "id": {
+        "type": "i64",
+        "min": 1,
+        "required": false
+      },
+      "quote": {
+        "type": "i64",
+        "min": 0,
+        "required": false
+      },
+      "thread": {
+        "type": "i64",
+        "min": 0,
+        "required": false
+      },
+      "nonce": {
+        "type": "text",
+        "max": 80,
+        "required": false
+      },
+      "emoji": {
+        "type": "text",
+        "max": 32,
+        "required": false
+      }
+    }
+  },
+  "message_id_output": {
+    "kind": "output",
+    "fields": {
+      "id": {
+        "type": "i64",
+        "min": 1
+      }
+    }
+  },
+  "hook_message_input": {
+    "kind": "input",
+    "fields": {
+      "text": {
+        "type": "text",
+        "max": 32000,
+        "nonblank": true
+      },
+      "nonce": {
+        "type": "text",
+        "max": 120,
+        "required": false
+      }
+    }
+  },
+  "hook_message_output": {
+    "kind": "output",
+    "fields": {
+      "id": {
+        "type": "i64",
+        "min": 1
+      },
+      "workspace": {
+        "type": "i64",
+        "min": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,220 @@
+#include "relay.h"
+#include "contracts.gen.h"
+#include <arpa/inet.h>
+#include <curl/curl.h>
+#include <openssl/hmac.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+
+bool message_delivery(sqlite3 *db, Id ws, Id id)
+{
+    return run_sql(
+        db,
+        "INSERT INTO deliveries(integration_id,message_id,payload) "
+        "SELECT "
+        "i.id,m.id,json_object('type','message.created','workspace',i.workspace_id,'channel',m.channel_id,'id',"
+        "m.id, "
+        "'text',m.body,'actor',coalesce(m.original_author,u.name),'timestamp',m.created) FROM messages m "
+        "LEFT JOIN users u ON u.id=m.user_id JOIN integrations i ON i.channel_id=m.channel_id "
+        "WHERE i.workspace_id=? AND m.id=? AND i.kind='outbound' AND i.enabled=1",
+        "ii", ws, id);
+}
+
+bare_response *webhook(bare_request *r)
+{
+    bare_str auth = bare_request_header(r, "Authorization");
+    char digest[65];
+    if (auth.len != 71 || memcmp(auth.data, "Bearer ", 7) ||
+        !bare_secret_digest((bare_str){auth.data + 7, 64}, digest))
+        return problem(r, 401, "Supply a valid integration bearer token.");
+    hook_message_input input;
+    if (hook_message_input_bind(r, &input) != BARE_OK)
+        return problem(r, 422, "Supply a text message.");
+    const char *body = request_string(r, input.text), *nonce = request_string(r, input.nonce);
+    sqlite3 *db = relay_db(bare_request_app_context(r));
+    if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
+        sqlite3_close(db);
+        return problem(r, 503, "Integration temporarily unavailable.");
+    }
+    sqlite3_stmt *s = sql(db,
+                          "SELECT workspace_id,channel_id,name,id FROM integrations WHERE kind='inbound' AND "
+                          "token=? AND enabled=1",
+                          "s", digest);
+    bool valid = s && sqlite3_step(s) == SQLITE_ROW;
+    Id ws = valid ? sqlite3_column_int64(s, 0) : 0, channel = valid ? sqlite3_column_int64(s, 1) : 0;
+    Id integration = valid ? sqlite3_column_int64(s, 3) : 0;
+    Id id = 0;
+    if (valid && *nonce)
+        id = number(db, "SELECT message_id FROM hook_receipts WHERE integration_id=? AND nonce=?", "is",
+                    integration, nonce);
+    bool success =
+        valid && (id || run_sql(db, "INSERT INTO messages(channel_id,original_author,body) VALUES(?,?,?)",
+                                "iss", channel, col(s, 2), body));
+    sqlite3_finalize(s);
+    if (success && !id) {
+        id = sqlite3_last_insert_rowid(db);
+        if (*nonce)
+            success = run_sql(db, "INSERT INTO hook_receipts VALUES(?,?,?,unixepoch())", "isi", integration,
+                              nonce, id);
+    }
+    if (success)
+        success = run_sql(db, "COMMIT", "");
+    sqlite3_close(db);
+    if (!success)
+        return problem(r, valid ? 500 : 401,
+                       valid ? "The message could not be posted." : "Integration token is inactive.");
+    Json *out = json_object_new_object();
+    add_int(out, "id", id);
+    add_int(out, "workspace", ws);
+    return reply(r, out, 201);
+}
+
+static bool public_ip(const struct curl_sockaddr *a)
+{
+    if (a->family == AF_INET) {
+        struct sockaddr_in address;
+        memcpy(&address, &a->addr, sizeof(address));
+        uint32_t ip = ntohl(address.sin_addr.s_addr);
+        unsigned first = ip >> 24, second = (ip >> 16) & 255;
+        return first > 0 && first < 224 && first != 10 && first != 127 && !(first == 169 && second == 254) &&
+               !(first == 172 && second >= 16 && second <= 31) &&
+               !(first == 192 && (second == 168 || second == 0)) &&
+               !(first == 100 && second >= 64 && second <= 127) &&
+               !(first == 198 && (second == 18 || second == 19));
+    }
+    if (a->family == AF_INET6) {
+        struct sockaddr_in6 address;
+        memcpy(&address, &a->addr, sizeof(address));
+        /* Global unicast only. Exclude transition and documentation space. */
+        const unsigned char *b = address.sin6_addr.s6_addr;
+        return (b[0] & 0xe0) == 0x20 && !(b[0] == 0x20 && b[1] == 0x02) &&
+               !(b[0] == 0x20 && b[1] == 0x01 && (b[2] == 0 || (b[2] == 0x0d && b[3] == 0xb8)));
+    }
+    return false;
+}
+
+static curl_socket_t open_public(void *context, curlsocktype purpose, struct curl_sockaddr *address)
+{
+    (void)context;
+    (void)purpose;
+    return public_ip(address) ? socket(address->family, address->socktype, address->protocol) : CURL_SOCKET_BAD;
+}
+
+static size_t discard(char *bytes, size_t size, size_t count, void *opaque)
+{
+    (void)bytes;
+    size_t *total = opaque, length = size * count;
+    if (*total + length > 65536)
+        return 0;
+    *total += length;
+    return length;
+}
+
+static bool send_hook(const char *endpoint, const char *secret, const char *payload, Id id)
+{
+    CURL *curl = curl_easy_init();
+    if (!curl)
+        return false;
+    unsigned char mac[EVP_MAX_MD_SIZE];
+    unsigned int len = 0;
+    char signature[96] = "X-Relay-Signature: sha256=", delivery[80];
+    HMAC(EVP_sha256(), secret, (int)strlen(secret), (const unsigned char *)payload, strlen(payload), mac, &len);
+    size_t offset = strlen(signature);
+    for (unsigned i = 0; i < len && offset + 2 < sizeof(signature); i++, offset += 2)
+        snprintf(signature + offset, 3, "%02x", mac[i]);
+    snprintf(delivery, sizeof(delivery), "X-Relay-Delivery: %lld", id);
+    struct curl_slist *headers = NULL;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+    headers = curl_slist_append(headers, signature);
+    headers = curl_slist_append(headers, delivery);
+    size_t total = 0;
+    curl_easy_setopt(curl, CURLOPT_URL, endpoint);
+    const char *trust = getenv("RELAY_WEBHOOK_CA_FILE");
+    if (trust && *trust)
+        curl_easy_setopt(curl, CURLOPT_CAINFO, trust);
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_public);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2200L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4800L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, discard);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &total);
+    long code = 0;
+    CURLcode status = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+    bool delivered = status == CURLE_OK && code >= 200 && code < 300;
+    if (!delivered)
+        fprintf(stderr, "relay webhook delivery %lld: %s (HTTP %ld)\n", id, curl_easy_strerror(status), code);
+    return delivered;
+}
+
+static void deliver(sqlite3 *db)
+{
+    if (!run_sql(db, "BEGIN IMMEDIATE", ""))
+        return;
+    Json *pending =
+        rows(db,
+             "SELECT d.id,d.payload,d.tries,i.endpoint,i.token FROM deliveries d JOIN integrations i ON "
+             "i.id=d.integration_id "
+             "WHERE d.status='pending' AND d.next<=unixepoch() AND i.enabled=1 ORDER BY d.next,d.id LIMIT 4",
+             "");
+    for (size_t i = 0; i < json_object_array_length(pending); i++)
+        run_sql(db, "UPDATE deliveries SET next=unixepoch()+90 WHERE id=?", "i",
+                val(json_object_array_get_idx(pending, i), "id"));
+    bool claimed = run_sql(db, "COMMIT", "");
+    for (size_t i = 0; claimed && i < json_object_array_length(pending); i++) {
+        Json *d = json_object_array_get_idx(pending, i);
+        Id id = val(d, "id"), tries = val(d, "tries") + 1;
+        bool sent = send_hook(str(d, "endpoint"), str(d, "token"), str(d, "payload"), id);
+        run_sql(db, "UPDATE deliveries SET tries=?,status=?,next=unixepoch()+? WHERE id=?", "isii", tries,
+                sent         ? "delivered"
+                : tries >= 8 ? "failed"
+                             : "pending",
+                (Id)15 << tries, id);
+    }
+    json_object_put(pending);
+}
+
+void *relay_maintenance(void *app)
+{
+    /* Cancellation is limited to the wait between batches of operations. */
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+    unsigned tick = 0;
+    for (;;) {
+        pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+        sqlite3 *db = relay_db(app);
+        if (db) {
+            deliver(db);
+            if (tick++ % 15 == 0 && run_sql(db, "BEGIN IMMEDIATE", "")) {
+                Json *workspaces = rows(db, "SELECT id FROM workspaces WHERE retention>0", "");
+                for (size_t i = 0; i < json_object_array_length(workspaces); i++)
+                    retention(db, val(json_object_array_get_idx(workspaces, i), "id"));
+                json_object_put(workspaces);
+                run_sql(db, "DELETE FROM sessions WHERE expires<unixepoch()", "");
+                run_sql(db, "DELETE FROM sign_in_limits WHERE bucket<unixepoch()/300-2", "");
+                run_sql(db, "DELETE FROM invitations WHERE expires<unixepoch()", "");
+                run_sql(db, "DELETE FROM signals WHERE created<unixepoch()-180", "");
+                run_sql(db,
+                        "UPDATE rooms SET ended=unixepoch() WHERE ended IS NULL AND created<unixepoch()-35 AND "
+                        "NOT EXISTS "
+                        "(SELECT 1 FROM participants p WHERE p.room_id=rooms.id AND p.heartbeat>unixepoch()-35 "
+                        "AND p.left_at IS NULL)",
+                        "");
+                run_sql(db, "COMMIT", "");
+            }
+            sqlite3_close(db);
+        }
+        pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+        struct timespec interval = {.tv_sec = 2};
+        nanosleep(&interval, NULL);
+    }
+}

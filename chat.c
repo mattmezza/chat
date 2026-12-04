@@ -1,0 +1,615 @@
+#include "relay.h"
+#include "contracts.gen.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char *const allowed_colors[] = {"lavender", "pink", "teal", "peach", "blue", "violet", "green"};
+static const char *color(const char *value)
+{
+    for (size_t i = 0; i < sizeof(allowed_colors) / sizeof(*allowed_colors); i++)
+        if (!strcmp(value, allowed_colors[i]))
+            return allowed_colors[i];
+    return "lavender";
+}
+
+static void icon(Buffer *b, const char *name)
+{
+    buf(b, "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>", name);
+}
+
+static void avatar(Buffer *b, const char *initials, const char *background, const char *name)
+{
+    buf(b, "<span class=\"avatar %s\" title=\"", color(background));
+    escape(b, name);
+    buf(b, "\">");
+    escape(b, initials && *initials ? initials : "?");
+    buf(b, "</span>");
+}
+
+static void escape_slice(Buffer *b, const char *text, size_t len)
+{
+    char *piece = strndup(text, len);
+    if (!piece) {
+        b->failed = true;
+        return;
+    }
+    escape(b, piece);
+    free(piece);
+}
+
+static bool web_link(const char *text, size_t len)
+{
+    return (len > 8 && !strncmp(text, "https://", 8)) || (len > 7 && !strncmp(text, "http://", 7));
+}
+
+static void link_markup(Buffer *b, const char *href, size_t len, const char *label, size_t label_len)
+{
+    buf(b, "<a href=\"");
+    escape_slice(b, href, len);
+    buf(b, "\" target=\"_blank\" rel=\"noopener noreferrer\">");
+    escape_slice(b, label, label_len);
+    buf(b, "</a>");
+}
+
+static void multiline(Buffer *b, const char *text)
+{
+    /* Only the composer's inline formats and HTTP(S) links are interpreted. */
+    static const char *const formats[][2] = {{"**", "strong"}, {"~~", "s"}, {"_", "em"}, {"`", "code"}};
+    const char *p = text;
+    while (*p) {
+        if (*p == '[') {
+            const char *label_end = strstr(p, "](");
+            const char *url = label_end ? label_end + 2 : "";
+            size_t len = strcspn(url, ") \t\r\n<>\"");
+            if (label_end && label_end > p + 1 && url[len] == ')' && web_link(url, len)) {
+                link_markup(b, url, len, p + 1, (size_t)(label_end - p - 1));
+                p = url + len + 1;
+                continue;
+            }
+        } else if (*p == 'h') {
+            size_t len = strcspn(p, " \t\r\n<>\"]");
+            while (len && strchr(".,;!?)}", p[len - 1]))
+                len--;
+            if (web_link(p, len)) {
+                link_markup(b, p, len, p, len);
+                p += len;
+                continue;
+            }
+        }
+        bool markup = false;
+        for (size_t i = 0; i < sizeof(formats) / sizeof(*formats); i++) {
+            const char *mark = formats[i][0], *tag = formats[i][1];
+            size_t n = strlen(mark);
+            if (strncmp(p, mark, n))
+                continue;
+            const char *end = strstr(p + n, mark), *line = strchr(p + n, '\n');
+            if (!end || end == p + n || (line && line < end))
+                continue;
+            buf(b, "<%s>", tag);
+            escape_slice(b, p + n, (size_t)(end - p - n));
+            buf(b, "</%s>", tag);
+            p = end + n;
+            markup = true;
+            break;
+        }
+        if (markup)
+            continue;
+        const char *next = p + strcspn(p + 1, "[h*~_`") + 1;
+        escape_slice(b, p, (size_t)(next - p));
+        p = next;
+    }
+}
+
+bare_response *state_view(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false))
+        return problem(r, 403, "Workspace access is required.");
+    Id a = c.actor->id, w = c.workspace;
+    Json *out = json_object_new_object();
+    bool page_only = w && !strcmp(query(r, "channels"), "1");
+    if (!page_only) {
+        Json *me = rows(c.db, "SELECT id,name,initials,color,email FROM users WHERE id=?", "i", a);
+        add(out, "me", json_object_get(json_object_array_get_idx(me, 0)));
+        json_object_put(me);
+        add_int(out, "demo", c.actor->demo);
+        add(out, "workspaces",
+            rows(c.db,
+                 "SELECT w.id,w.org_id,w.name,w.color,m.role FROM workspaces w "
+                 "JOIN members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY w.id",
+                 "i", a));
+    }
+    if (w) {
+        add_text(out, "role", c.role);
+        Id after = integer(query(r, "after"));
+        Json *channels = rows(
+            c.db,
+            "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.name AS slug,"
+            "CASE WHEN c.kind='dm' AND c.name LIKE 'slack-%' THEN c.topic WHEN c.kind='dm' THEN "
+            "coalesce(u.name,'Direct message') ELSE c.name END AS name,"
+            "coalesce(u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
+            "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
+            "(SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
+            "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?) unread,"
+            "(SELECT coalesce(max(x.id),0) FROM messages x WHERE x.channel_id=c.id) latest,"
+            "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL) room "
+            "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=? "
+            "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=? "
+            "LEFT JOIN channel_members other ON c.kind='dm' AND other.channel_id=c.id AND "
+            "other.user_id=(SELECT min(o.user_id) FROM channel_members o WHERE o.channel_id=c.id AND "
+            "o.user_id<>?) "
+            "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN members m2 ON m2.workspace_id=c.workspace_id "
+            "AND m2.user_id=u.id "
+            "WHERE c.workspace_id=? AND c.id>? AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
+            "OR "
+            "(c.kind='private' AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT 251",
+            "iiiiiiss", a, a, a, a, w, after, c.role, c.role);
+        Id next = 0;
+        if (json_object_array_length(channels) > 250) {
+            next = val(json_object_array_get_idx(channels, 249), "id");
+            json_object_array_del_idx(channels, 250, 1);
+        }
+        add(out, "channels", channels);
+        add_int(out, "next_channel", next);
+        if (page_only) {
+            sqlite3_close(c.db);
+            return reply(r, out, 200);
+        }
+        add(out, "sections",
+            rows(c.db, "SELECT id,name FROM sections WHERE workspace_id=? AND user_id=? ORDER BY position,id",
+                 "ii", w, a));
+        add(out, "placements",
+            rows(c.db,
+                 "SELECT sc.section_id,sc.channel_id FROM section_channels sc JOIN sections s ON "
+                 "s.id=sc.section_id "
+                 "WHERE s.workspace_id=? AND s.user_id=?",
+                 "ii", w, a));
+        add(out, "people",
+            rows(c.db,
+                 "SELECT u.id,u.name,u.initials,u.color,m.role,m.seen FROM members m JOIN users u ON "
+                 "u.id=m.user_id "
+                 "WHERE m.workspace_id=? AND (?<>'guest' OR u.id=? OR u.id IN (SELECT other.user_id FROM "
+                 "channel_members mine JOIN channel_members other "
+                 "ON other.channel_id=mine.channel_id JOIN channels c ON c.id=mine.channel_id WHERE "
+                 "mine.user_id=? AND c.workspace_id=?)) "
+                 "ORDER BY CASE WHEN u.id=? THEN 0 ELSE 1 END,u.name",
+                 "isiiii", w, c.role, a, a, w, a));
+        add(out, "groups",
+            rows(c.db,
+                 "SELECT g.id,g.name,(SELECT count(*) FROM group_members m WHERE m.group_id=g.id) members FROM "
+                 "user_groups g "
+                 "WHERE g.workspace_id=? AND ?<>'guest' ORDER BY g.name",
+                 "is", w, c.role));
+        /* Presence writes at most once a minute for the active workspace. */
+        run_sql(
+            c.db,
+            "UPDATE members SET seen=unixepoch() WHERE workspace_id=? AND user_id=? AND seen<unixepoch()-60",
+            "ii", w, a);
+    }
+    sqlite3_close(c.db);
+    return reply(r, out, 200);
+}
+
+static const char *const projection =
+    "SELECT "
+    "m.id,m.body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,coalesce(m.original_author,u.name,'Former "
+    "teammate') name,"
+    "coalesce(u.initials,'?') initials,coalesce(u.color,'lavender') color,"
+    "CASE WHEN q.channel_id=m.channel_id THEN substr(q.body,1,512) ELSE '' END quote_body,"
+    "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author,qu.name,'Former teammate') ELSE '' "
+    "END quote_name,"
+    "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id) replies,"
+    "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?) saved "
+    "FROM messages m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN messages q ON q.id=m.quote_id "
+    "LEFT JOIN users qu ON qu.id=q.user_id ";
+
+static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
+{
+    Id id = val(m, "id");
+    const char *who = str(m, "name"), *body = str(m, "body");
+    buf(b, "<article class=\"message group\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"", id, id);
+    escape(b, who);
+    buf(b, "\" data-mine=\"%d\">", val(m, "user_id") == c->actor->id);
+    avatar(b, str(m, "initials"), str(m, "color"), who);
+    buf(b, "<div class=\"message-content\"><div class=\"message-byline\"><b>");
+    escape(b, who);
+    buf(b, "</b><time data-time=\"%lld\"></time>", val(m, "created"));
+    if (val(m, "edited"))
+        buf(b, "<small>(edited)</small>");
+    buf(b, "</div>");
+    if (*str(m, "quote_name")) {
+        buf(b, "<blockquote><b>");
+        escape(b, str(m, "quote_name"));
+        buf(b, "</b><span>");
+        escape(b, str(m, "quote_body"));
+        buf(b, "</span></blockquote>");
+    }
+    buf(b, "<div class=\"message-body\" data-source=\"");
+    escape(b, body);
+    buf(b, "\">");
+    multiline(b, body);
+    buf(b, "</div>");
+    Json *files = rows(db, "SELECT id,name,mime,size FROM files WHERE message_id=? ORDER BY id", "i", id);
+    for (size_t i = 0; i < json_object_array_length(files); i++) {
+        Json *file = json_object_array_get_idx(files, i);
+        Id f = val(file, "id");
+        const char *mime = str(file, "mime");
+        if (!strncmp(mime, "audio/", 6) || !strncmp(mime, "video/", 6)) {
+            const char *tag = !strncmp(mime, "audio/", 6) ? "audio" : "video";
+            buf(b, "<%s class=\"message-media\" controls preload=\"metadata\" src=\"/files/%lld\"></%s>", tag,
+                f, tag);
+        }
+        if (!strncmp(mime, "image/", 6))
+            buf(b, "<img class=\"message-image\" src=\"/files/%lld\" loading=\"lazy\" alt=\"Attachment\">", f);
+        buf(b, "<a class=\"file-card\" href=\"/files/%lld?download=1\" download><span class=\"file-icon\">", f);
+        icon(b, "file");
+        buf(b, "</span><span><strong>");
+        escape(b, str(file, "name"));
+        buf(b, "</strong><small>");
+        Id amount = val(file, "size");
+        if (amount < 1024)
+            buf(b, "%lld B", amount);
+        else if (amount < 1024 * 1024)
+            buf(b, "%.1f KB", (double)amount / 1024);
+        else
+            buf(b, "%.1f MB", (double)amount / (1024 * 1024));
+        buf(b, "</small></span>");
+        icon(b, "download");
+        buf(b, "</a>");
+    }
+    json_object_put(files);
+    Json *react = rows(db,
+                       "SELECT emoji,count(*) total,max(user_id=?) mine FROM reactions WHERE message_id=? "
+                       "GROUP BY emoji ORDER BY count(*) DESC,emoji",
+                       "ii", c->actor->id, id);
+    if (json_object_array_length(react)) {
+        buf(b, "<div class=\"reactions\">");
+        for (size_t i = 0; i < json_object_array_length(react); i++) {
+            Json *rx = json_object_array_get_idx(react, i);
+            buf(b, "<button type=\"button\" class=\"reaction%s\" data-action=\"reaction\" data-emoji=\"",
+                val(rx, "mine") ? " mine" : "");
+            escape(b, str(rx, "emoji"));
+            buf(b, "\"><span>");
+            escape(b, str(rx, "emoji"));
+            buf(b, "</span> %lld</button>", val(rx, "total"));
+        }
+        buf(b, "</div>");
+    }
+    json_object_put(react);
+    Id replies = val(m, "replies");
+    if (replies) {
+        buf(b, "<button class=\"replies\" data-action=\"thread\" type=\"button\">");
+        icon(b, "chat");
+        buf(b, "%lld %s</button>", replies, replies == 1 ? "reply" : "replies");
+    }
+    buf(b, "</div><div class=\"message-actions\">");
+    static const char *const actions[][3] = {
+        {"react", "smile", "Add reaction"},  {"thread", "chat", "Reply in thread"},
+        {"quote", "quote", "Quote message"}, {"save", "bookmark", "Save message"},
+        {"edit", "edit", "Edit message"},    {"delete", "trash", "Delete message"}};
+    for (size_t i = 0; i < sizeof(actions) / sizeof(*actions); i++) {
+        if ((i == 4 && val(m, "user_id") != c->actor->id) ||
+            (i == 5 && val(m, "user_id") != c->actor->id && !channel_manage(c)) ||
+            (i == 1 && val(m, "thread_id")))
+            continue;
+        const char *title = i == 3 && val(m, "saved") ? "Remove from saved" : actions[i][2];
+        buf(b,
+            "<button type=\"button\" class=\"icon-button%s\" title=\"%s\" aria-label=\"%s\" "
+            "data-action=\"%s\">",
+            i == 3 && val(m, "saved") ? " marked" : "", title, title, actions[i][0]);
+        icon(b, actions[i][1]);
+        buf(b, "</button>");
+    }
+    buf(b, "</div></article>");
+}
+
+bare_response *timeline(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false) || !c.channel)
+        return problem(r, 404, "Channel unavailable.");
+    if (!run_sql(c.db, "BEGIN", "")) {
+        sqlite3_close(c.db);
+        return problem(r, 503, "Try loading the conversation again.");
+    }
+    Id thread = integer(query(r, "thread")), before = integer(query(r, "before")),
+       around = integer(query(r, "around"));
+    Id through = before ? before : around;
+    Id upper = (Id)9223372036854775807LL;
+    Id date_bound = through ? number(c.db, "SELECT created FROM messages WHERE channel_id=? AND id=?", "ii",
+                                     c.channel, through)
+                            : upper;
+    if (!date_bound && before)
+        date_bound = integer(query(r, "before_at"));
+    Id id_bound = before ? before : around ? around + 1 : upper;
+    Buffer statement = {0};
+    buf(&statement, "%s WHERE m.channel_id=? AND ", projection);
+    if (thread)
+        buf(&statement, "(m.thread_id=? OR m.id=?) ");
+    else
+        buf(&statement, "m.thread_id IS NULL ");
+    buf(&statement, "AND (m.created,m.id)<(?,?) ORDER BY m.created DESC,m.id DESC LIMIT 41");
+    Json *messages = thread ? rows(c.db, statement.data, "iiiiii", c.actor->id, c.channel, thread, thread,
+                                   date_bound, id_bound)
+                            : rows(c.db, statement.data, "iiii", c.actor->id, c.channel, date_bound, id_bound);
+    clear(&statement);
+    size_t total = json_object_array_length(messages);
+    Buffer b = {0};
+    Id latest = number(c.db, "SELECT coalesce(max(id),0) FROM messages WHERE channel_id=?", "i", c.channel);
+    Id revision = number(c.db, "SELECT revision FROM channels WHERE id=?", "i", c.channel);
+    buf(&b, "<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\">", latest, revision);
+    if (around)
+        buf(&b, "<button class=\"older\" type=\"button\" data-do=\"latest\">Jump to latest</button>");
+    Buffer cards[40] = {0};
+    size_t count = 0, payload = 0;
+    bool more = total > 40;
+    for (; count < total && count < 40; count++) {
+        message_card(&cards[count], c.db, json_object_array_get_idx(messages, count), &c);
+        if (cards[count].failed || payload + cards[count].len > 740000) {
+            more = true;
+            break;
+        }
+        payload += cards[count].len;
+    }
+    if (more && count) {
+        Json *oldest = json_object_array_get_idx(messages, count - 1);
+        buf(&b,
+            "<button class=\"older\" type=\"button\" data-before=\"%lld\" data-before-time=\"%lld\">Load "
+            "earlier messages</button>",
+            val(oldest, "id"), val(oldest, "created"));
+    }
+    if (!count && !before) {
+        buf(&b, "<div class=\"empty-thread\"><span>");
+        icon(&b, "chat");
+        buf(&b, "</span><h3>%s</h3><p>%s</p></div>",
+            thread ? "This message is unavailable" : "A new conversation",
+            thread ? "It may have been deleted or expired." : "Be the first to say hello.");
+    }
+    Id date = -1;
+    for (size_t i = count; i > 0; i--) {
+        Json *m = json_object_array_get_idx(messages, i - 1);
+        Id day = val(m, "created") / 86400;
+        if (!thread && day != date) {
+            buf(&b, "<div class=\"date-rule\"><span data-day=\"%lld\"></span></div>", val(m, "created"));
+            date = day;
+        }
+        buf(&b, "%s", cards[i - 1].data);
+    }
+    for (size_t i = 0; i < 40; i++)
+        clear(&cards[i]);
+    buf(&b, "</div>");
+    run_sql(c.db, "COMMIT", "");
+    if (!thread && latest && !before && !around)
+        run_sql(c.db,
+                "INSERT INTO channel_reads VALUES(?,?,?) ON CONFLICT(channel_id,user_id) DO UPDATE SET "
+                "last_id=max(last_id,excluded.last_id)",
+                "iii", c.channel, c.actor->id, latest);
+    sqlite3_close(c.db);
+    json_object_put(messages);
+    return html(r, &b, 200);
+}
+
+static bool belongs(Context *c, Id id)
+{
+    return id && number(c->db, "SELECT id FROM messages WHERE id=? AND channel_id=?", "ii", id, c->channel);
+}
+
+static Id insert_message(Context *c, const char *body, Id quote, Id thread, const char *nonce)
+{
+    if ((quote && !belongs(c, quote)) ||
+        (thread &&
+         (!belongs(c, thread) || number(c->db, "SELECT thread_id FROM messages WHERE id=?", "i", thread))))
+        return 0;
+    if (*nonce) {
+        Id existing = number(c->db, "SELECT id FROM messages WHERE channel_id=? AND user_id=? AND nonce=?",
+                             "iis", c->channel, c->actor->id, nonce);
+        if (existing)
+            return number(c->db,
+                          "SELECT id FROM messages WHERE id=? AND body=? AND coalesce(quote_id,0)=? AND "
+                          "coalesce(thread_id,0)=?",
+                          "isii", existing, body, quote, thread);
+    }
+    if (!run_sql(c->db,
+                 "INSERT INTO messages(channel_id,user_id,body,quote_id,thread_id,nonce) "
+                 "VALUES(?,?,?,nullif(?,0),nullif(?,0),nullif(?,''))",
+                 "iisiis", c->channel, c->actor->id, body, quote, thread, nonce))
+        return 0;
+    Id id = sqlite3_last_insert_rowid(c->db);
+    return message_delivery(c->db, c->workspace, id) ? id : 0;
+}
+
+bare_response *message_write(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, true) || !c.channel)
+        return problem(r, 404, "Channel unavailable.");
+    message_action_input payload;
+    if (message_action_input_bind(r, &payload) != BARE_OK) {
+        sqlite3_close(c.db);
+        return problem(r, 422, "Check the message fields and try again.");
+    }
+    const char *action = request_string(r, payload.action);
+    const char *body = request_string(r, payload.body);
+    Id id = payload.id, actor = c.actor->id;
+    bool success = false;
+    int error = 422;
+    if (!strcmp(action, "send")) {
+        const char *nonce = request_string(r, payload.nonce);
+        if (strlen(body) <= 32000 && strspn(body, " \r\n\t") != strlen(body) && strlen(nonce) <= 80) {
+            id = insert_message(&c, body, payload.quote, payload.thread, nonce);
+            success = id > 0;
+        }
+    } else if (belongs(&c, id)) {
+        Id author = number(c.db, "SELECT user_id FROM messages WHERE id=?", "i", id);
+        if (!strcmp(action, "edit") && author == actor && strlen(body) <= 32000 &&
+            strspn(body, " \r\n\t") != strlen(body)) {
+            success = run_sql(c.db, "UPDATE messages SET body=?,edited=unixepoch() WHERE id=?", "si", body, id);
+            if (success)
+                audit(c.db, c.workspace, actor, "message.edited", "");
+        } else if (!strcmp(action, "delete") && (author == actor || channel_manage(&c))) {
+            success = run_sql(c.db, "DELETE FROM messages WHERE id=?", "i", id);
+            if (success)
+                audit(c.db, c.workspace, actor, "message.deleted", "");
+        } else if (!strcmp(action, "reaction")) {
+            const char *emoji = request_string(r, payload.emoji);
+            if (name_ok(emoji, 32)) {
+                bool exists =
+                    number(c.db, "SELECT 1 FROM reactions WHERE message_id=? AND user_id=? AND emoji=?", "iis",
+                           id, actor, emoji);
+                success = run_sql(c.db,
+                                  exists ? "DELETE FROM reactions WHERE message_id=? AND user_id=? AND emoji=?"
+                                         : "INSERT INTO reactions VALUES(?,?,?)",
+                                  "iis", id, actor, emoji);
+                if (success)
+                    audit(c.db, c.workspace, actor, "message.reaction", "");
+            }
+        } else if (!strcmp(action, "save")) {
+            bool exists = number(c.db, "SELECT 1 FROM saved WHERE message_id=? AND user_id=?", "ii", id, actor);
+            success = run_sql(c.db,
+                              exists ? "DELETE FROM saved WHERE message_id=? AND user_id=?"
+                                     : "INSERT INTO saved VALUES(?,?)",
+                              "ii", id, actor);
+        } else
+            error = 403;
+    } else
+        error = 404;
+    success = success && run_sql(c.db, "COMMIT", "");
+    sqlite3_close(c.db);
+    if (!success)
+        return problem(r, error,
+                       error == 403 ? "You cannot modify this message." : "Check the message and try again.");
+    const message_id_output result = {.id = id};
+    return bare_json(r, &message_id_output_spec, &result);
+}
+
+static const char *media_type(const char *input)
+{
+    static const char *const types[] = {"audio/webm", "audio/ogg",  "audio/mp4", "audio/mpeg",
+                                        "audio/wav",  "video/webm", "video/mp4", "image/png",
+                                        "image/jpeg", "image/webp", "image/gif", "application/pdf"};
+    size_t len = strcspn(input, ";");
+    for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++)
+        if (len == strlen(types[i]) && !strncasecmp(input, types[i], len))
+            return types[i];
+    return "application/octet-stream";
+}
+
+static const char *media_caption(bare_request *r, const bare_multipart *parts, bool *valid)
+{
+    const bare_part *part = bare_multipart_field(parts, "caption");
+    if (!part)
+        return "";
+    size_t len = bare_part_size(part), read = 0;
+    if (!len)
+        return "";
+    char *text = len <= 3500 ? bare_request_alloc(r, len + 1) : NULL;
+    if (!text || bare_part_read(part, 0, text, len, &read) != BARE_OK || read != len || memchr(text, 0, len)) {
+        *valid = false;
+        return "";
+    }
+    text[len] = 0;
+    return text;
+}
+
+bare_response *media_write(bare_request *r)
+{
+    if (!bare_upload_size(r))
+        return problem(r, 422, "Choose a file up to 32 MiB.");
+    const char *header = request_string(r, bare_request_header(r, "Content-Type"));
+    const char *name = query(r, "name"), *caption = query(r, "caption"), *nonce = query(r, "nonce"),
+               *mime = media_type(header);
+    const bare_part *part = NULL;
+    bool valid = true;
+    if (!strncasecmp(header, "multipart/form-data", 19)) {
+        const bare_multipart *parts = NULL;
+        if (bare_multipart_parse(r, 2, &parts) != BARE_OK || !(part = bare_multipart_field(parts, "file")))
+            return problem(r, 422, "Choose a file to attach.");
+        name = request_string(r, bare_part_filename(part));
+        mime = media_type(request_string(r, bare_part_content_type(part)));
+        caption = media_caption(r, parts, &valid);
+    }
+    if (!valid || !name_ok(name, 240) || strlen(caption) > 3500 || strlen(nonce) > 80)
+        return problem(r, 422, "Check the filename and caption.");
+    size_t length = part ? bare_part_size(part) : bare_upload_size(r);
+    if (!length || length > MAX_MEDIA)
+        return problem(r, 422, "Choose a file up to 32 MiB.");
+    bare_str bytes = {0};
+    if (part) {
+        char *buffer = malloc(length);
+        size_t used = 0;
+        while (buffer && used < length) {
+            size_t n = 0;
+            if (bare_part_read(part, used, buffer + used, length - used, &n) != BARE_OK || !n)
+                break;
+            used += n;
+        }
+        if (used == length)
+            bytes = (bare_str){buffer, length};
+        else
+            free(buffer);
+    } else
+        bytes = read_upload(r);
+    if (!bytes.data)
+        return problem(r, 500, "The attachment could not be read.");
+    Context c;
+    if (!context_open(&c, r, true) || !c.channel) {
+        free((void *)bytes.data);
+        return problem(r, 404, "Channel unavailable.");
+    }
+    Id id = insert_message(&c, caption, integer(query(r, "quote")), integer(query(r, "thread")), nonce);
+    bool stored =
+        id && (number(c.db, "SELECT 1 FROM files WHERE message_id=? AND name=? AND mime=? AND size=?", "issi",
+                      id, name, mime, (Id)bytes.len) ||
+               (!number(c.db, "SELECT 1 FROM files WHERE message_id=?", "i", id) &&
+                run_sql(c.db, "INSERT INTO files(message_id,user_id,name,mime,size,data) VALUES(?,?,?,?,?,?)",
+                        "iissib", id, c.actor->id, name, mime, (Id)bytes.len, bytes)));
+    if (stored && !strcmp(query(r, "recording"), "1"))
+        audit(c.db, c.workspace, c.actor->id, "meeting.recording_saved", name);
+    stored = stored && run_sql(c.db, "COMMIT", "");
+    sqlite3_close(c.db);
+    free((void *)bytes.data);
+    if (!stored)
+        return problem(r, 422, "Unable to attach this file.");
+    Json *out = json_object_new_object();
+    add_int(out, "id", id);
+    return reply(r, out, 201);
+}
+
+bare_response *media_read(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false))
+        return problem(r, 404, "File unavailable.");
+    Id id = integer(param(r, "file"));
+    sqlite3_stmt *s = sql(c.db,
+                          "SELECT f.name,f.mime,f.size,f.data,m.channel_id FROM files f JOIN messages m ON "
+                          "m.id=f.message_id WHERE f.id=?",
+                          "i", id);
+    if (!s || sqlite3_step(s) != SQLITE_ROW ||
+        !channel_access(c.db, sqlite3_column_int64(s, 4), c.actor->id, NULL, NULL)) {
+        sqlite3_finalize(s);
+        sqlite3_close(c.db);
+        return problem(r, 404, "File unavailable.");
+    }
+    const char *mime = media_type(col(s, 1));
+    int fd = temporary_file();
+    if (fd < 0 || !write_bytes(fd, sqlite3_column_blob(s, 3), (size_t)sqlite3_column_int64(s, 2))) {
+        if (fd >= 0)
+            close(fd);
+        sqlite3_finalize(s);
+        sqlite3_close(c.db);
+        return problem(r, 500, "File could not be read.");
+    }
+    bool download =
+        *query(r, "download") || !strcmp(mime, "application/octet-stream") || !strcmp(mime, "application/pdf");
+    const bare_file_options options = {.content_type = mime, .attachment = download ? col(s, 0) : NULL};
+    bare_response *out = bare_file_reply(r, fd, &options);
+    bare_response_header(out, "X-Content-Type-Options", "nosniff");
+    sqlite3_finalize(s);
+    sqlite3_close(c.db);
+    return out;
+}

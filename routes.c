@@ -1,0 +1,174 @@
+#include "relay.h"
+#include "contracts.gen.h"
+#include "embedded.h"
+#include <string.h>
+
+#ifdef APP_HTML
+#include "relay_assets.h"
+#ifdef BARE_DEV
+#include "dev.h"
+
+app_dev_settings app_dev_config(const bare_request *r)
+{
+    const app_state *app = bare_request_app_context(r);
+    return (app_dev_settings){.directory = app->dev_directory, .secret = app->dev_secret};
+}
+#endif
+static bare_response *asset(bare_request *r)
+{
+    const char *name = param(r, "asset");
+    bare_str path = bare_request_path(r);
+    if (matching(path, "/sw.js"))
+        name = "sw.js";
+    if (matching(path, "/manifest.webmanifest"))
+        name = "manifest.webmanifest";
+    if (matching(path, "/offline"))
+        name = "offline.html";
+    for (size_t i = 0; i < relay_asset_count; i++) {
+        if (strcmp(name, relay_assets[i].name))
+            continue;
+        bare_response *out = bare_reply(r, 200, relay_assets[i].mime, relay_assets[i].data);
+        bare_response_header(out, "Cache-Control",
+                             !strcmp(name, "sw.js") ? "no-cache" : "public, max-age=3600");
+        bare_response_header(out, "X-Content-Type-Options", "nosniff");
+        return out;
+    }
+    return problem(r, 404, "Asset unavailable.");
+}
+
+static bare_response *css(bare_request *r)
+{
+#ifdef BARE_DEV
+    bare_str content = app_dev_css(r);
+#else
+    bare_str content = app_css;
+#endif
+    return bare_reply(r, 200, "text/css; charset=utf-8", content);
+}
+static bare_response *htmx(bare_request *r)
+{
+    return bare_reply(r, 200, "text/javascript; charset=utf-8", app_htmx);
+}
+static bare_response *alpine(bare_request *r)
+{
+    return bare_reply(r, 200, "text/javascript; charset=utf-8", app_alpine);
+}
+#endif
+
+static bare_response *before(bare_request *r, void *unused)
+{
+    (void)unused;
+    /* Public authentication transitions use JSON with an Origin or a trusted broker. */
+    if (bare_request_method(r) == BARE_POST &&
+        matching(bare_request_header(r, "Sec-Fetch-Site"), "cross-site") &&
+        !matching(bare_request_path(r), "/hooks/messages"))
+        return problem(r, 403, "Cross-site form submission denied.");
+    if (bare_request_cancelled(r))
+        return problem(r, 503, "The request was cancelled.");
+    return NULL;
+}
+
+static void headers(bare_request *r, bare_response *response, void *unused)
+{
+    (void)unused;
+    bare_response_header(response, "X-Content-Type-Options", "nosniff");
+    bare_response_header(response, "Referrer-Policy", "same-origin");
+    bare_response_header(response, "X-Frame-Options", "DENY");
+    bare_response_header(response, "Permissions-Policy",
+                         "camera=(self), microphone=(self), display-capture=(self)");
+    bare_response_header(
+        response, "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'self'; worker-src 'self'");
+    if (bare_request_actor(r))
+        bare_response_header(response, "Cache-Control", "private, no-store");
+}
+
+#define ROUTE(verb, url, access_mode, call)                                                                    \
+    {.method = verb, .path = url, .access = access_mode, .handler = call, .source = BARE_SOURCE}
+#define FILE_UPLOAD(url, call)                                                                                 \
+    {.method = BARE_POST,                                                                                      \
+     .path = url,                                                                                              \
+     .access = BARE_SESSION,                                                                                   \
+     .handler = call,                                                                                          \
+     .source = BARE_SOURCE,                                                                                    \
+     .spool_body = true,                                                                                       \
+     .spool_max_bytes = MAX_MEDIA + 8192}
+static const bare_route routes[] = {
+    {.method = BARE_GET,
+     .path = "/health/ready",
+     .access = BARE_PUBLIC,
+     .api = true,
+     .input = &empty_input_spec,
+     .output = &health_output_spec,
+     .handler = app_ready,
+     .source = BARE_SOURCE},
+    ROUTE(BARE_GET, "/openapi.json", BARE_PUBLIC, app_openapi),
+#ifdef APP_HTML
+    ROUTE(BARE_GET, "/", BARE_PUBLIC, home),
+    ROUTE(BARE_GET, "/login", BARE_PUBLIC, login_page),
+    ROUTE(BARE_GET, "/assets/app.css", BARE_PUBLIC, css),
+    ROUTE(BARE_GET, "/assets/htmx.js", BARE_PUBLIC, htmx),
+    ROUTE(BARE_GET, "/assets/alpine.js", BARE_PUBLIC, alpine),
+    ROUTE(BARE_GET, "/assets/relay/{asset}", BARE_PUBLIC, asset),
+    ROUTE(BARE_GET, "/sw.js", BARE_PUBLIC, asset),
+    ROUTE(BARE_GET, "/manifest.webmanifest", BARE_PUBLIC, asset),
+    ROUTE(BARE_GET, "/offline", BARE_PUBLIC, asset),
+#ifdef BARE_DEV
+    ROUTE(BARE_GET, "/__bare/reload.js", BARE_PUBLIC, app_dev_script),
+    ROUTE(BARE_GET, "/__bare/events", BARE_PUBLIC, app_dev_events),
+#endif
+#endif
+    ROUTE(BARE_GET, "/auth/sso", BARE_PUBLIC, sso),
+    ROUTE(BARE_POST, "/auth/signout", BARE_SESSION, signout),
+    ROUTE(BARE_POST, "/authenticate/{intent}", BARE_PUBLIC, auth_write),
+    ROUTE(BARE_GET, "/state", BARE_SESSION, state_view),
+    ROUTE(BARE_GET, "/w/{workspace}/state", BARE_SESSION, state_view),
+    ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/timeline", BARE_SESSION, timeline),
+    {.method = BARE_POST,
+     .path = "/w/{workspace}/c/{channel}/messages/{action}",
+     .access = BARE_SESSION,
+     .api = true,
+     .input = &message_action_input_spec,
+     .output = &message_id_output_spec,
+     .handler = message_write,
+     .source = BARE_SOURCE},
+    FILE_UPLOAD("/w/{workspace}/c/{channel}/media", media_write),
+    ROUTE(BARE_GET, "/files/{file}", BARE_SESSION, media_read),
+    ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
+    ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
+    ROUTE(BARE_POST, "/w/{workspace}/settings/{action}", BARE_SESSION, workspace_action),
+    ROUTE(BARE_GET, "/w/{workspace}/insights/{view}", BARE_SESSION, insights),
+    ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/insights/{view}", BARE_SESSION, insights),
+    ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/meeting/{action}", BARE_SESSION, room_action),
+    ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/meeting/{action}", BARE_SESSION, room_action),
+    FILE_UPLOAD("/w/{workspace}/import", archive_import),
+    ROUTE(BARE_GET, "/w/{workspace}/export", BARE_SESSION, archive_export),
+    ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/export", BARE_SESSION, archive_export),
+    {.method = BARE_POST,
+     .path = "/hooks/messages",
+     .access = BARE_PUBLIC,
+     .api = true,
+     .input = &hook_message_input_spec,
+     .output = &hook_message_output_spec,
+     .handler = webhook,
+     .source = BARE_SOURCE},
+};
+
+bare_app app_routes(app_state *state)
+{
+    static const bare_layer layer = {.before = before, .after = headers};
+    return (bare_app){.routes = routes,
+                      .route_count = sizeof(routes) / sizeof(*routes),
+                      .context = state,
+                      .public_origin = state->origin,
+                      .authorize = relay_authorize,
+#ifdef BARE_DEV
+                      .before = app_dev_prepare,
+#endif
+                      .on_error = relay_error,
+                      .layers = &layer,
+                      .layer_count = 1,
+                      .protect_session_writes = true};
+}

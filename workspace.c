@@ -1,0 +1,576 @@
+#include "relay.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static Id member(Context *c, Id id)
+{
+    return number(c->db, "SELECT user_id FROM members WHERE workspace_id=? AND user_id=?", "ii", c->workspace,
+                  id);
+}
+static bool is_guest(const Context *c) { return !strcmp(c->role, "guest"); }
+static bool editable_role(const char *role)
+{
+    return !strcmp(role, "admin") || !strcmp(role, "member") || !strcmp(role, "guest");
+}
+static bool theme(const char *value)
+{
+    return !strcmp(value, "violet") || !strcmp(value, "ocean") || !strcmp(value, "rose") ||
+           !strcmp(value, "forest");
+}
+static bool invite_email(const char *s)
+{
+    const char *at = strchr(s, '@');
+    return name_ok(s, 254) && at && at != s && at[1] && !strchr(at + 1, '@') && !strpbrk(s, " \t");
+}
+static bool choice(const char *action, const char *a, const char *b)
+{
+    return !strcmp(action, a) || !strcmp(action, b);
+}
+
+bare_response *workspace_action(bare_request *r)
+{
+    const char *action = param(r, "action");
+    Context c;
+    if (!context_open(&c, r, true))
+        return problem(r, 403, "Workspace access is required.");
+    if (!c.workspace) {
+        sqlite3_close(c.db);
+        return problem(r, 404, "Workspace unavailable.");
+    }
+    Json *p = read_json(bare_request_body(r)), *out = json_object_new_object();
+    const char *name = str(p, "name"), *role = str(p, "role"), *color = str(p, "color");
+    Id ws = c.workspace, actor = c.actor->id, id = val(p, "id"), user = val(p, "user"),
+       channel = val(p, "channel");
+    bool success = false, denied = false;
+    if (!strcmp(action, "channel")) {
+        const char *kind = flag(p, "private") ? "private" : "public";
+        denied = is_guest(&c);
+        if (!denied && slug_ok(name) && strlen(str(p, "topic")) <= 300 &&
+            run_sql(c.db, "INSERT INTO channels(workspace_id,name,topic,kind,created_by) VALUES(?,?,?,?,?)",
+                    "isssi", ws, name, str(p, "topic"), kind, actor)) {
+            id = sqlite3_last_insert_rowid(c.db);
+            success = run_sql(c.db, "INSERT INTO channel_members(channel_id,user_id,manager) VALUES(?,?,1)",
+                              "ii", id, actor);
+        }
+    } else if (!strcmp(action, "dm")) {
+        if (user > 0 && user != actor && member(&c, user)) {
+            char pair[52];
+            snprintf(pair, sizeof(pair), "%lld-%lld", actor < user ? actor : user, actor < user ? user : actor);
+            id = number(c.db, "SELECT id FROM channels WHERE workspace_id=? AND kind='dm' AND name=?", "is", ws,
+                        pair);
+            bool standard =
+                !is_guest(&c) &&
+                !number(c.db, "SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role='guest'", "ii",
+                        ws, user);
+            if (id && standard)
+                success =
+                    run_sql(c.db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?),(?,?)",
+                            "iiii", id, actor, id, user);
+            else if (id)
+                success =
+                    channel_access(c.db, id, actor, NULL, NULL) && channel_access(c.db, id, user, NULL, NULL);
+            else if (standard &&
+                     run_sql(c.db, "INSERT INTO channels(workspace_id,name,kind,created_by) VALUES(?,?,'dm',?)",
+                             "isi", ws, pair, actor)) {
+                id = sqlite3_last_insert_rowid(c.db);
+                success = run_sql(c.db, "INSERT INTO channel_members(channel_id,user_id) VALUES(?,?),(?,?)",
+                                  "iiii", id, actor, id, user);
+            } else
+                denied = true;
+        }
+    } else if (!strcmp(action, "section")) {
+        if (name_ok(name, 50)) {
+            if (id)
+                success =
+                    run_sql(c.db, "UPDATE sections SET name=? WHERE id=? AND workspace_id=? AND user_id=?",
+                            "siii", name, id, ws, actor) &&
+                    sqlite3_changes(c.db) > 0;
+            else if (run_sql(c.db,
+                             "INSERT INTO sections(workspace_id,user_id,name,position) "
+                             "SELECT ?,?,?,coalesce(max(position),0)+1 FROM sections WHERE workspace_id=? AND "
+                             "user_id=?",
+                             "iisii", ws, actor, name, ws, actor)) {
+                id = sqlite3_last_insert_rowid(c.db);
+                success = true;
+            }
+        }
+    } else if (!strcmp(action, "section-order")) {
+        Id direction = val(p, "direction");
+        Id current = number(c.db, "SELECT position FROM sections WHERE id=? AND workspace_id=? AND user_id=?",
+                            "iii", id, ws, actor);
+        if (current > 0 && (direction == -1 || direction == 1)) {
+            const char *neighbor = direction < 0 ? "SELECT id,position FROM sections WHERE workspace_id=? AND "
+                                                   "user_id=? AND position<? ORDER BY position DESC LIMIT 1"
+                                                 : "SELECT id,position FROM sections WHERE workspace_id=? AND "
+                                                   "user_id=? AND position>? ORDER BY position LIMIT 1";
+            sqlite3_stmt *target = sql(c.db, neighbor, "iii", ws, actor, current);
+            if (target && sqlite3_step(target) == SQLITE_ROW) {
+                Id other = sqlite3_column_int64(target, 0), next = sqlite3_column_int64(target, 1);
+                sqlite3_finalize(target);
+                target = NULL;
+                success = run_sql(
+                    c.db, "UPDATE sections SET position=CASE WHEN id=? THEN ? ELSE ? END WHERE id IN (?,?)",
+                    "iiiii", id, next, current, id, other);
+            }
+            sqlite3_finalize(target);
+        }
+    } else if (!strcmp(action, "section-delete")) {
+        success = run_sql(c.db, "DELETE FROM sections WHERE id=? AND workspace_id=? AND user_id=?", "iii", id,
+                          ws, actor) &&
+                  sqlite3_changes(c.db) > 0;
+    } else if (!strcmp(action, "place")) {
+        Id scope = 0;
+        if (channel_access(c.db, channel, actor, &scope, NULL) && scope == ws &&
+            (!id || number(c.db, "SELECT id FROM sections WHERE id=? AND workspace_id=? AND user_id=?", "iii",
+                           id, ws, actor))) {
+            success = run_sql(c.db,
+                              "DELETE FROM section_channels WHERE channel_id=? AND section_id IN "
+                              "(SELECT id FROM sections WHERE workspace_id=? AND user_id=?)",
+                              "iii", channel, ws, actor) &&
+                      (!id || run_sql(c.db, "INSERT INTO section_channels VALUES(?,?)", "ii", id, channel));
+        }
+    } else if (!strcmp(action, "profile")) {
+        if (name_ok(name, 80))
+            success = run_sql(c.db, "UPDATE users SET name=? WHERE id=?", "si", name, actor);
+    } else if (!strcmp(action, "invite")) {
+        denied = !admin(&c) || (!strcmp(role, "admin") && strcmp(c.role, "owner"));
+        const char *email = str(p, "email");
+        bool target =
+            !channel || number(c.db, "SELECT id FROM channels WHERE id=? AND workspace_id=? AND kind<>'dm'",
+                               "ii", channel, ws);
+        if (!denied && invite_email(email) && editable_role(role) && target &&
+            (strcmp(role, "guest") || channel)) {
+            char token[65], digest[65];
+            if (random_hex(token, 32)) {
+                sha(token, digest);
+                success = run_sql(c.db,
+                                  "INSERT INTO invitations(token,workspace_id,email,role,channel_id,expires) "
+                                  "VALUES(?,?,?,?,nullif(?,0),unixepoch()+604800)",
+                                  "sissi", digest, ws, email, role, channel);
+                if (success) {
+                    char link[96];
+                    snprintf(link, sizeof(link), "/login?invite=%s", token);
+                    add_text(out, "url", link);
+                }
+            }
+        }
+    } else if (choice(action, "role", "remove")) {
+        Id target = member(&c, user);
+        Id owner =
+            number(c.db, "SELECT user_id FROM members WHERE workspace_id=? AND user_id=? AND role='owner'",
+                   "ii", ws, user);
+        Id target_admin =
+            number(c.db, "SELECT user_id FROM members WHERE workspace_id=? AND user_id=? AND role='admin'",
+                   "ii", ws, user);
+        denied = !admin(&c) || owner || user == actor ||
+                 ((target_admin || !strcmp(role, "admin")) && strcmp(c.role, "owner"));
+        if (!denied && target) {
+            if (!strcmp(action, "role") && editable_role(role)) {
+                success = run_sql(c.db, "UPDATE members SET role=? WHERE workspace_id=? AND user_id=?", "sii",
+                                  role, ws, user);
+                if (success && !strcmp(role, "guest"))
+                    success = run_sql(c.db,
+                                      "DELETE FROM channel_members WHERE user_id=? AND channel_id IN "
+                                      "(SELECT id FROM channels WHERE workspace_id=? AND kind='dm')",
+                                      "ii", user, ws) &&
+                              run_sql(c.db,
+                                      "UPDATE channel_members SET manager=0 WHERE user_id=? AND channel_id IN "
+                                      "(SELECT id FROM channels WHERE workspace_id=?)",
+                                      "ii", user, ws);
+            } else if (!strcmp(action, "remove")) {
+                success =
+                    run_sql(c.db,
+                            "DELETE FROM channel_members WHERE user_id=? AND channel_id IN (SELECT id FROM "
+                            "channels WHERE workspace_id=?)",
+                            "ii", user, ws) &&
+                    run_sql(c.db,
+                            "DELETE FROM group_members WHERE user_id=? AND group_id IN (SELECT id FROM "
+                            "user_groups WHERE workspace_id=?)",
+                            "ii", user, ws) &&
+                    run_sql(c.db, "DELETE FROM members WHERE workspace_id=? AND user_id=?", "ii", ws, user);
+            }
+        }
+    } else if (choice(action, "group", "group-delete") || !strcmp(action, "group-member")) {
+        denied = !admin(&c);
+        if (!denied) {
+            if (!strcmp(action, "group") && slug_ok(name)) {
+                if (id)
+                    success = run_sql(c.db, "UPDATE user_groups SET name=? WHERE id=? AND workspace_id=?",
+                                      "sii", name, id, ws) &&
+                              sqlite3_changes(c.db) > 0;
+                else if (run_sql(c.db, "INSERT INTO user_groups(workspace_id,name) VALUES(?,?)", "is", ws,
+                                 name)) {
+                    id = sqlite3_last_insert_rowid(c.db);
+                    success = true;
+                }
+            } else if (!strcmp(action, "group-delete")) {
+                success =
+                    run_sql(c.db, "DELETE FROM user_groups WHERE id=? AND workspace_id=?", "ii", id, ws) &&
+                    sqlite3_changes(c.db) > 0;
+            } else if (!strcmp(action, "group-member") && member(&c, user) &&
+                       number(c.db, "SELECT id FROM user_groups WHERE workspace_id=? AND id=?", "ii", ws, id)) {
+                success = run_sql(c.db,
+                                  flag(p, "remove") ? "DELETE FROM group_members WHERE group_id=? AND user_id=?"
+                                                    : "INSERT OR IGNORE INTO group_members VALUES(?,?)",
+                                  "ii", id, user);
+            }
+        }
+    } else if (!strcmp(action, "retention")) {
+        Id days = val(p, "days");
+        denied = !admin(&c);
+        if (!denied && json_object_is_type(item(p, "days"), json_type_int) && days >= 0 && days <= 36500)
+            success = run_sql(c.db, "UPDATE workspaces SET retention=? WHERE id=?", "ii", days, ws);
+    } else if (!strcmp(action, "appearance")) {
+        denied = !admin(&c);
+        if (!denied && theme(color) && name_ok(name, 80))
+            success = run_sql(c.db, "UPDATE workspaces SET name=?,color=? WHERE id=?", "ssi", name, color, ws);
+    } else if (!strcmp(action, "workspace")) {
+        denied = strcmp(c.role, "owner") != 0;
+        char slug[17];
+        if (!denied && name_ok(name, 80) && random_hex(slug, 8) &&
+            run_sql(c.db,
+                    "INSERT INTO workspaces(org_id,name,slug) SELECT org_id,?,? FROM workspaces WHERE id=?",
+                    "ssi", name, slug, ws)) {
+            id = sqlite3_last_insert_rowid(c.db);
+            success = run_sql(c.db, "INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,'owner')", "ii",
+                              id, actor) &&
+                      run_sql(c.db,
+                              "INSERT INTO channels(workspace_id,name,topic,kind,created_by) "
+                              "VALUES(?,'general','A place for everyone.','public',?)",
+                              "ii", id, actor);
+            if (success)
+                audit(c.db, id, actor, "workspace.created", name);
+        }
+    } else if (!strcmp(action, "integration")) {
+        const char *kind = str(p, "kind"), *endpoint = str(p, "endpoint");
+        denied = !admin(&c);
+        if (!denied && name_ok(name, 80) &&
+            number(c.db, "SELECT id FROM channels WHERE id=? AND workspace_id=? AND kind<>'dm'", "ii", channel,
+                   ws) &&
+            (!strcmp(kind, "inbound") ||
+             (!strcmp(kind, "outbound") && strlen(endpoint) <= 1024 && !strncmp(endpoint, "https://", 8)))) {
+            char token[65], digest[65];
+            if (random_hex(token, 32)) {
+                sha(token, digest);
+                success = run_sql(
+                    c.db,
+                    "INSERT INTO integrations(workspace_id,channel_id,created_by,name,kind,token,endpoint) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    "iiissss", ws, channel, actor, name, kind, !strcmp(kind, "inbound") ? digest : token,
+                    !strcmp(kind, "inbound") ? "" : endpoint);
+                if (success) {
+                    id = sqlite3_last_insert_rowid(c.db);
+                    add_text(out, "token", token);
+                }
+            }
+        }
+    } else if (!strcmp(action, "integration-toggle")) {
+        denied = !admin(&c);
+        if (!denied)
+            success = run_sql(c.db, "UPDATE integrations SET enabled=? WHERE id=? AND workspace_id=?", "iii",
+                              (Id)flag(p, "enabled"), id, ws) &&
+                      sqlite3_changes(c.db) > 0;
+    }
+    if (success && strcmp(action, "dm") && strcmp(action, "profile") && strcmp(action, "place") &&
+        strncmp(action, "section", 7)) {
+        char event[80], detail[120];
+        snprintf(event, sizeof(event), "workspace.%s", action);
+        snprintf(detail, sizeof(detail), "%s%lld", *name ? name : "Reference ",
+                 *name ? (Id)0 : (user ? user : id));
+        if (*name)
+            snprintf(detail, sizeof(detail), "%s", name);
+        if (!strcmp(action, "invite"))
+            snprintf(detail, sizeof(detail), "Invitation for %s", str(p, "email"));
+        else if (!strcmp(action, "retention"))
+            snprintf(detail, sizeof(detail), "%lld days", val(p, "days"));
+        audit(c.db, ws, actor, event, detail);
+    }
+    if (success && !strcmp(action, "retention"))
+        retention(c.db, ws);
+    json_object_put(p);
+    success = success && run_sql(c.db, "COMMIT", "");
+    sqlite3_close(c.db);
+    if (!success) {
+        json_object_put(out);
+        return problem(r, denied ? 403 : 422,
+                       denied ? "Your role does not allow this action."
+                              : "Check the fields. The name or entry may already exist.");
+    }
+    add_int(out, "id", id);
+    return reply(r, out, 200);
+}
+
+bare_response *channel_action(bare_request *r)
+{
+    const char *action = param(r, "action");
+    bool read = !strcmp(action, "details");
+    Context c;
+    if (!context_open(&c, r, !read) || !c.channel)
+        return problem(r, 404, "Channel unavailable.");
+    if (read) {
+        Json *out = json_object_new_object();
+        add(out, "members",
+            rows(c.db,
+                 "SELECT u.id,u.name,u.initials,u.color,m.role,m.seen,cm.manager FROM channel_members cm JOIN "
+                 "users u ON u.id=cm.user_id "
+                 "JOIN members m ON m.user_id=u.id AND m.workspace_id=? WHERE cm.channel_id=? ORDER BY "
+                 "cm.manager DESC,u.name",
+                 "ii", c.workspace, c.channel));
+        add(out, "active",
+            rows(c.db, "SELECT id,mode,host,created FROM rooms WHERE channel_id=? AND ended IS NULL", "i",
+                 c.channel));
+        add(out, "recordings",
+            rows(c.db,
+                 "SELECT f.id,f.name,m.created FROM files f JOIN messages m ON m.id=f.message_id "
+                 "WHERE m.channel_id=? AND f.name LIKE 'Meeting recording %' ORDER BY f.id DESC LIMIT 20",
+                 "i", c.channel));
+        add_int(out, "can_manage", channel_manage(&c));
+        sqlite3_close(c.db);
+        return reply(r, out, 200);
+    }
+    Json *p = read_json(bare_request_body(r));
+    Id user = val(p, "user"), actor = c.actor->id, ch = c.channel;
+    const char *topic = str(p, "topic"), *name = str(p, "name");
+    bool success = false, denied = false;
+    bool regular = number(c.db, "SELECT id FROM channels WHERE id=? AND kind<>'dm'", "i", ch) > 0;
+    if (!strcmp(action, "join") && regular && !is_guest(&c)) {
+        success = run_sql(c.db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)", "ii",
+                          ch, actor);
+    } else {
+        denied = !regular || !channel_manage(&c);
+        if (!denied && !strcmp(action, "update") && slug_ok(name) && strlen(topic) <= 300) {
+            success = run_sql(c.db, "UPDATE channels SET name=?,topic=? WHERE id=?", "ssi", name, topic, ch);
+        } else if (!denied && !strcmp(action, "add") && member(&c, user)) {
+            success = run_sql(c.db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)",
+                              "ii", ch, user);
+        } else if (!denied && !strcmp(action, "manager") &&
+                   number(c.db,
+                          "SELECT user_id FROM members WHERE workspace_id=? AND user_id=? AND role<>'guest'",
+                          "ii", c.workspace, user)) {
+            success = run_sql(c.db,
+                              "INSERT INTO channel_members(channel_id,user_id,manager) VALUES(?,?,?) "
+                              "ON CONFLICT(channel_id,user_id) DO UPDATE SET manager=excluded.manager",
+                              "iii", ch, user, (Id)flag(p, "manager"));
+        } else if (!denied && !strcmp(action, "remove") && user != actor) {
+            success =
+                run_sql(c.db, "DELETE FROM channel_members WHERE channel_id=? AND user_id=?", "ii", ch, user);
+        }
+    }
+    if (success) {
+        char event[64], detail[100];
+        snprintf(event, sizeof(event), "channel.%s", action);
+        snprintf(detail, sizeof(detail), "Channel %lld; member %lld", ch, user);
+        audit(c.db, c.workspace, actor, event, detail);
+    }
+    json_object_put(p);
+    success = success && run_sql(c.db, "COMMIT", "");
+    sqlite3_close(c.db);
+    return success ? ok(r)
+                   : problem(r, denied ? 403 : 422,
+                             denied ? "A channel manager is required." : "Check the channel details.");
+}
+
+static void counts(Json *out, Context *c, Id since)
+{
+    Id ws = c->workspace, ch = c->channel;
+    add(out, "summary",
+        rows(c->db,
+             "SELECT (SELECT count(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE "
+             "c.workspace_id=?1 AND (?2=0 OR c.id=?2) AND m.created>=?3) messages,"
+             "(SELECT count(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.workspace_id=?1 "
+             "AND (?2=0 OR c.id=?2) AND m.thread_id IS NOT NULL AND m.created>=?3) replies,"
+             "(SELECT count(*) FROM reactions rx JOIN messages m ON m.id=rx.message_id JOIN channels c ON "
+             "c.id=m.channel_id WHERE c.workspace_id=?1 AND (?2=0 OR c.id=?2) AND m.created>=?3) reactions,"
+             "(SELECT count(*) FROM files f JOIN messages m ON m.id=f.message_id JOIN channels c ON "
+             "c.id=m.channel_id WHERE c.workspace_id=?1 AND (?2=0 OR c.id=?2) AND m.created>=?3) shared_files,"
+             "(SELECT count(DISTINCT p.user_id) FROM participants p JOIN rooms r ON r.id=p.room_id JOIN "
+             "channels c ON c.id=r.channel_id WHERE c.workspace_id=?1 AND (?2=0 OR c.id=?2) AND p.joined>=?3) "
+             "attendees,"
+             "(SELECT coalesce(sum(r.ended-r.created),0) FROM rooms r JOIN channels c ON c.id=r.channel_id "
+             "WHERE c.workspace_id=?1 AND (?2=0 OR c.id=?2) AND r.created>=?3 AND r.ended IS NOT NULL) "
+             "call_seconds,"
+             "(SELECT count(DISTINCT m.user_id) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE "
+             "c.workspace_id=?1 AND (?2=0 OR c.id=?2) AND m.created>=?3) authors,"
+             "(SELECT count(*) FROM channels WHERE workspace_id=?1 AND kind<>'dm') channels,"
+             "(SELECT count(*) FROM members WHERE workspace_id=?1 AND role<>'guest') seats,"
+             "(SELECT count(*) FROM members WHERE workspace_id=?1 AND role='guest') guests,"
+             "(SELECT count(*) FROM rooms r JOIN channels c ON c.id=r.channel_id WHERE c.workspace_id=?1 AND "
+             "(?2=0 OR c.id=?2) AND r.created>=?3) meetings,"
+             "(SELECT coalesce(sum(f.size),0) FROM files f JOIN messages m ON m.id=f.message_id JOIN channels "
+             "c ON c.id=m.channel_id WHERE c.workspace_id=?1 AND (?2=0 OR c.id=?2)) bytes,"
+             "(SELECT coalesce(sum(length(CAST(m.body AS BLOB))),0) FROM messages m JOIN channels c ON "
+             "c.id=m.channel_id WHERE c.workspace_id=?1 AND (?2=0 OR c.id=?2)) text_bytes",
+             "iii", ws, ch, since));
+    add(out, "activity",
+        rows(c->db,
+             "SELECT date(m.created,'unixepoch') day,count(*) messages,count(DISTINCT m.user_id) authors "
+             "FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.workspace_id=? AND (?=0 OR c.id=?) "
+             "AND m.created>=? "
+             "GROUP BY day ORDER BY day",
+             "iiii", ws, ch, ch, since));
+    if (!ch)
+        add(out, "channels",
+            rows(c->db,
+                 "SELECT c.id,c.name,c.kind,count(m.id) messages,count(DISTINCT m.user_id) authors FROM "
+                 "channels c "
+                 "LEFT JOIN messages m ON m.channel_id=c.id AND m.created>=? WHERE c.workspace_id=? AND "
+                 "c.kind<>'dm' "
+                 "GROUP BY c.id ORDER BY messages DESC,c.name LIMIT 20",
+                 "ii", since, ws));
+    if (!ch)
+        add(out, "people",
+            rows(c->db,
+                 "SELECT u.id,u.name,mem.role,"
+                 "(SELECT count(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE "
+                 "c.workspace_id=?1 AND m.user_id=u.id) messages,"
+                 "(SELECT coalesce(sum(length(CAST(m.body AS BLOB))),0) FROM messages m JOIN channels c ON "
+                 "c.id=m.channel_id WHERE c.workspace_id=?1 AND m.user_id=u.id) text_bytes,"
+                 "(SELECT coalesce(sum(f.size),0) FROM files f JOIN messages m ON m.id=f.message_id JOIN "
+                 "channels c ON c.id=m.channel_id WHERE c.workspace_id=?1 AND f.user_id=u.id) bytes "
+                 "FROM members mem JOIN users u ON u.id=mem.user_id WHERE mem.workspace_id=?1 ORDER BY bytes "
+                 "DESC,u.name",
+                 "i", ws));
+    else
+        add(out, "people",
+            rows(c->db,
+                 "SELECT coalesce(u.name,m.original_author,'Former teammate') name,count(*) "
+                 "messages,max(m.created) last "
+                 "FROM messages m LEFT JOIN users u ON u.id=m.user_id WHERE m.channel_id=? AND m.created>=? "
+                 "GROUP BY u.id,m.original_author "
+                 "ORDER BY messages DESC,name LIMIT 20",
+                 "ii", ch, since));
+}
+
+bare_response *insights(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false) || !c.workspace)
+        return problem(r, 403, "Workspace access is required.");
+    const char *view = param(r, "view");
+    Id ws = c.workspace, actor = c.actor->id;
+    bool permitted = admin(&c);
+    Json *out = json_object_new_object();
+    if (choice(view, "search", "saved") || !strcmp(view, "threads")) {
+        const char *needle = query(r, "q");
+        Id before = integer(query(r, "before"));
+        Id mode = !strcmp(view, "saved") ? 1 : !strcmp(view, "threads") ? 2 : 0;
+        if (strlen(needle) > 240)
+            needle = "";
+        add(out, "messages",
+            rows(c.db,
+                 "SELECT "
+                 "m.id,m.channel_id,m.thread_id,m.body,m.created,coalesce(u.name,m.original_author,'Former "
+                 "teammate') author,"
+                 "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE c.name END channel "
+                 "FROM messages m JOIN channels c ON c.id=m.channel_id LEFT JOIN users u ON u.id=m.user_id "
+                 "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 WHERE c.workspace_id=?2 "
+                 "AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?3<>'guest') OR (c.kind='private' AND ?3 "
+                 "IN('owner','admin'))) "
+                 "AND (?4<>1 OR EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?1)) AND "
+                 "(?4<>2 OR (m.thread_id IS NULL AND EXISTS(SELECT 1 FROM messages t WHERE t.thread_id=m.id "
+                 "AND (m.user_id=?1 OR t.user_id=?1)))) "
+                 "AND (?4<>0 OR (?5<>'' AND (instr(lower(m.body),lower(?5))>0 OR "
+                 "instr(lower(coalesce(u.name,m.original_author,'')),lower(?5))>0))) "
+                 "AND m.id<?6 ORDER BY m.id DESC LIMIT 40",
+                 "iisisi", actor, ws, c.role, mode, needle, before ? before : (Id)9223372036854775807LL));
+    } else if (!strcmp(view, "channel") && c.channel && channel_manage(&c)) {
+        Id days = integer(query(r, "days"));
+        if (days != 7 && days != 90)
+            days = 30;
+        counts(out, &c, number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days));
+    } else if (!strcmp(view, "workspace") && permitted) {
+        Id days = integer(query(r, "days"));
+        if (days != 7 && days != 90)
+            days = 30;
+        counts(out, &c, number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days));
+    } else if (!strcmp(view, "organization") && permitted) {
+        Id org = number(c.db, "SELECT org_id FROM workspaces WHERE id=?", "i", ws),
+           days = integer(query(r, "days"));
+        if (days != 7 && days != 90)
+            days = 30;
+        Id since = number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days);
+        add(out, "workspaces",
+            rows(c.db,
+                 "SELECT w.id,w.name,"
+                 "(SELECT count(*) FROM members mem WHERE mem.workspace_id=w.id AND mem.role<>'guest') seats,"
+                 "(SELECT count(*) FROM channels c WHERE c.workspace_id=w.id AND c.kind<>'dm') channels,"
+                 "(SELECT count(*) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE "
+                 "c.workspace_id=w.id AND m.created>=?1) messages,"
+                 "(SELECT count(DISTINCT m.user_id) FROM messages m JOIN channels c ON c.id=m.channel_id WHERE "
+                 "c.workspace_id=w.id AND m.created>=?1) authors,"
+                 "(SELECT coalesce(sum(f.size),0) FROM files f JOIN messages m ON m.id=f.message_id JOIN "
+                 "channels c ON c.id=m.channel_id WHERE c.workspace_id=w.id) bytes,"
+                 "(SELECT coalesce(sum(length(CAST(m.body AS BLOB))),0) FROM messages m JOIN channels c ON "
+                 "c.id=m.channel_id WHERE c.workspace_id=w.id) text_bytes,"
+                 "(SELECT count(*) FROM rooms r JOIN channels c ON c.id=r.channel_id WHERE c.workspace_id=w.id "
+                 "AND r.created>=?1) meetings "
+                 "FROM workspaces w JOIN members own ON own.workspace_id=w.id AND own.user_id=?2 AND own.role "
+                 "IN('owner','admin') "
+                 "WHERE w.org_id=?3 ORDER BY w.name",
+                 "iii", since, actor, org));
+        add(out, "totals",
+            rows(c.db,
+                 "WITH scope AS (SELECT w.id FROM workspaces w JOIN members my ON my.workspace_id=w.id WHERE "
+                 "w.org_id=?1 AND my.user_id=?2 "
+                 "AND my.role IN('owner','admin')), activity AS (SELECT m.user_id,m.created FROM messages m "
+                 "JOIN channels c ON c.id=m.channel_id "
+                 "JOIN scope s ON s.id=c.workspace_id WHERE m.created>=?3) "
+                 "SELECT (SELECT count(*) FROM scope) workspaces,(SELECT count(DISTINCT m.user_id) FROM "
+                 "members m JOIN scope s ON s.id=m.workspace_id "
+                 "WHERE m.role<>'guest') unique_seats,(SELECT count(DISTINCT user_id) FROM activity) "
+                 "active_authors",
+                 "iii", org, actor, since));
+        add(out, "activity",
+            rows(c.db,
+                 "SELECT date(m.created,'unixepoch') day,count(*) messages,count(DISTINCT m.user_id) authors "
+                 "FROM workspaces w JOIN members own ON own.workspace_id=w.id AND own.user_id=?2 AND own.role "
+                 "IN('owner','admin') "
+                 "JOIN channels c ON c.workspace_id=w.id JOIN messages m ON m.channel_id=c.id "
+                 "WHERE w.org_id=?1 AND m.created>=?3 GROUP BY day ORDER BY day",
+                 "iii", org, actor, since));
+    } else if (!strcmp(view, "audit") && permitted) {
+        Id before = integer(query(r, "before"));
+        add(out, "events",
+            rows(c.db,
+                 "SELECT a.id,a.created,a.action,a.detail,coalesce(u.name,'System') actor FROM audit a LEFT "
+                 "JOIN users u ON u.id=a.actor "
+                 "WHERE a.workspace_id=? AND a.id<? ORDER BY a.id DESC LIMIT 60",
+                 "ii", ws, before ? before : (Id)9223372036854775807LL));
+    } else if (!strcmp(view, "settings") && permitted) {
+        add(out, "workspace", rows(c.db, "SELECT id,name,color,retention FROM workspaces WHERE id=?", "i", ws));
+        add(out, "members",
+            rows(c.db,
+                 "SELECT u.id,u.name,u.email,u.initials,u.color,m.role,m.seen FROM members m JOIN users u ON "
+                 "u.id=m.user_id WHERE m.workspace_id=? ORDER BY u.name",
+                 "i", ws));
+        add(out, "groups",
+            rows(c.db,
+                 "SELECT g.id,g.name,m.user_id,u.name member FROM user_groups g LEFT JOIN group_members m ON "
+                 "m.group_id=g.id "
+                 "LEFT JOIN users u ON u.id=m.user_id WHERE g.workspace_id=? ORDER BY g.name,u.name",
+                 "i", ws));
+        add(out, "integrations",
+            rows(c.db,
+                 "SELECT i.id,i.name,i.kind,i.endpoint,i.enabled,i.channel_id,c.name channel,"
+                 "(SELECT count(*) FROM deliveries d WHERE d.integration_id=i.id AND d.status='delivered') "
+                 "delivered,"
+                 "(SELECT count(*) FROM deliveries d WHERE d.integration_id=i.id AND d.status='failed') failed "
+                 "FROM integrations i JOIN channels c ON c.id=i.channel_id WHERE i.workspace_id=? ORDER BY "
+                 "i.id DESC",
+                 "i", ws));
+        add(out, "invitations",
+            rows(c.db,
+                 "SELECT email,role,expires FROM invitations WHERE workspace_id=? AND expires>unixepoch() AND "
+                 "accepted IS NULL "
+                 "ORDER BY expires DESC",
+                 "i", ws));
+        add_int(out, "sso", getenv("RELAY_SSO_KEY") && strlen(getenv("RELAY_SSO_KEY")) >= 32);
+    } else {
+        json_object_put(out);
+        sqlite3_close(c.db);
+        return problem(r, 403, "This view requires permission.");
+    }
+    sqlite3_close(c.db);
+    return reply(r, out, 200);
+}

@@ -1,0 +1,92 @@
+#ifndef RELAY_H
+#define RELAY_H
+#include "app.h"
+#include "bare_html.h"
+#include "bare_session.h"
+#include "bare_files.h"
+#include <json-c/json.h>
+#include <sqlite3.h>
+
+#define MAX_MEDIA (32 * 1024 * 1024)
+typedef long long Id;
+typedef json_object Json;
+typedef struct {
+    Id id;
+    char csrf[65];
+    bool demo;
+} Actor;
+typedef struct {
+    sqlite3 *db;
+    bare_request *req;
+    const Actor *actor;
+    Id workspace, channel;
+    const char *role;
+} Context;
+typedef struct {
+    char *data;
+    size_t len, cap;
+    bool failed;
+} Buffer;
+
+int temporary_file(void);
+bool write_bytes(int, const char *, size_t);
+bare_str read_upload(bare_request *);
+sqlite3 *relay_db(const app_state *);
+bool run_sql(sqlite3 *, const char *, const char *, ...);
+sqlite3_stmt *sql(sqlite3 *, const char *, const char *, ...);
+Id number(sqlite3 *, const char *, const char *, ...);
+const char *col(sqlite3_stmt *, int);
+Json *rows(sqlite3 *, const char *, const char *, ...);
+void add(Json *, const char *, Json *);
+void add_text(Json *, const char *, const char *);
+void add_int(Json *, const char *, Id);
+Json *item(Json *, const char *);
+const char *str(Json *, const char *);
+Id val(Json *, const char *);
+bool flag(Json *, const char *);
+Json *read_json(bare_str);
+char *request_string(bare_request *, bare_str);
+const char *query(bare_request *, const char *);
+const char *param(bare_request *, const char *);
+Id integer(const char *);
+bool matching(bare_str, const char *);
+bool random_hex(char *, size_t);
+void sha(const char *, char *);
+bool name_ok(const char *, size_t);
+bool slug_ok(const char *);
+void buf(Buffer *, const char *, ...);
+void escape(Buffer *, const char *);
+void clear(Buffer *);
+bare_response *html(bare_request *, Buffer *, int);
+bare_response *reply(bare_request *, Json *, int);
+bare_response *problem(bare_request *, int, const char *);
+bare_response *ok(bare_request *);
+bool context_open(Context *, bare_request *, bool);
+bool channel_access(sqlite3 *, Id, Id, Id *, const char **);
+bool channel_manage(const Context *);
+bool admin(const Context *);
+void audit(sqlite3 *, Id, Id, const char *, const char *);
+void retention(sqlite3 *, Id);
+bool message_delivery(sqlite3 *, Id, Id);
+void *relay_maintenance(void *);
+bare_status relay_authorize(bare_request *, bare_access);
+bare_response *relay_error(bare_request *, bare_status);
+bare_response *home(bare_request *);
+bare_response *login_page(bare_request *);
+bare_response *auth_write(bare_request *);
+bare_response *sso(bare_request *);
+bare_response *signout(bare_request *);
+bare_response *state_view(bare_request *);
+bare_response *timeline(bare_request *);
+bare_response *message_write(bare_request *);
+bare_response *media_write(bare_request *);
+bare_response *media_read(bare_request *);
+bare_response *workspace_action(bare_request *);
+bare_response *channel_action(bare_request *);
+bare_response *insights(bare_request *);
+bare_response *room_action(bare_request *);
+bare_response *archive_import(bare_request *);
+bare_response *archive_export(bare_request *);
+bare_response *webhook(bare_request *);
+bare_status relay_seed(const app_state *);
+#endif
