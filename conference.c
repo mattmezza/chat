@@ -57,6 +57,11 @@ bare_response *room_action(bare_request *r)
     Context c;
     if (!context_open(&c, r, !polling) || !c.channel)
         return problem(r, 404, "Meeting unavailable.");
+    if ((!strcmp(action, "start") || !strcmp(action, "join")) &&
+        number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
+        sqlite3_close(c.db);
+        return problem(r, 409, "This channel is archived.");
+    }
     Json *p = polling ? NULL : read_json(bare_request_body(r));
     const char *room = polling ? query(r, "room") : str(p, "room"),
                *peer = polling ? query(r, "peer") : str(p, "peer");

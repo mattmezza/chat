@@ -42,7 +42,7 @@ bare_response *webhook(bare_request *r)
     }
     sqlite3_stmt *s = sql(db,
                           "SELECT workspace_id,channel_id,name,id FROM integrations WHERE kind='inbound' AND "
-                          "token=? AND enabled=1",
+                          "token=? AND enabled=1 AND EXISTS(SELECT 1 FROM channels WHERE id=channel_id AND archived IS NULL)",
                           "s", digest);
     bool valid = s && sqlite3_step(s) == SQLITE_ROW;
     Id ws = valid ? sqlite3_column_int64(s, 0) : 0, channel = valid ? sqlite3_column_int64(s, 1) : 0;
@@ -187,9 +187,11 @@ static void deliver(sqlite3 *db)
 void *chat_maintenance(void *app)
 {
     /* Cancellation is limited to the wait between batches of operations. */
+    const app_state *state = app;
     unsigned tick = 0;
     for (;;) {
         pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+        chat_jobs(state);
         sqlite3 *db = chat_db(app);
         if (db) {
             deliver(db);

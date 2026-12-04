@@ -412,7 +412,26 @@ bare_response *channel_action(bare_request *r)
     const char *topic = str(p, "topic"), *name = str(p, "name");
     bool success = false, denied = false;
     bool regular = number(c.db, "SELECT id FROM channels WHERE id=? AND kind<>'dm'", "i", ch) > 0;
-    if (!strcmp(action, "convert")) {
+    bool archived = number(c.db, "SELECT archived FROM channels WHERE id=?", "i", ch) != 0;
+    if ((!strcmp(action, "hide") || !strcmp(action, "restore")) && !regular) {
+        success = !strcmp(action, "restore")
+            ? run_sql(c.db, "DELETE FROM hidden_dms WHERE channel_id=? AND user_id=?", "ii", ch, actor)
+            : run_sql(c.db, "INSERT OR REPLACE INTO hidden_dms SELECT ?,?,coalesce(max(id),0) "
+                      "FROM messages WHERE channel_id=?", "iii", ch, actor);
+    } else if (!strcmp(action, "archive") || !strcmp(action, "restore") || !strcmp(action, "delete")) {
+        denied = !regular || !channel_manage(&c) || (!strcmp(action, "delete") && !admin(&c));
+        if (!denied) {
+            if (!strcmp(action, "delete"))
+                success = archived && run_sql(c.db, "DELETE FROM channels WHERE id=?", "i", ch);
+            else
+                success = run_sql(c.db, "UPDATE channels SET archived=CASE WHEN ? THEN unixepoch() ELSE NULL END,"
+                                  "revision=revision+1 WHERE id=?", "ii", (Id)!strcmp(action, "archive"), ch);
+        }
+    } else if (archived) {
+        sqlite3_close(c.db);
+        json_object_put(p);
+        return problem(r, 409, "Restore the channel before changing it.");
+    } else if (!strcmp(action, "convert")) {
         denied = regular || is_guest(&c) ||
                  number(c.db, "SELECT count(*) FROM channel_members WHERE channel_id=?", "i", ch) < 3;
         const char *notice = "This group message was converted to a private channel. New members can see its history.";

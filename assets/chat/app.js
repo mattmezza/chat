@@ -772,7 +772,7 @@ async function afterWrite(channel = state.channel) {
 }
 async function upload(file, options = {}) {
   if (!file?.size) return;
-  if (file.size > 32 * 1024 * 1024) throw Error("This file is over 32 MiB.");
+  if (file.size > state.data.upload_max) throw Error(`The upload limit is ${(state.data.upload_max / 1048576).toFixed(1)} MiB.`);
   const channel = options.channel || state.channel;
   const args = new URLSearchParams({ nonce: nonce() });
   const form = new FormData();

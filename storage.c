@@ -18,7 +18,7 @@ bool storage_open(app_state *app)
         return false;
     const char *endpoint = value("CHAT_S3_ENDPOINT"), *local = value("CHAT_BLOB_DIR");
     if (local && ((mkdir(local, 0700) && errno != EEXIST) ||
-                  bare_local_blobs_open(local, MAX_MEDIA, &app->local_blobs) != BARE_OK))
+                  bare_local_blobs_open(local, MAX_UPLOAD_BYTES, &app->local_blobs) != BARE_OK))
         goto bad;
     if (app->local_blobs)
         app->local = bare_local_blobs_interface(app->local_blobs);
@@ -29,7 +29,7 @@ bool storage_open(app_state *app)
                            .password = value("CHAT_S3_SECRET_KEY"), .ca_file = value("CHAT_S3_CA_FILE"),
                            .timeout_ms = 15000},
             .region = region ? region : "us-east-1",
-            .max_bytes = MAX_MEDIA,
+            .max_bytes = MAX_UPLOAD_BYTES,
         };
         if (endpoint[strlen(endpoint) - 1] == '/' || bare_curl_s3(&app->s3_options, &app->s3) != BARE_OK)
             goto bad;

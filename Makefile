@@ -26,7 +26,7 @@ override LDLIBS += $(shell $(PKG_CONFIG) $(if $(filter -static,$(LDFLAGS)),--sta
 BARE_LIB_DIR ?= $(BUILD)/libbare
 BARE_LIB = $(BARE_LIB_DIR)/libbare.a
 LIB_PROFILE = api
-OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o seed.o chat.o workspace.o members.o storage.o conference.o integrations.o archive.o)
+OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o seed.o chat.o workspace.o members.o storage.o conference.o integrations.o archive.o jobs.o)
 override CPPFLAGS += -DCHAT_VERSION='"$(VERSION)"' -DAPP_STARTER='"$(STARTER)"'
 ifeq ($(DATABASE),1)
 override CPPFLAGS += -DAPP_DATABASE

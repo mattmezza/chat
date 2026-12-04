@@ -112,7 +112,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
     Id a = c->actor->id;
     return rows(
             c->db,
-            "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.name AS slug,"
+            "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.name AS slug,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
             "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT u2.name person FROM channel_members x "
             "JOIN users u2 ON u2.id=x.user_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
@@ -132,10 +132,12 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "o.user_id<>?) "
             "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN members m2 ON m2.workspace_id=c.workspace_id "
             "AND m2.user_id=u.id "
-            "WHERE c.workspace_id=? AND c.id>? AND (?=0 OR c.id=?) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
+            "WHERE c.workspace_id=? AND c.id>? AND (?=0 OR c.id=?) AND " 
+            "(?<>0 OR (c.archived IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id " 
+            "AND h.user_id=cm.user_id AND h.last_message>=coalesce((SELECT max(id) FROM messages WHERE channel_id=c.id),0)))) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
             "OR "
             "(c.kind='private' AND c.members_only=0 AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT ?",
-            "iiiiiiiiissi", only, a, a, a, a, c->workspace, after, only, only, c->role, c->role, limit);
+            "iiiiiiiiiissi", only, a, a, a, a, c->workspace, after, only, only, only, c->role, c->role, limit);
 }
 
 #ifdef APP_HTML
@@ -451,9 +453,10 @@ static bool belongs(Context *c, Id id)
     return id && number(c->db, "SELECT id FROM messages WHERE id=? AND channel_id=?", "ii", id, c->channel);
 }
 
-static Id insert_message(Context *c, const char *body, Id quote, Id thread, const char *nonce)
+Id insert_message(Context *c, const char *body, Id quote, Id thread, const char *nonce)
 {
-    if ((quote && !belongs(c, quote)) ||
+    if (number(c->db, "SELECT archived FROM channels WHERE id=?", "i", c->channel) ||
+        (quote && !belongs(c, quote)) ||
         (thread &&
          (!belongs(c, thread) || number(c->db, "SELECT thread_id FROM messages WHERE id=?", "i", thread))))
         return 0;
@@ -490,6 +493,11 @@ bare_response *message_write(bare_request *r)
     Id id = payload.id, actor = c.actor->id;
     bool success = false;
     int error = 422;
+    if ((!strcmp(action, "send") || !strcmp(action, "edit")) &&
+        number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
+        sqlite3_close(c.db);
+        return problem(r, 409, "This channel is archived.");
+    }
     if (!strcmp(action, "send")) {
         const char *nonce = request_string(r, payload.nonce);
         if (strlen(body) <= 32000 && strspn(body, " \r\n\t") != strlen(body) && strlen(nonce) <= 80) {
@@ -593,6 +601,10 @@ bare_response *media_write(bare_request *r)
     Context c;
     if (!context_open(&c, r, false) || !c.channel)
         return problem(r, 404, "Channel unavailable.");
+    if (number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
+        sqlite3_close(c.db);
+        return problem(r, 409, "This channel is archived.");
+    }
     Id quote = integer(query(r, "quote")), thread = integer(query(r, "thread"));
     const app_state *app = bare_request_app_context(r);
     Id id = *nonce ? number(c.db,
