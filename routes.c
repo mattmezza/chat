@@ -97,8 +97,7 @@ static void headers(bare_request *r, bare_response *response, void *unused)
      .access = BARE_SESSION,                                                                                   \
      .handler = call,                                                                                          \
      .source = BARE_SOURCE,                                                                                    \
-     .spool_body = true,                                                                                       \
-     .spool_max_bytes = MAX_MEDIA + 8192}
+     .spool_body = true}
 static const bare_route routes[] = {
     {.method = BARE_GET,
      .path = "/health/ready",

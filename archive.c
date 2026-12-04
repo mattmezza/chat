@@ -9,7 +9,7 @@
 
 static char *read_entry(struct archive *a, size_t len)
 {
-    if (!len || len > MAX_MEDIA)
+    if (!len || len > MAX_IMPORT_ENTRY)
         return NULL;
     char *data = malloc(len);
     if (!data)
@@ -265,7 +265,7 @@ bare_response *archive_import(bare_request *r)
     bare_str upload = read_upload(r);
     if (!upload.data) {
         sqlite3_close(c.db);
-        return problem(r, 422, "Choose a Slack export ZIP up to 32 MiB.");
+        return problem(r, 422, "Choose a Slack export ZIP within the server upload limit.");
     }
     Json *users = json_object_new_object(), *channels = json_object_new_object();
     bool success =
@@ -297,7 +297,7 @@ bare_response *archive_import(bare_request *r)
             if ((!pass && !metadata) || (pass && !dated))
                 continue;
             la_int64_t size = archive_entry_size(entry);
-            if (size < 1 || size > MAX_MEDIA || (uncompressed += (size_t)size) > 256 * 1024 * 1024) {
+            if (size < 1 || size > MAX_IMPORT_ENTRY || (uncompressed += (size_t)size) > 256 * 1024 * 1024) {
                 success = false;
                 break;
             }

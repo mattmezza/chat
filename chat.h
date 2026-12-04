@@ -7,7 +7,10 @@
 #include <json-c/json.h>
 #include <sqlite3.h>
 
-#define MAX_MEDIA (32 * 1024 * 1024)
+#define DEFAULT_UPLOAD_BYTES (32U * 1024 * 1024)
+#define MAX_UPLOAD_BYTES (64U * 1024 * 1024 - 8192)
+#define MAX_IMPORT_ENTRY (32U * 1024 * 1024)
+size_t upload_limit(const app_state *);
 typedef long long Id;
 typedef json_object Json;
 typedef struct {

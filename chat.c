@@ -165,6 +165,7 @@ bare_response *state_view(bare_request *r)
         add(out, "me", json_object_get(json_object_array_get_idx(me, 0)));
         json_object_put(me);
         add_int(out, "demo", c.actor->demo);
+        add_int(out, "upload_max", (Id)upload_limit(bare_request_app_context(r)));
         add(out, "workspaces",
             rows(c.db,
                  "SELECT w.id,w.org_id,w.name,w.color,m.role FROM workspaces w "
@@ -570,7 +571,7 @@ static const char *media_caption(bare_request *r, const bare_multipart *parts, b
 bare_response *media_write(bare_request *r)
 {
     if (!bare_upload_size(r))
-        return problem(r, 422, "Choose a file up to 32 MiB.");
+        return problem(r, 422, "Choose a file within the server upload limit.");
     const char *header = request_string(r, bare_request_header(r, "Content-Type"));
     const char *name = query(r, "name"), *caption = query(r, "caption"), *nonce = query(r, "nonce"),
                *mime = media_type(header);
@@ -587,8 +588,8 @@ bare_response *media_write(bare_request *r)
     if (!valid || !name_ok(name, 240) || strlen(caption) > 3500 || strlen(nonce) > 80)
         return problem(r, 422, "Check the filename and caption.");
     size_t length = part ? bare_part_size(part) : bare_upload_size(r);
-    if (!length || length > MAX_MEDIA)
-        return problem(r, 422, "Choose a file up to 32 MiB.");
+    if (!length || length > upload_limit(bare_request_app_context(r)))
+        return problem(r, 413, "This file exceeds the server upload limit.");
     Context c;
     if (!context_open(&c, r, false) || !c.channel)
         return problem(r, 404, "Channel unavailable.");

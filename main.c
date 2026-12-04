@@ -158,6 +158,15 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         fputs("Set BARE_STANDALONE to 0 or 1.\n", stderr);
         return BARE_INVALID;
     }
+    const char *size = setting("CHAT_UPLOAD_MAX_BYTES", NULL);
+    if (size) {
+        Id limit = integer(size);
+        if (limit < 1 || limit > MAX_UPLOAD_BYTES) {
+            fprintf(stderr, "CHAT_UPLOAD_MAX_BYTES must be between 1 and %u.\n", MAX_UPLOAD_BYTES);
+            return BARE_INVALID;
+        }
+        state->upload_max = (size_t)limit;
+    }
     const char *uploads = setting("CHAT_UPLOAD_DIR", "uploads");
     if (mkdir(uploads,0700) && errno!=EEXIST) return BARE_IO;
     const bare_server_options options = {
@@ -168,7 +177,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         .tls_certificate = setting("BARE_TLS_CERT", NULL),
         .tls_private_key = setting("BARE_TLS_KEY", NULL),
         .workers = 8, .max_body = 128 * 1024, .max_response = 1024 * 1024,
-        .upload_directory = uploads, .upload_bytes = MAX_MEDIA+8192, .upload_slots = 4, .file_io = true,
+        .upload_directory = uploads, .upload_bytes = upload_limit(state) + 8192, .upload_slots = 4, .file_io = true,
         .handler_ms = 60000, .receive_ms = 60000, .send_ms = 60000,
     };
     if (!valid_runtime(state, &options)) return BARE_INVALID;

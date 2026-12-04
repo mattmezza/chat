@@ -512,10 +512,15 @@ bool write_bytes(int fd, const char *bytes, size_t len)
     return true;
 }
 
+size_t upload_limit(const app_state *app)
+{
+    return app->upload_max ? app->upload_max : DEFAULT_UPLOAD_BYTES;
+}
+
 bare_str read_upload(bare_request *r)
 {
     size_t length = bare_upload_size(r), used = 0;
-    if (!length || length > MAX_MEDIA)
+    if (!length || length > upload_limit(bare_request_app_context(r)))
         return (bare_str){0};
     char *bytes = malloc(length);
     if (!bytes)

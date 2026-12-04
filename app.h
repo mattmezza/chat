@@ -9,6 +9,7 @@ typedef struct {
     bare_blob_driver local, s3;
     bare_local_blobs *local_blobs;
     int storage;
+    size_t upload_max;
     const char *origin, *database_path;
 #ifdef APP_API_AUTH
     const char *api_key;
