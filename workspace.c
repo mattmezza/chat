@@ -495,9 +495,9 @@ static void counts(Json *out, Context *c, Id since)
                  "SELECT c.id,c.name,c.kind,count(m.id) messages,count(DISTINCT m.user_id) authors FROM "
                  "channels c "
                  "LEFT JOIN messages m ON m.channel_id=c.id AND m.created>=? WHERE c.workspace_id=? AND "
-                 "c.kind<>'dm' "
-                 "GROUP BY c.id ORDER BY messages DESC,c.name LIMIT 20",
-                 "ii", since, ws));
+                 "c.kind<>'dm' AND (c.members_only=0 OR EXISTS(SELECT 1 FROM channel_members cm WHERE "
+                 "cm.channel_id=c.id AND cm.user_id=?)) GROUP BY c.id ORDER BY messages DESC,c.name LIMIT 20",
+                 "iii", since, ws, c->actor->id));
     if (ch)
         add(out, "people",
             rows(c->db,

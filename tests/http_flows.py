@@ -215,6 +215,8 @@ def run(base, database):
     unrelated_admin=Client(base)
     unrelated_admin.register("admin@example.test","Unrelated admin",parse.parse_qs(parse.urlsplit(admin_invite).query)["invite"][0])
     unrelated_admin.call(group_url+"/timeline",code=404)
+    unrelated_admin.settings(ws,"integration",{"channel":group_dm,"name":"Outside integration","kind":"inbound"},code=403)
+    assert all(row["id"]!=group_dm for row in unrelated_admin.call(endpoint+"/insights/workspace")["channels"])
     assert not unrelated_admin.call(endpoint+"/insights/search?q=Private%20group%20fixture")["messages"]
     assert all(row["id"]!=group_dm for row in unrelated_admin.call(endpoint+"/state")["channels"])
 

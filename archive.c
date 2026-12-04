@@ -171,6 +171,8 @@ static Id slack_channel(Context *c, Json *channels, Json *users, const char *fol
         return -1;
     Id id = number(c->db, "SELECT id FROM channels WHERE workspace_id=? AND kind=? AND name=?", "iss",
                    c->workspace, kind, name);
+    if (id && !channel_access(c->db, id, c->actor->id, NULL, NULL))
+        return -1;
     if (!id) {
         const char *topic = str(item(meta, "topic"), "value");
         if (!run_sql(
