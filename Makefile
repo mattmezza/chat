@@ -36,7 +36,7 @@ ifeq ($(BROWSER),1)
 ifneq ($(PROFILE),api)
 LIB_PROFILE = $(PROFILE)
 override CPPFLAGS += -DAPP_HTML
-OBJECTS += $(BUILD)/assets.gen.o $(BUILD)/chat.assets.o
+OBJECTS += $(BUILD)/assets.gen.o $(BUILD)/chat.assets.o $(BUILD)/panel_views.o $(BUILD)/shell_views.o
 ifeq ($(DEV),1)
 override CPPFLAGS += -DBARE_DEV -I$(BARE_HOME)/tools/scaffolds/reload
 OBJECTS += $(BUILD)/dev.o

@@ -1,4 +1,7 @@
 #include "chat.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
 #include "contracts.gen.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -104,30 +107,11 @@ static void multiline(Buffer *b, const char *text)
     }
 }
 
-bare_response *state_view(bare_request *r)
+static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
 {
-    Context c;
-    if (!context_open(&c, r, false))
-        return problem(r, 403, "Workspace access is required.");
-    Id a = c.actor->id, w = c.workspace;
-    Json *out = json_object_new_object();
-    bool page_only = w && !strcmp(query(r, "channels"), "1");
-    if (!page_only) {
-        Json *me = rows(c.db, "SELECT id,name,initials,color,email FROM users WHERE id=?", "i", a);
-        add(out, "me", json_object_get(json_object_array_get_idx(me, 0)));
-        json_object_put(me);
-        add_int(out, "demo", c.actor->demo);
-        add(out, "workspaces",
-            rows(c.db,
-                 "SELECT w.id,w.org_id,w.name,w.color,m.role FROM workspaces w "
-                 "JOIN members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY w.id",
-                 "i", a));
-    }
-    if (w) {
-        add_text(out, "role", c.role);
-        Id after = integer(query(r, "after"));
-        Json *channels = rows(
-            c.db,
+    Id a = c->actor->id;
+    return rows(
+            c->db,
             "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.name AS slug,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
             "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT u2.name person FROM channel_members x "
@@ -148,12 +132,64 @@ bare_response *state_view(bare_request *r)
             "o.user_id<>?) "
             "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN members m2 ON m2.workspace_id=c.workspace_id "
             "AND m2.user_id=u.id "
-            "WHERE c.workspace_id=? AND c.id>? AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
+            "WHERE c.workspace_id=? AND c.id>? AND (?=0 OR c.id=?) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
             "OR "
-            "(c.kind='private' AND c.members_only=0 AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT 251",
-            "iiiiiiss", a, a, a, a, w, after, c.role, c.role);
+            "(c.kind='private' AND c.members_only=0 AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT ?",
+            "iiiiiiiissi", a, a, a, a, c->workspace, after, only, only, c->role, c->role, limit);
+}
+
+#ifdef APP_HTML
+Json *view_channel(const Context *c)
+{
+    Json *rows = channel_rows(c, c->channel - 1, c->channel, 1);
+    Json *channel = json_object_get(view_row(rows, 0));
+    json_object_put(rows);
+    return channel;
+}
+#endif
+
+bare_response *state_view(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false))
+        return problem(r, 403, "Workspace access is required.");
+    Id a = c.actor->id, w = c.workspace;
+    Json *out = json_object_new_object();
+    bool fragment = false;
+#ifdef APP_HTML
+    fragment = fragment_requested(r);
+#endif
+    bool page_only = w && !fragment && !strcmp(query(r, "channels"), "1");
+    if (!page_only) {
+        Json *me = rows(c.db, "SELECT id,name,initials,color,email FROM users WHERE id=?", "i", a);
+        add(out, "me", json_object_get(json_object_array_get_idx(me, 0)));
+        json_object_put(me);
+        add_int(out, "demo", c.actor->demo);
+        add(out, "workspaces",
+            rows(c.db,
+                 "SELECT w.id,w.org_id,w.name,w.color,m.role FROM workspaces w "
+                 "JOIN members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY w.id",
+                 "i", a));
+    }
+    if (w) {
+        add_text(out, "role", c.role);
+        Id after = fragment ? 0 : integer(query(r, "after"));
+        Json *channels = channel_rows(&c, after, 0, 251);
+#ifdef APP_HTML
+        if (fragment) {
+            Id loaded = (Id)view_count(channels);
+            while (loaded == 251) {
+                after = val(view_row(channels, view_count(channels) - 1), "id");
+                Json *next = channel_rows(&c, after, 0, 251);
+                loaded = (Id)view_count(next);
+                for (size_t i = 0; i < view_count(next); ++i)
+                    json_object_array_add(channels, json_object_get(view_row(next, i)));
+                json_object_put(next);
+            }
+        }
+#endif
         Id next = 0;
-        if (json_object_array_length(channels) > 250) {
+        if (!fragment && json_object_array_length(channels) > 250) {
             next = val(json_object_array_get_idx(channels, 249), "id");
             json_object_array_del_idx(channels, 250, 1);
         }
@@ -179,11 +215,18 @@ bare_response *state_view(bare_request *r)
                  "WHERE g.workspace_id=? AND ?<>'guest' ORDER BY g.name",
                  "is", w, c.role));
         /* Presence writes at most once a minute for the active workspace. */
-        run_sql(
+        if (!fragment)
+            run_sql(
             c.db,
             "UPDATE members SET seen=unixepoch() WHERE workspace_id=? AND user_id=? AND seen<unixepoch()-60",
             "ii", w, a);
     }
+#ifdef APP_HTML
+    if (fragment) {
+        sqlite3_close(c.db);
+        return view_sidebar(&c, out);
+    }
+#endif
     sqlite3_close(c.db);
     return reply(r, out, 200);
 }

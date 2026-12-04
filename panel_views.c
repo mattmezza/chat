@@ -1,0 +1,861 @@
+#include "views.h"
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+bool fragment_requested(bare_request *r)
+{
+    return !strcmp(query(r, "fragment"), "1");
+}
+
+size_t view_count(Json *array) { return array ? json_object_array_length(array) : 0; }
+Json *view_row(Json *array, size_t i) { return array ? json_object_array_get_idx(array, i) : NULL; }
+
+void view_icon(Buffer *b, const char *name)
+{
+    buf(b, "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>", name);
+}
+
+void view_button(Buffer *b, const char *attribute, const char *action,
+                 const char *style, const char *icon, const char *label)
+{
+    buf(b, "<button type=\"button\" class=\"%s\" %s=\"%s\">", style, attribute, action);
+    if (icon)
+        view_icon(b, icon);
+    escape(b, label);
+    buf(b, "</button>");
+}
+
+void view_option(Buffer *b, const char *value, const char *label, bool selected)
+{
+    buf(b, "<option value=\"");
+    escape(b, value);
+    buf(b, "\"%s>", selected ? " selected" : "");
+    escape(b, label);
+    buf(b, "</option>");
+}
+
+void view_page(Buffer *b, const char *title, const char *extra)
+{
+    buf(b, "<div class=\"page-head\"><h1 tabindex=\"-1\">");
+    escape(b, title);
+    buf(b, "</h1>%s</div>", extra ? extra : "");
+}
+
+static void caption(Buffer *b, const char *text)
+{
+    buf(b, "<p class=\"form-caption\">");
+    escape(b, text);
+    buf(b, "</p>");
+}
+
+static void table_head(Buffer *b, const char *const *headers, size_t count)
+{
+    buf(b, "<div class=\"table-scroll\"><table><thead><tr>");
+    for (size_t i = 0; i < count; i++) {
+        buf(b, "<th scope=\"col\">");
+        escape(b, headers[i]);
+        buf(b, "</th>");
+    }
+    buf(b, "</tr></thead><tbody>");
+}
+
+static void td(Buffer *b, const char *text)
+{
+    buf(b, "<td>");
+    escape(b, text);
+    buf(b, "</td>");
+}
+
+static void numeric(Buffer *b, Id n)
+{
+    buf(b, "<td>%lld</td>", n);
+}
+
+static void size_text(Buffer *b, Id n)
+{
+    const char *units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB"};
+    double count = n;
+    size_t unit = 0;
+    while (count >= 1024 && unit + 1 < sizeof(units) / sizeof(*units)) {
+        count /= 1024;
+        ++unit;
+    }
+    if (unit && (Id)count != count)
+        buf(b, "%.1f %s", count, units[unit]);
+    else
+        buf(b, "%lld %s", (Id)count, units[unit]);
+}
+
+static void size_cell(Buffer *b, Id n)
+{
+    buf(b, "<td>");
+    size_text(b, n);
+    buf(b, "</td>");
+}
+
+static void local_time(Buffer *b, Id stamp, bool clock)
+{
+    char date[32] = "";
+    time_t secs = (time_t)stamp;
+    struct tm utc;
+    if (gmtime_r(&secs, &utc))
+        strftime(date, sizeof(date), clock ? "%b %e, %H:%M UTC" : "%b %e", &utc);
+    buf(b, "<time data-local-time=\"%lld\"%s>%s</time>", stamp, clock ? " data-clock" : "", date);
+}
+
+static void box(Buffer *b, const char *title)
+{
+    buf(b, "<section class=\"data-box\"><div class=\"box-head\"><h2>");
+    escape(b, title);
+    buf(b, "</h2>");
+}
+
+void view_browser(Buffer *b, const Context *c, const char *view, Id target, const char *label)
+{
+    buf(b, "<div data-browser=\"/w/%lld/members/%s\" data-target=\"%lld\">"
+           "<div class=\"dialog-search\">", c->workspace, view, target);
+    view_icon(b, "search");
+    buf(b, "<input type=\"search\" maxlength=\"80\" data-focus aria-label=\"");
+    escape(b, label);
+    buf(b, "\" placeholder=\"");
+    escape(b, label);
+    buf(b, "\"></div><div data-member-results aria-live=\"polite\"></div>"
+           "<div class=\"member-pagination\" hidden><button class=\"secondary\" type=\"button\" "
+           "data-member-prev>Previous</button><span data-member-page-label></span><button class=\"secondary\" "
+           "type=\"button\" data-member-next>Next</button></div></div>");
+}
+
+static void person_button(Buffer *b, Json *p, const char *action, const char *icon)
+{
+    bool online = val(p, "seen") > (Id)time(NULL) - 180;
+    buf(b, "<button class=\"people-row\" type=\"button\" data-%s=\"%lld\" data-name=\"", action, val(p, "id"));
+    escape(b, str(p, "name"));
+    buf(b, "\"%s>", !strcmp(action, "pick") ? " aria-pressed=\"false\"" : "");
+    view_avatar(b, p, online ? "online" : NULL);
+    buf(b, "<span><b>");
+    escape(b, str(p, "name"));
+    buf(b, "</b><small>");
+    escape(b, str(p, "role"));
+    buf(b, "%s</small></span>", online ? " · Online" : "");
+    view_icon(b, icon);
+    buf(b, "</button>");
+}
+
+static void named_control(Buffer *b, Json *p, const char *tag, const char *class_name,
+                          const char *attribute, const char *label)
+{
+    buf(b, "<%s %s%s%s %s=\"%lld\" aria-label=\"%s ", tag,
+        class_name ? "type=\"button\" class=\"" : "", class_name ? class_name : "",
+        class_name ? "\"" : "", attribute, val(p, "id"), label);
+    escape(b, str(p, "name"));
+    buf(b, "\">");
+}
+
+bare_response *view_members(Context *c, Json *page, const char *view, bool manager, Id next)
+{
+    const bool people = !strcmp(view, "people"), dm = !strcmp(view, "dm"),
+               add = !strcmp(view, "channel-add") || !strcmp(view, "group-add"),
+               channel = !strcmp(view, "channel"), group = !strcmp(view, "group"),
+               invites = !strcmp(view, "invites"), storage = !strcmp(view, "storage");
+    size_t count = view_count(page);
+    Buffer b = {0};
+    buf(&b, "<div data-member-page data-next=\"%lld\">", next);
+    if (!count)
+        caption(&b, people || dm ? "No teammates found." : add ? "No eligible teammates found." :
+                 invites ? "No matching invitations." : "No matching members.");
+    else if (people || dm || add) {
+        for (size_t i = 0; i < count; ++i)
+            person_button(&b, view_row(page, i), dm ? "pick" : add ? "add-member" : "person",
+                          dm || add ? "plus" : "chevron-right");
+    } else {
+        if (channel)
+            table_head(&b, (const char *[]){"Teammate", "Channel role", "Action"}, manager ? 3 : 2);
+        else if (group)
+            table_head(&b, (const char *[]){"Member", "Action"}, 2);
+        else if (invites)
+            table_head(&b, (const char *[]){"Email", "Role", "Expires"}, 3);
+        else if (storage)
+            table_head(&b, (const char *[]){"Teammate", "Role", "Messages in history", "Files", "Message text", "Total"}, 6);
+        else
+            table_head(&b, (const char *[]){"Teammate", "Email", "Role", "Action"}, 4);
+        for (size_t i = 0; i < count; ++i) {
+            Json *p = view_row(page, i);
+            const char *role = str(p, "role");
+            bool mine = val(p, "id") == c->actor->id;
+            buf(&b, "<tr>");
+            td(&b, str(p, invites ? "email" : "name"));
+            if (channel) {
+                if (manager && !mine && strcmp(role, "guest")) {
+                    buf(&b, "<td>");
+                    named_control(&b, p, "select", NULL, "data-promote", "Role for");
+                    view_option(&b, "member", "Member", !flag(p, "manager"));
+                    view_option(&b, "manager", "Manager", flag(p, "manager"));
+                    buf(&b, "</select></td>");
+                } else td(&b, flag(p, "manager") ? "Manager" : role);
+            } else if (invites) {
+                td(&b, role);
+                buf(&b, "<td>");
+                local_time(&b, val(p, "expires"), false);
+                buf(&b, "</td>");
+            } else if (storage) {
+                td(&b, role);
+                numeric(&b, val(p, "messages"));
+                size_cell(&b, val(p, "bytes"));
+                size_cell(&b, val(p, "text_bytes"));
+                size_cell(&b, val(p, "bytes") + val(p, "text_bytes"));
+            } else if (!group) {
+                bool owner = !strcmp(c->role, "owner");
+                bool edit = !mine && strcmp(role, "owner") && (owner || strcmp(role, "admin"));
+                td(&b, str(p, "email"));
+                if (edit) {
+                    buf(&b, "<td>");
+                    named_control(&b, p, "select", NULL, "data-member-role", "Role for");
+                    if (owner) view_option(&b, "admin", "admin", !strcmp(role, "admin"));
+                    view_option(&b, "member", "member", !strcmp(role, "member"));
+                    view_option(&b, "guest", "guest", !strcmp(role, "guest"));
+                    buf(&b, "</select></td><td>");
+                    named_control(&b, p, "button", "icon-button", "data-remove-member", "Remove");
+                    view_icon(&b, "trash");
+                    buf(&b, "</button></td>");
+                } else {
+                    td(&b, role);
+                    td(&b, "");
+                }
+            }
+            if (group || (channel && manager)) {
+                buf(&b, "<td>");
+                if (group || !mine) {
+                    named_control(&b, p, "button", "icon-button", "data-remove", "Remove");
+                    view_icon(&b, "x");
+                    buf(&b, "</button>");
+                }
+                buf(&b, "</td>");
+            }
+            buf(&b, "</tr>");
+        }
+        buf(&b, "</tbody></table></div>");
+    }
+    buf(&b, "</div>");
+    json_object_put(page);
+    return html(c->req, &b, 200);
+}
+
+static void box_end(Buffer *b) { buf(b, "</section>"); }
+static void box_body(Buffer *b) { buf(b, "</div>"); }
+static void table_end(Buffer *b) { buf(b, "</tbody></table></div>"); }
+
+static void more(Buffer *b, Id id, const char *label)
+{
+    buf(b, "<button type=\"button\" class=\"older\" data-more=\"%lld\">%s</button>", id, label);
+}
+
+static void results(Buffer *b, Json *data, const char *view, Id cursor, bool has_query)
+{
+    Json *rows = item(data, "messages");
+    size_t count = view_count(rows);
+    if (!count && !cursor)
+        caption(b, !strcmp(view, "saved") ? "Save a message with the bookmark button to find it here." :
+                !strcmp(view, "threads") ? "Threads you start or reply to appear here." :
+                has_query ? "No matching messages." : "Enter a word or phrase to search conversations you can access.");
+    for (size_t i = 0; i < count; i++) {
+        Json *r = view_row(rows, i);
+        buf(b, "<button type=\"button\" class=\"result-row\" data-result=\"%lld\" data-chat=\"%lld\" data-thread=\"%lld\">",
+            val(r, "id"), val(r, "channel_id"), val(r, "thread_id"));
+        view_icon(b, "messages-square");
+        buf(b, "<span><b>");
+        escape(b, str(r, "author"));
+        buf(b, "</b> <small>#");
+        escape(b, str(r, "channel"));
+        buf(b, " · ");
+        local_time(b, val(r, "created"), false);
+        buf(b, "</small><span class=\"result-body\">");
+        const char *body = str(r, "body");
+        escape(b, *body ? body : "Attachment");
+        buf(b, "</span></span></button>");
+    }
+    if (count == 40)
+        more(b, val(view_row(rows, count - 1), "id"), !strcmp(view, "search") ? "More results" : "Load more");
+}
+
+static void audit_page(Buffer *b, Json *data, Id cursor)
+{
+    Json *events = item(data, "events");
+    size_t count = view_count(events);
+    if (count) {
+        table_head(b, (const char *[]){"When", "Actor", "Action", "Details"}, 4);
+        for (size_t i = 0; i < count; i++) {
+            Json *event = view_row(events, i);
+            buf(b, "<tr><td>");
+            local_time(b, val(event, "created"), true);
+            buf(b, "</td>");
+            td(b, str(event, "actor"));
+            td(b, str(event, "action"));
+            td(b, str(event, "detail"));
+            buf(b, "</tr>");
+        }
+        table_end(b);
+    } else if (!cursor)
+        caption(b, "No events.");
+    if (count == 60)
+        more(b, val(view_row(events, count - 1), "id"), "Load older events");
+}
+
+static void metric(Buffer *b, const char *icon, const char *label, Id n, bool bytes)
+{
+    buf(b, "<div class=\"metric\">");
+    view_icon(b, icon);
+    buf(b, "<b>");
+    if (bytes) size_text(b, n);
+    else buf(b, "%lld", n);
+    buf(b, "</b><span>%s</span></div>", label);
+}
+
+static void metrics(Buffer *b, Json *data, const char *view)
+{
+    bool org = !strcmp(view, "organization"), ws = !strcmp(view, "workspace");
+    Json *summary = view_row(item(data, "summary"), 0);
+    Id messages = val(summary, "messages"), authors = val(summary, "authors"),
+       meetings = val(summary, "meetings"), storage = val(summary, "bytes") + val(summary, "text_bytes");
+    if (org) {
+        Json *workspaces = item(data, "workspaces");
+        for (size_t i = 0; i < view_count(workspaces); ++i) {
+            Json *row = view_row(workspaces, i);
+            messages += val(row, "messages");
+            authors += val(row, "seats");
+            meetings += val(row, "meetings");
+            storage += val(row, "bytes") + val(row, "text_bytes");
+        }
+    }
+    buf(b, "<div class=\"metrics\">");
+    metric(b, "messages-square", "Messages", messages, false);
+    metric(b, "users", org ? "Workspace seats" : "Active authors", authors, false);
+    metric(b, "video", "Meetings", meetings, false);
+    metric(b, "files", "Content storage", storage, true);
+    if (org) {
+        Json *totals = view_row(item(data, "totals"), 0);
+        metric(b, "layout-grid", "Workspaces", val(totals, "workspaces"), false);
+        metric(b, "users", "Unique seats", val(totals, "unique_seats"), false);
+        metric(b, "users", "Active authors", val(totals, "active_authors"), false);
+    } else {
+        metric(b, "chat", "Thread replies", val(summary, "replies"), false);
+        metric(b, "smile", "Reactions", val(summary, "reactions"), false);
+        metric(b, "file", "Files shared", val(summary, "shared_files"), false);
+        metric(b, "headset", "Meeting attendees", val(summary, "attendees"), false);
+        metric(b, "clock", "Meeting minutes", (val(summary, "call_seconds") + 30) / 60, false);
+    }
+    if (ws) {
+        Id seats = val(summary, "seats");
+        metric(b, "users", "Seats", seats, false);
+        metric(b, "shield", "Guests", val(summary, "guests"), false);
+        metric(b, "files", "Average storage per seat", seats ? val(data, "seat_bytes") / seats : 0, true);
+    }
+    buf(b, "</div>");
+}
+
+static void analytics_rows(Buffer *b, Json *rows, const char *view)
+{
+    bool org = !strcmp(view, "organization"), ws = !strcmp(view, "workspace");
+    box(b, org ? "Workspace activity and storage" : ws ? "Channel activity" : "Contributors");
+    box_body(b);
+    if (!view_count(rows)) caption(b, "No activity during this period.");
+    else {
+        if (org) table_head(b, (const char *[]){"Workspace", "Seats", "Channels", "Messages", "Active authors", "Meetings", "Content storage"}, 7);
+        else if (ws) table_head(b, (const char *[]){"Channel", "Messages", "Authors"}, 3);
+        else table_head(b, (const char *[]){"Teammate", "Messages", "Latest activity"}, 3);
+        for (size_t i = 0; i < view_count(rows); ++i) {
+            Json *r = view_row(rows, i);
+            buf(b, "<tr><td>%s", ws ? "#" : "");
+            escape(b, str(r, "name"));
+            buf(b, "</td>");
+            if (org) {
+                numeric(b, val(r, "seats"));
+                numeric(b, val(r, "channels"));
+            }
+            numeric(b, val(r, "messages"));
+            if (org || ws) numeric(b, val(r, "authors"));
+            if (org) {
+                numeric(b, val(r, "meetings"));
+                size_cell(b, val(r, "bytes") + val(r, "text_bytes"));
+            }
+            if (!org && !ws) {
+                buf(b, "<td>");
+                local_time(b, val(r, "last"), true);
+                buf(b, "</td>");
+            }
+            buf(b, "</tr>");
+        }
+        table_end(b);
+    }
+    box_end(b);
+}
+
+static void selected_tab(Buffer *b, const char *prefix, const char *name, const char *label, const char *current)
+{
+    bool selected = !strcmp(name, current);
+    buf(b, "<button type=\"button\" data-setting=\"%s-%s\"%s>%s</button>",
+        prefix, name, selected ? " class=\"current\" aria-current=\"page\"" : "", label);
+}
+
+static void analytics_page(Buffer *b, Context *c, Json *data, const char *view, Id days)
+{
+    bool org = !strcmp(view, "organization"), ws = !strcmp(view, "workspace");
+    const char *title = org ? "Organization insights" : ws ? "Workspace insights" : "Channel insights";
+    buf(b, "<div class=\"page-head\"><h1 tabindex=\"-1\">%s</h1><select aria-label=\"Time range\" data-days>", title);
+    view_option(b, "7", "Last 7 days", days == 7);
+    view_option(b, "30", "Last 30 days", days == 30);
+    view_option(b, "90", "Last 90 days", days == 90);
+    buf(b, "</select></div><div class=\"tabs\">");
+    if (admin(c)) {
+        selected_tab(b, "insights", "workspace", "Workspace", view);
+        selected_tab(b, "insights", "organization", "Organization", view);
+    }
+    if (!ws && !org) selected_tab(b, "insights", "channel", "Channel", view);
+    else if (flag(data, "can_manage_channel")) selected_tab(b, "insights", "channel", "Channel", view);
+    buf(b, "</div>");
+    metrics(b, data, view);
+    if (org) analytics_rows(b, item(data, "workspaces"), view);
+    box(b, org ? "Organization message activity" : "Message activity");
+    box_body(b);
+    Json *activity = item(data, "activity");
+    Id high = 1;
+    for (size_t i = 0; i < view_count(activity); ++i) {
+        Id n = val(view_row(activity, i), "messages");
+        if (n > high) high = n;
+    }
+    if (view_count(activity)) {
+        buf(b, "<div class=\"chart\">");
+        for (size_t i = 0; i < view_count(activity); ++i) {
+            Json *row = view_row(activity, i);
+            Id n = val(row, "messages");
+            buf(b, "<div class=\"chart-row\"><span>");
+            escape(b, str(row, "day"));
+            buf(b, "</span><span><i style=\"--bar-width:%d%%\"></i></span><b>%lld</b></div>",
+                (int)(100.0 * n / high), n);
+        }
+        buf(b, "</div>");
+    } else caption(b, "No messages in this time range.");
+    box_end(b);
+    if (ws) {
+        box(b, "Storage by seat");
+        box_body(b);
+        view_browser(b, c, "storage", 0, "Find a teammate");
+        box_end(b);
+    }
+    if (!org) analytics_rows(b, item(data, ws ? "channels" : "people"), view);
+}
+
+static void field(Buffer *b, const char *name, const char *label, const char *value, const char *attrs)
+{
+    buf(b, "<label>");
+    escape(b, label);
+    buf(b, "<input name=\"%s\" %s value=\"", name, attrs);
+    escape(b, value);
+    buf(b, "\"></label>");
+}
+
+static void form_save(Buffer *b, const char *label)
+{
+    buf(b, "<div><button type=\"submit\" class=\"primary\">%s</button></div></form>", label);
+}
+
+static Json *one(sqlite3 *db, const char *statement, Id id)
+{
+    Json *set = rows(db, statement, "i", id);
+    Json *row = json_object_get(view_row(set, 0));
+    json_object_put(set);
+    return row;
+}
+
+static Json *user_groups(const Context *c)
+{
+    return rows(c->db, "SELECT g.id,g.name,(SELECT count(*) FROM group_members gm WHERE gm.group_id=g.id) "
+                "members FROM user_groups g WHERE g.workspace_id=? ORDER BY g.name", "i", c->workspace);
+}
+
+static void setting_row_button(Buffer *b, Id id, const char *action, const char *label, const char *icon)
+{
+    buf(b, "<button type=\"button\" class=\"%s\" data-setting=\"%s\" data-id=\"%lld\"", icon ? "icon-button" : "secondary", action, id);
+    if (icon) {
+        buf(b, " aria-label=\"");
+        escape(b, label);
+        buf(b, "\">");
+        view_icon(b, icon);
+    } else {
+        buf(b, ">");
+        escape(b, label);
+    }
+    buf(b, "</button>");
+}
+
+static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
+{
+    const char *tabs[][2] = {{"general", "General"}, {"people", "Permissions"}, {"groups", "User groups"},
+        {"apps", "Integrations"}, {"data", "Data management"}, {"audit", "Audit log"}};
+    view_page(b, "Workspace settings", NULL);
+    buf(b, "<div class=\"tabs\">");
+    for (size_t i = 0; i < sizeof(tabs) / sizeof(*tabs); ++i)
+        selected_tab(b, "tab", tabs[i][0], tabs[i][1], tab);
+    buf(b, "</div>");
+    Json *config = view_row(item(data, "workspace"), 0);
+    if (!strcmp(tab, "people")) {
+        box(b, "Members and roles");
+        view_button(b, "data-setting", "invite", "primary", "user-plus", "Invite teammate");
+        box_body(b);
+        view_browser(b, c, "permissions", 0, "Find a teammate");
+        box_end(b);
+        box(b, "Pending invitations");
+        box_body(b);
+        view_browser(b, c, "invites", 0, "Search invitations");
+    } else if (!strcmp(tab, "groups")) {
+        Json *groups = user_groups(c);
+        box(b, "User groups");
+        view_button(b, "data-setting", "group-new", "primary", "plus", "New group");
+        box_body(b);
+        if (!view_count(groups)) caption(b, "No user groups.");
+        else {
+            table_head(b, (const char *[]){"Handle", "Members", "Manage"}, 3);
+            for (size_t i = 0; i < view_count(groups); ++i) {
+                Json *group = view_row(groups, i);
+                Id id = val(group, "id");
+                buf(b, "<tr><td>@");
+                escape(b, str(group, "name"));
+                buf(b, "</td>");
+                numeric(b, val(group, "members"));
+                buf(b, "<td>");
+                setting_row_button(b, id, "group-members", "Members", NULL);
+                setting_row_button(b, id, "group-rename", "Rename group", "edit");
+                setting_row_button(b, id, "group-delete", "Delete group", "trash");
+                buf(b, "</td></tr>");
+            }
+            table_end(b);
+        }
+        json_object_put(groups);
+    } else if (!strcmp(tab, "apps")) {
+        Json *apps = item(data, "integrations");
+        box(b, "Connected apps and automations");
+        view_button(b, "data-setting", "integration", "primary", "plus", "Add integration");
+        box_body(b);
+        if (!view_count(apps)) caption(b, "No integrations yet.");
+        else {
+            table_head(b, (const char *[]){"Name", "Type", "Channel", "Delivered", "Failed", "Status"}, 6);
+            for (size_t i = 0; i < view_count(apps); ++i) {
+                Json *app = view_row(apps, i);
+                bool enabled = flag(app, "enabled");
+                buf(b, "<tr>");
+                td(b, str(app, "name"));
+                td(b, str(app, "kind"));
+                buf(b, "<td>#");
+                escape(b, str(app, "channel"));
+                buf(b, "</td>");
+                numeric(b, val(app, "delivered"));
+                numeric(b, val(app, "failed"));
+                buf(b, "<td><button type=\"button\" class=\"secondary\" data-setting=\"integration-toggle\" "
+                       "data-id=\"%lld\" data-enabled=\"%d\">%s</button></td></tr>", val(app, "id"),
+                       enabled, enabled ? "Disable" : "Enable");
+            }
+            table_end(b);
+        }
+    } else if (!strcmp(tab, "data")) {
+        box(b, "Retention");
+        box_body(b);
+        buf(b, "<form id=\"retention\" class=\"form-stack\">");
+        char days[32];
+        snprintf(days, sizeof(days), "%lld", val(config, "retention"));
+        field(b, "days", "Retain messages for this many days", days, "type=\"number\" required min=\"0\" max=\"36500\"");
+        buf(b, "<p>Use 0 to keep history indefinitely. Applying a shorter period removes expired messages and files.</p>");
+        form_save(b, "Save retention");
+        box_end(b);
+        box(b, "Move workspace content");
+        box_body(b);
+        buf(b, "<p>Import a Slack JSON export or download Chat content and files you can access.</p><div class=\"flex flex-wrap gap-2\">");
+        view_button(b, "data-setting", "import", "secondary", "import", "Import Slack export");
+        buf(b, "<a class=\"secondary\" href=\"/w/%lld/export\">", c->workspace);
+        view_icon(b, "download");
+        buf(b, " Export content</a><input id=\"slack-import\" type=\"file\" accept=\".zip,application/zip\" hidden></div>");
+    } else if (!strcmp(tab, "audit")) {
+        box(b, "Workspace activity");
+        box_body(b);
+        buf(b, "<div id=\"audit-results\"></div>");
+    } else {
+        box(b, "Workspace appearance");
+        box_body(b);
+        buf(b, "<form id=\"workspace-appearance\" class=\"form-stack\">");
+        field(b, "name", "Workspace name", str(config, "name"), "required maxlength=\"80\"");
+        buf(b, "<label>Accent color<select name=\"color\">");
+        const char *colors[] = {"violet", "ocean", "rose", "forest"};
+        for (size_t i = 0; i < sizeof(colors) / sizeof(*colors); ++i)
+            view_option(b, colors[i], colors[i], !strcmp(colors[i], str(config, "color")));
+        buf(b, "</select></label>");
+        form_save(b, "Save appearance");
+        box_end(b);
+        box(b, "Single sign-on");
+        box_body(b);
+        caption(b, flag(data, "sso") ? "The identity broker is configured." :
+                "Connect an OIDC identity broker to enable the SSO button on the sign-in page.");
+    }
+    box_end(b);
+}
+
+bare_response *view_insights(Context *c, Json *data, const char *view, Id days)
+{
+    bare_request *r = c->req;
+    Buffer b = {0};
+    Id cursor = integer(query(r, "before"));
+    bool results_view = !strcmp(view, "search") || !strcmp(view, "saved") || !strcmp(view, "threads");
+    if (results_view) {
+        bool page = !cursor && strcmp(view, "search");
+        if (page) {
+            view_page(&b, !strcmp(view, "saved") ? "Saved messages" : "Threads", NULL);
+            buf(&b, "<div class=\"data-box\" id=\"result-feed\">");
+        }
+        results(&b, data, view, cursor, *query(r, "q") != '\0');
+        if (page) buf(&b, "</div>");
+    } else if (!strcmp(view, "audit")) audit_page(&b, data, cursor);
+    else if (!strcmp(view, "settings")) settings_page(&b, c, data, query(r, "tab"));
+    else analytics_page(&b, c, data, view, days);
+    json_object_put(data);
+    return html(r, &b, 200);
+}
+
+bare_response *view_panel(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false) || !c.workspace)
+        return problem(r, 403, "Workspace access is required.");
+    Buffer b = {0};
+    if (!strcmp(param(r, "view"), "dm")) {
+        view_page(&b, "New direct message", "<button type=\"button\" class=\"secondary\" data-do=\"cancel-dm\">Cancel</button>");
+        buf(&b, "<form id=\"new-dm\" class=\"dm-composer\"><div class=\"member-selection\" aria-label=\"Selected recipients\"></div>");
+        view_browser(&b, &c, "dm", 0, "Find a teammate");
+        buf(&b, "<div class=\"dialog-buttons\"><button type=\"submit\" class=\"primary\" data-open-dm disabled>"
+                "Open conversation</button></div></form>");
+    } else {
+        sqlite3_close(c.db);
+        return problem(r, 404, "Panel unavailable.");
+    }
+    sqlite3_close(c.db);
+    return html(r, &b, 200);
+}
+
+static void dialog_head(Buffer *b, const char *title, const char *prefix)
+{
+    buf(b, "<div class=\"dialog-head\"><h2>");
+    if (prefix) escape(b, prefix);
+    escape(b, title);
+    buf(b, "</h2><button type=\"button\" class=\"icon-button\" data-close-dialog aria-label=\"Close\">");
+    view_icon(b, "x");
+    buf(b, "</button></div><div class=\"dialog-content\">");
+}
+
+static void dialog_form(Buffer *b, const char *title)
+{
+    dialog_head(b, title, NULL);
+    buf(b, "<form>");
+}
+
+static void dialog_submit(Buffer *b, const char *label)
+{
+    buf(b, "<p class=\"form-error\" role=\"alert\" hidden></p><div class=\"dialog-buttons\">"
+           "<button type=\"button\" class=\"secondary\" data-close-dialog>Cancel</button>"
+           "<button type=\"submit\" class=\"primary\">%s</button></div></form>", label);
+}
+
+static void channel_options(Buffer *b, Context *c, bool optional)
+{
+    Json *channels = rows(c->db, "SELECT c.id,c.name FROM channels c WHERE c.workspace_id=? AND c.kind<>'dm' "
+                         "AND (c.members_only=0 OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id "
+                         "AND cm.user_id=?)) ORDER BY c.name,c.id", "ii", c->workspace, c->actor->id);
+    buf(b, "<label>%s<select name=\"channel\"%s>", optional ? "Channel for guest access" : "Channel", optional ? "" : " required");
+    if (optional) view_option(b, "0", "No channel", true);
+    for (size_t i = 0; i < view_count(channels); ++i) {
+        Json *ch = view_row(channels, i);
+        buf(b, "<option value=\"%lld\">#", val(ch, "id"));
+        escape(b, str(ch, "name"));
+        buf(b, "</option>");
+    }
+    buf(b, "</select></label>");
+    json_object_put(channels);
+}
+
+static void dialog_people(Buffer *b, Context *c)
+{
+    dialog_head(b, "People", NULL);
+    view_browser(b, c, "people", 0, "Find a teammate");
+    if (!strcmp(c->role, "guest")) return;
+    Json *groups = user_groups(c);
+    if (view_count(groups)) {
+        buf(b, "<details class=\"member-picker\"><summary>User groups</summary>");
+        for (size_t i = 0; i < view_count(groups); ++i) {
+            Json *group = view_row(groups, i);
+            buf(b, "<div class=\"people-row\">");
+            view_icon(b, "users");
+            buf(b, "<span><b>@");
+            escape(b, str(group, "name"));
+            buf(b, "</b><small>%lld members</small></span></div>", val(group, "members"));
+        }
+        buf(b, "</details>");
+    }
+    json_object_put(groups);
+}
+
+static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, Id channel, Json *section)
+{
+    if (!strcmp(view, "move-channel")) {
+        dialog_form(b, "Move conversation");
+        Id current = number(c->db, "SELECT sc.section_id FROM section_channels sc JOIN sections s ON s.id=sc.section_id "
+                           "WHERE s.workspace_id=? AND s.user_id=? AND sc.channel_id=?", "iii",
+                           c->workspace, c->actor->id, channel);
+        Json *sections = rows(c->db, "SELECT id,name FROM sections WHERE workspace_id=? AND user_id=? ORDER BY position,id",
+                             "ii", c->workspace, c->actor->id);
+        buf(b, "<label>Section<select name=\"id\">");
+        view_option(b, "0", "Default location", !current);
+        for (size_t i = 0; i < view_count(sections); ++i) {
+            Json *s = view_row(sections, i);
+            char choice[32];
+            snprintf(choice, sizeof(choice), "%lld", val(s, "id"));
+            view_option(b, choice, str(s, "name"), val(s, "id") == current);
+        }
+        json_object_put(sections);
+        buf(b, "</select></label>");
+        dialog_submit(b, "Move");
+    } else if (!strcmp(view, "section-menu")) {
+        dialog_head(b, str(section, "name"), NULL);
+        Id pos = val(section, "position");
+        buf(b, "<div class=\"form-stack\">");
+        view_button(b, "data-setting", "rename", "secondary", "square-pen", "Rename section");
+        if (number(c->db, "SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? AND (position,id)<(?,?) LIMIT 1",
+                   "iiii", c->workspace, c->actor->id, pos, target))
+            view_button(b, "data-setting", "up", "secondary", "arrow-up-right", "Move up");
+        if (number(c->db, "SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? AND (position,id)>(?,?) LIMIT 1",
+                   "iiii", c->workspace, c->actor->id, pos, target))
+            view_button(b, "data-setting", "down", "secondary", "arrow-down", "Move down");
+        view_button(b, "data-setting", "delete", "danger-button", "trash", "Delete section");
+        buf(b, "</div>");
+    } else {
+        dialog_form(b, target ? "Rename section" : "Create section");
+        field(b, "name", "Section name", str(section, "name"), "required maxlength=\"50\" data-focus");
+        dialog_submit(b, target ? "Save name" : "Create section");
+    }
+}
+
+bare_response *view_dialog(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false) || !c.workspace)
+        return problem(r, 403, "Workspace access is required.");
+    const char *view = param(r, "view");
+    Id target = integer(query(r, "target"));
+    Id channel = integer(query(r, "channel")), actual = 0;
+    bool guest = !strcmp(c.role, "guest"), owner = !strcmp(c.role, "owner");
+    bool channel_view = !strcmp(view, "edit-channel") || !strcmp(view, "channel-members") ||
+                        !strcmp(view, "move-channel") || !strcmp(view, "convert-dm");
+    bool admin_view = !strcmp(view, "invite") || !strcmp(view, "integration") ||
+                      !strcmp(view, "group-form") || !strcmp(view, "group-members");
+    if ((admin_view && !admin(&c)) || (channel_view &&
+        (!channel_access(c.db, channel, c.actor->id, &actual, NULL) || actual != c.workspace))) {
+        sqlite3_close(c.db);
+        return problem(r, 403, "This dialog requires permission.");
+    }
+    c.channel = channel;
+    Json *record = NULL;
+    Buffer b = {0};
+    int status = 200;
+    const char *slug = "data-focus required maxlength=\"80\" pattern=\"[a-z0-9][a-z0-9_\\-]*\"";
+    if (!strcmp(view, "search")) {
+        dialog_head(&b, "Search workspace", NULL);
+        buf(&b, "<div class=\"dialog-search\">");
+        view_icon(&b, "search");
+        buf(&b, "<input type=\"search\" data-focus aria-label=\"Search query\" placeholder=\"Search messages or teammates\">"
+               "</div><div id=\"search-result\" aria-live=\"polite\"></div>");
+    } else if (!strcmp(view, "people"))
+        dialog_people(&b, &c);
+    else if (!strcmp(view, "new-workspace") && owner) {
+        dialog_form(&b, "Create workspace");
+        field(&b, "name", "Workspace name", "", "data-focus maxlength=\"80\" required");
+        dialog_submit(&b, "Create workspace");
+    } else if (!strcmp(view, "preferences")) {
+        record = one(c.db, "SELECT name FROM users WHERE id=?", c.actor->id);
+        dialog_form(&b, "Preferences");
+        field(&b, "name", "Display name", str(record, "name"), "data-focus required maxlength=\"80\"");
+        buf(&b, "<label>Appearance<select name=\"theme\">");
+        view_option(&b, "light", "Light", true);
+        view_option(&b, "dark", "Dark", false);
+        view_option(&b, "system", "System", false);
+        buf(&b, "</select></label><div data-outbox></div>");
+        dialog_submit(&b, "Save preferences");
+    } else if (!strcmp(view, "invite")) {
+        record = one(c.db, "SELECT name FROM workspaces WHERE id=?", c.workspace);
+        dialog_head(&b, str(record, "name"), "Invite to ");
+        buf(&b, "<form>");
+        field(&b, "email", "Email address", "", "type=\"email\" required data-focus maxlength=\"254\"");
+        buf(&b, "<label>Workspace role<select name=\"role\">");
+        if (owner) view_option(&b, "admin", "admin", false);
+        view_option(&b, "member", "member", true);
+        view_option(&b, "guest", "guest", false);
+        buf(&b, "</select></label>");
+        channel_options(&b, &c, true);
+        dialog_submit(&b, "Create invitation");
+    } else if (!strcmp(view, "integration")) {
+        dialog_form(&b, "Add integration");
+        field(&b, "name", "Integration name", "", "data-focus required maxlength=\"80\"");
+        buf(&b, "<label>Type<select name=\"kind\">");
+        view_option(&b, "inbound", "Inbound message webhook", true);
+        view_option(&b, "outbound", "Outbound message webhook", false);
+        buf(&b, "</select></label>");
+        channel_options(&b, &c, false);
+        field(&b, "endpoint", "HTTPS endpoint for outbound webhooks", "", "type=\"url\" maxlength=\"1024\" placeholder=\"https://…\"");
+        dialog_submit(&b, "Create integration");
+    } else if (!strcmp(view, "group-form") || !strcmp(view, "group-members")) {
+        Json *list = rows(c.db, "SELECT name FROM user_groups WHERE id=? AND workspace_id=?", "ii", target, c.workspace);
+        record = json_object_get(view_row(list, 0));
+        json_object_put(list);
+        if (!strcmp(view, "group-form") && (!target || record)) {
+            dialog_form(&b, target ? "Rename user group" : "Create user group");
+            field(&b, "name", "Group handle", str(record, "name"), slug);
+            dialog_submit(&b, target ? "Save name" : "Create group");
+        } else if (record) {
+            dialog_head(&b, str(record, "name"), "@");
+            view_browser(&b, &c, "group-add", target, "Find someone to add");
+            view_browser(&b, &c, "group", target, "Search members");
+        } else status = 404;
+    } else if (!strcmp(view, "section-form") || !strcmp(view, "section-menu") || !strcmp(view, "move-channel")) {
+        if (target) {
+            Json *list = rows(c.db, "SELECT name,position FROM sections WHERE id=? AND workspace_id=? AND user_id=?",
+                             "iii", target, c.workspace, c.actor->id);
+            record = json_object_get(view_row(list, 0));
+            json_object_put(list);
+        }
+        if ((target && !record) || (!target && !strcmp(view, "section-menu"))) status = 404;
+        else dialog_sections(&b, &c, view, target, channel, record);
+    } else if (channel_view || !strcmp(view, "new-channel")) {
+        bool create = !strcmp(view, "new-channel"), edit = !strcmp(view, "edit-channel");
+        if (!create) record = one(c.db, "SELECT kind,name,topic FROM channels WHERE id=?", channel);
+        bool dm = !strcmp(str(record, "kind"), "dm"), manage = !create && !dm && channel_manage(&c);
+        if (!strcmp(view, "channel-members")) {
+            dialog_head(&b, "Channel members", NULL);
+            if (manage) view_browser(&b, &c, "channel-add", channel, "Find someone to add");
+            view_browser(&b, &c, "channel", channel, "Search members");
+        } else if (!strcmp(view, "convert-dm") && dm && !guest &&
+                   number(c.db, "SELECT count(*) FROM channel_members WHERE channel_id=?", "i", channel) >= 3) {
+            dialog_form(&b, "Convert to a private channel");
+            buf(&b, "<p>Everyone in this conversation will keep access. Anyone added to the channel can read its previous messages and files.</p>");
+            field(&b, "name", "Channel name", "", slug);
+            dialog_submit(&b, "Convert to private channel");
+        } else if ((create && !guest) || (edit && manage)) {
+            dialog_form(&b, edit ? "Edit channel" : "Create a channel");
+            field(&b, "name", "Channel name", str(record, "name"), slug);
+            field(&b, "topic", "Topic", str(record, "topic"), "maxlength=\"300\" placeholder=\"What is this channel about?\"");
+            if (create) buf(&b, "<label class=\"checkbox\"><input type=\"checkbox\" name=\"private\"> Private channel</label>");
+            dialog_submit(&b, edit ? "Save changes" : "Create channel");
+        } else status = 403;
+    } else status = 404;
+    json_object_put(record);
+    sqlite3_close(c.db);
+    if (status != 200) {
+        clear(&b);
+        return problem(r, status, "Dialog unavailable.");
+    }
+    buf(&b, "</div>");
+    return html(r, &b, 200);
+}

@@ -1,4 +1,7 @@
 #include "chat.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -394,6 +397,13 @@ bare_response *channel_action(bare_request *r)
                  "WHERE f.name GLOB 'Meeting recording *' AND m.channel_id=? ORDER BY f.id DESC LIMIT 20",
                  "i", c.channel));
         add_int(out, "can_manage", channel_manage(&c));
+#ifdef APP_HTML
+        if (fragment_requested(r)) {
+            Json *channel = view_channel(&c);
+            sqlite3_close(c.db);
+            return view_details(&c, channel, out);
+        }
+#endif
         sqlite3_close(c.db);
         return reply(r, out, 200);
     }
@@ -517,6 +527,12 @@ bare_response *insights(bare_request *r)
     const char *view = param(r, "view");
     Id ws = c.workspace, actor = c.actor->id;
     bool permitted = admin(&c);
+    Id days = integer(query(r, "days"));
+    if (days != 7 && days != 90)
+        days = 30;
+#ifdef APP_HTML
+    bool fragment = fragment_requested(r);
+#endif
     Json *out = json_object_new_object();
     if (choice(view, "search", "saved") || !strcmp(view, "threads")) {
         const char *needle = query(r, "q");
@@ -542,20 +558,21 @@ bare_response *insights(bare_request *r)
                  "AND m.id<?6 ORDER BY m.id DESC LIMIT 40",
                  "iisisi", actor, ws, c.role, mode, needle, before ? before : (Id)9223372036854775807LL));
     } else if (!strcmp(view, "channel") && c.channel && channel_manage(&c)) {
-        Id days = integer(query(r, "days"));
-        if (days != 7 && days != 90)
-            days = 30;
         counts(out, &c, number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days));
     } else if (!strcmp(view, "workspace") && permitted) {
-        Id days = integer(query(r, "days"));
-        if (days != 7 && days != 90)
-            days = 30;
         counts(out, &c, number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days));
+#ifdef APP_HTML
+        if (fragment)
+            add_int(out, "seat_bytes", number(c.db,
+                "SELECT (SELECT coalesce(sum(length(CAST(m.body AS BLOB))),0) FROM messages m "
+                "JOIN channels c ON c.id=m.channel_id JOIN members seat ON seat.workspace_id=c.workspace_id "
+                "AND seat.user_id=m.user_id WHERE c.workspace_id=?1 AND seat.role<>'guest') + "
+                "(SELECT coalesce(sum(f.size),0) FROM files f JOIN messages m ON m.id=f.message_id "
+                "JOIN channels c ON c.id=m.channel_id JOIN members seat ON seat.workspace_id=c.workspace_id "
+                "AND seat.user_id=f.user_id WHERE c.workspace_id=?1 AND seat.role<>'guest')", "i", ws));
+#endif
     } else if (!strcmp(view, "organization") && permitted) {
-        Id org = number(c.db, "SELECT org_id FROM workspaces WHERE id=?", "i", ws),
-           days = integer(query(r, "days"));
-        if (days != 7 && days != 90)
-            days = 30;
+        Id org = number(c.db, "SELECT org_id FROM workspaces WHERE id=?", "i", ws);
         Id since = number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days);
         add(out, "workspaces",
             rows(c.db,
@@ -606,6 +623,9 @@ bare_response *insights(bare_request *r)
                  "ii", ws, before ? before : (Id)9223372036854775807LL));
     } else if (!strcmp(view, "settings") && permitted) {
         add(out, "workspace", rows(c.db, "SELECT id,name,color,retention FROM workspaces WHERE id=?", "i", ws));
+#ifdef APP_HTML
+        if (!fragment || !strcmp(query(r, "tab"), "apps"))
+#endif
         add(out, "integrations",
             rows(c.db,
                  "SELECT i.id,i.name,i.kind,i.endpoint,i.enabled,i.channel_id,c.name channel,"
@@ -622,6 +642,21 @@ bare_response *insights(bare_request *r)
         sqlite3_close(c.db);
         return problem(r, 403, "This view requires permission.");
     }
+#ifdef APP_HTML
+    if (fragment) {
+        if (!c.channel && choice(view, "workspace", "organization")) {
+            Id channel = integer(query(r, "channel")), actual = 0;
+            if (channel && channel_access(c.db, channel, actor, &actual, NULL) && actual == ws) {
+                c.channel = channel;
+                add_int(out, "can_manage_channel", channel_manage(&c));
+                c.channel = 0;
+            }
+        }
+        bare_response *response = view_insights(&c, out, view, days);
+        sqlite3_close(c.db);
+        return response;
+    }
+#endif
     sqlite3_close(c.db);
     return reply(r, out, 200);
 }

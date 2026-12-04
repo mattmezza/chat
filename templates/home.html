@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#241644">
 <meta name="csrf-token" content="{{csrf}}">
+<meta name="htmx-config" content='{"history":false}'>
 <meta name="description" content="Chat is your team’s workspace for messages, files, and meetings.">
 <title>Chat · Workspace</title>
 <link rel="icon" href="/assets/chat/icon-192.png">
@@ -13,7 +14,7 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js"></script>
+<script type="module" src="/assets/chat/app.js?v=2"></script>
 {{{reload}}}
 </head>
 <body>
@@ -89,7 +90,7 @@
             <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
             <div class="composer-area" id="composer-area">
                 <form id="composer" class="composer">
-                    <div id="composer-context" class="composer-context" hidden></div>
+                    <div id="composer-context" class="composer-context" hidden><span></span><button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel"><i class="icon i-x" aria-hidden="true"></i></button></div>
                     <div class="composer-format">
                         <button type="button" class="icon-button" data-format="bold" title="Bold" aria-label="Bold"><i class="icon i-bold" aria-hidden="true"></i></button>
                         <button type="button" class="icon-button" data-format="italic" title="Italic" aria-label="Italic"><i class="icon i-italic" aria-hidden="true"></i></button>
@@ -126,6 +127,56 @@
 <dialog id="dialog" class="dialog"><div id="dialog-body"></div></dialog>
 <dialog id="meeting" class="meeting"><div id="meeting-body"></div></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
+<template id="template-dialog">
+    <div class="dialog-head"><h2></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close"><i class="icon i-x" aria-hidden="true"></i></button></div>
+    <div class="dialog-content"></div>
+</template>
+<template id="template-dialog-form">
+    <form><div data-form-fields></div><p class="form-error" role="alert" hidden></p><div class="dialog-buttons"><button type="button" class="secondary" data-close-dialog>Cancel</button><button type="submit" class="primary"></button></div></form>
+</template>
+<template id="template-confirm"><p></p></template>
+<template id="template-link-fields">
+    <label>Link text<input name="label" data-focus></label><label>URL<input type="url" name="url" required placeholder="https://"></label>
+</template>
+<template id="template-call-fields">
+    <label>Meeting type<select name="mode"><option value="video">Video call</option><option value="voice">Voice call</option></select></label>
+</template>
+<template id="template-emoji"><div class="emoji-grid"></div></template>
+<template id="template-record">
+    <div class="record-preview"><video playsinline muted autoplay></video></div><p data-record-status>Allow access to begin.</p>
+    <div class="dialog-buttons"><button type="button" class="secondary" data-close-dialog>Cancel</button><button class="primary" type="button" data-stop disabled>Stop</button></div>
+</template>
+<template id="template-help">
+    <p><strong>⌘ / Ctrl + K</strong> searches your workspace. <strong>Enter</strong> sends a message and <strong>Shift + Enter</strong> adds a line.</p>
+    <p>Use the controls on a message to quote, react, reply in a thread, or save it. Open a call to share your screen.</p>
+</template>
+<template id="template-install"><p>Use your browser’s Install app or Add to Home Screen command. Chat opens in its own window when installed.</p></template>
+<template id="template-empty-workspace">
+    <div class="page-head"><h1 tabindex="-1">Your workspace</h1></div>
+    <div class="empty-thread"><h3>No conversations yet</h3><p>Ask your workspace admin to add you to a channel.</p></div>
+</template>
+<template id="template-no-workspaces">
+    <div class="page-head"><h1 tabindex="-1">Your workspace</h1></div>
+    <p>You have not joined a workspace. Ask an administrator for an invitation.</p>
+</template>
+<template id="template-recipient">
+    <button type="button" class="secondary" data-drop-recipient><span></span><i class="icon i-x" aria-hidden="true"></i></button>
+</template>
+<template id="template-thread">
+    <div id="thread-timeline"></div><form class="thread-compose" id="thread-form"><input name="body" type="text" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"><button class="send-button" type="submit" aria-label="Send reply"><i class="icon i-send" aria-hidden="true"></i></button></form>
+</template>
+<template id="template-drawer-loading"><div class="drawer-loading">Loading channel details…</div></template>
+<template id="template-outbox"><div class="data-box"><h3>Queued messages</h3></div></template>
+<template id="template-offline-preferences">
+    <p>Reconnect to update your profile.</p><div data-outbox></div>
+</template>
+<template id="template-outbox-row">
+    <p><span data-job-text></span> <button type="button" class="secondary" data-copy-job>Copy</button> <button type="button" class="secondary" data-drop-job>Discard</button></p>
+</template>
+<template id="template-secret">
+    <p></p><label><span></span><input readonly data-focus></label>
+    <div class="dialog-buttons"><button type="button" class="primary" data-copy-secret><i class="icon i-link" aria-hidden="true"></i> Copy</button></div>
+</template>
 <script type="module" src="/assets/chat/register.js"></script>
 </body>
 </html>

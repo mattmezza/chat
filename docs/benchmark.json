@@ -9,59 +9,74 @@
   },
   "memory_kib": {
     "after_owner_setup": {
-      "VmRSS": 16780,
-      "VmHWM": 16780
+      "VmRSS": 16644,
+      "VmHWM": 16644
     }
   },
   "latencies": {
     "workspace_state": {
-      "p50_ms": 64.84,
-      "p95_ms": 96.55,
+      "p50_ms": 64.64,
+      "p95_ms": 85.57,
       "max_response_bytes": 577
     },
     "people_first_page": {
-      "p50_ms": 27.19,
-      "p95_ms": 32.58,
+      "p50_ms": 26.96,
+      "p95_ms": 32.05,
       "max_response_bytes": 4615
     },
     "people_search": {
-      "p50_ms": 117.77,
-      "p95_ms": 131.05,
+      "p50_ms": 114.7,
+      "p95_ms": 121.35,
       "max_response_bytes": 140
     },
     "channel_members": {
-      "p50_ms": 26.21,
-      "p95_ms": 29.57,
+      "p50_ms": 27.25,
+      "p95_ms": 33.3,
       "max_response_bytes": 4623
     },
     "group_members": {
-      "p50_ms": 26.89,
-      "p95_ms": 31.98,
+      "p50_ms": 27.06,
+      "p95_ms": 30.81,
       "max_response_bytes": 4623
     },
     "permissions": {
-      "p50_ms": 26.8,
-      "p95_ms": 29.3,
+      "p50_ms": 26.7,
+      "p95_ms": 30.97,
       "max_response_bytes": 5528
     },
     "seat_storage": {
-      "p50_ms": 28.88,
-      "p95_ms": 33.68,
+      "p50_ms": 28.72,
+      "p95_ms": 34.76,
       "max_response_bytes": 6303
     },
+    "people_fragment": {
+      "p50_ms": 27.05,
+      "p95_ms": 30.18,
+      "max_response_bytes": 11915
+    },
+    "people_search_fragment": {
+      "p50_ms": 117.72,
+      "p95_ms": 129.65,
+      "max_response_bytes": 342
+    },
+    "permission_fragment": {
+      "p50_ms": 26.92,
+      "p95_ms": 32.68,
+      "max_response_bytes": 17258
+    },
     "channel_details": {
-      "p50_ms": 33.46,
-      "p95_ms": 38.23,
+      "p50_ms": 36.72,
+      "p95_ms": 45.28,
       "max_response_bytes": 720
     },
     "timeline": {
-      "p50_ms": 27.13,
-      "p95_ms": 30.83,
+      "p50_ms": 26.77,
+      "p95_ms": 35.4,
       "max_response_bytes": 67818
     }
   },
   "memory_after_workload_kib": {
-    "VmRSS": 19804,
-    "VmHWM": 34172
+    "VmRSS": 19648,
+    "VmHWM": 33628
   }
 }

@@ -1,0 +1,22 @@
+#ifndef CHAT_VIEWS_H
+#define CHAT_VIEWS_H
+#include "chat.h"
+
+bool fragment_requested(bare_request *);
+size_t view_count(Json *);
+Json *view_row(Json *, size_t);
+void view_icon(Buffer *, const char *);
+void view_avatar(Buffer *, Json *, const char *presence);
+void view_button(Buffer *, const char *attribute, const char *action, const char *style,
+                 const char *icon, const char *label);
+void view_option(Buffer *, const char *value, const char *label, bool selected);
+void view_page(Buffer *, const char *title, const char *extra);
+void view_browser(Buffer *, const Context *, const char *view, Id target, const char *label);
+bare_response *view_members(Context *, Json *, const char *, bool, Id);
+bare_response *view_insights(Context *, Json *, const char *, Id days);
+bare_response *view_panel(bare_request *);
+bare_response *view_dialog(bare_request *);
+bare_response *view_sidebar(Context *, Json *state);
+Json *view_channel(const Context *);
+bare_response *view_details(Context *, Json *channel, Json *details);
+#endif

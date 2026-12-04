@@ -460,6 +460,7 @@ a {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
 }
 .workspace-head {
   height: 70px;
@@ -1654,7 +1655,8 @@ a {
   flex: 1;
   min-width: 0;
 }
-.result-row p {
+.result-row .result-body {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1713,6 +1715,11 @@ a {
   color: var(--muted);
   margin: 0 0 12px;
 }
+.table-scroll { overflow-x: auto; }
+.dm-composer { max-width: 720px; }
+.dm-composer .member-selection { margin-bottom: 14px; }
+.dm-composer .dialog-search { margin-bottom: 12px; }
+.dm-composer .dialog-buttons { margin-top: 18px; }
 .page-head {
   display: flex;
   justify-content: space-between;

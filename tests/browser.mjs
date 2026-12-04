@@ -112,6 +112,24 @@ try {
     await register(guest,'Browser Guest','guest@example.test',guestInvite.url);
     assert.equal(await guest.getByRole('button',{name:'Create channel',exact:true}).count(),0);
 
+    const sidebar=owner.getByRole('separator',{name:'Resize channel sidebar'});
+    const drawer=owner.getByRole('separator',{name:'Resize details panel'});
+    const panelWidth=async(handle)=>Number(await handle.getAttribute('aria-valuenow'));
+    const beforeSide=await panelWidth(sidebar), beforeDrawer=await panelWidth(drawer);
+    const handle=await sidebar.boundingBox();
+    await owner.mouse.move(handle.x+handle.width/2,handle.y+180);
+    await owner.mouse.down();
+    await owner.mouse.move(handle.x+handle.width/2+38,handle.y+180,{steps:4});
+    await owner.mouse.up();
+    await drawer.focus();
+    await owner.keyboard.press('Shift+ArrowLeft');
+    assert.equal(await panelWidth(sidebar),beforeSide+38);
+    assert.equal(await panelWidth(drawer),beforeDrawer+32);
+    await owner.reload();
+    await owner.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
+    assert.equal(await panelWidth(sidebar),beforeSide+38);
+    assert.equal(await panelWidth(drawer),beforeDrawer+32);
+
     await post(owner,'Browser message **bold text**');
     const row=await message(owner,'Browser message');
     assert.equal(await row.locator('strong').textContent(),'bold text');
@@ -159,6 +177,11 @@ try {
     await owner.getByRole('heading',{name:'Workspace insights'}).waitFor(timeout);
     await openRole(owner,'Organization').click();
     await owner.getByRole('heading',{name:'Organization insights'}).waitFor(timeout);
+    await openRole(owner,'Settings').click();
+    await openRole(owner,'Permissions').click();
+    await owner.getByLabel('Role for Browser Member').waitFor(timeout);
+    await openRole(owner,'Audit log').click();
+    await owner.locator('#audit-results table').waitFor(timeout);
     await owner.getByRole('link',{name:'general',exact:true}).click();
     await owner.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
 
@@ -234,12 +257,16 @@ try {
     const thirdInvite=await json(owner,endpoint+'/invite',{email:'third@example.test',role:'member'});
     await register(third,'Browser Third','third@example.test',thirdInvite.url);
     await openRole(owner,'DMs').click();
+    await owner.locator('#panel-page').getByRole('heading',{name:'New direct message'}).waitFor(timeout);
+    assert.equal(await owner.locator('#dialog').evaluate(dialog=>dialog.open),false);
+    assert.equal(await owner.locator('#conversation').isVisible(),false);
+    assert.equal(new URL(owner.url()).searchParams.get('view'),'dm');
     await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Member');
     await owner.locator('[data-pick]').getByText('Browser Member').click();
     await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Third');
     await owner.locator('[data-pick]').getByText('Browser Third').click();
     await openRole(owner,'Open conversation').click();
-    await owner.getByRole('heading',{name:'Browser Member, Browser Third',exact:true}).waitFor(timeout);
+    await owner.getByRole('heading',{name:'Browser Member, Browser Third',level:1,exact:true}).waitFor(timeout);
     await post(owner,'Group history follows this conversation.');
     await message(owner,'Group history follows this conversation.');
     const convert=owner.getByRole('button',{name:'Convert to private channel',exact:true});
@@ -272,6 +299,16 @@ try {
     await mobile.locator('#drawer [data-do=close-drawer]').click();
     await mobile.locator('#mobile-sidebar').click();
     assert.equal(await mobile.locator('.sidebar').isVisible(),true);
+    await mobile.locator('.new-chat').click();
+    await mobile.locator('#panel-page').getByRole('heading',{name:'New direct message'}).waitFor(timeout);
+    assert.equal(await mobile.locator('.sidebar').isVisible(),false);
+    await mobile.goBack();
+    await mobile.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
+    await mobile.goForward();
+    await mobile.locator('#panel-page').getByRole('heading',{name:'New direct message'}).waitFor(timeout);
+    await openRole(mobile,'Cancel').click();
+    await mobile.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
+    await mobile.locator('#mobile-sidebar').click();
     await mobile.getByRole('link',{name:'browser-lab',exact:true}).click();
     assert.equal(await mobile.locator('.sidebar').isVisible(),false);
     assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);

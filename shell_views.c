@@ -1,0 +1,225 @@
+#include "views.h"
+#include <time.h>
+#include <stdio.h>
+#include <string.h>
+
+void view_avatar(Buffer *b, Json *person, const char *presence)
+{
+    const char *color = str(person, "color");
+    const char *const options[] = {"lavender", "pink", "violet", "teal", "peach", "blue", "green"};
+    const char *allowed = options[0];
+    for (size_t i = 0; i < sizeof(options) / sizeof(*options); ++i)
+        if (!strcmp(color, options[i]))
+            allowed = options[i];
+    buf(b, "<span class=\"avatar-wrap\"><span class=\"avatar %s\" title=\"", allowed);
+    escape(b, str(person, "name"));
+    buf(b, "\">");
+    const char *initials = str(person, "initials");
+    escape(b, *initials ? initials : "?");
+    buf(b, "</span>%s</span>", presence ? "<span class=\"presence-indicator\"></span>" : "");
+}
+
+static const char *channel_icon(Json *channel)
+{
+    return !strcmp(str(channel, "kind"), "private") ? "lock" : "hash";
+}
+
+static void nav_row(Buffer *b, Id ws, Json *channel)
+{
+    Id id = val(channel, "id"), unread = val(channel, "unread");
+    buf(b, "<a href=\"/?w=%lld&amp;c=%lld\" class=\"side-row%s\" data-channel=\"%lld\">",
+        ws, id, unread ? " unread" : "", id);
+    if (!strcmp(str(channel, "kind"), "dm"))
+        view_avatar(b, channel, val(channel, "online") > (Id)time(NULL) - 180 ? "online" : NULL);
+    else view_icon(b, channel_icon(channel));
+    buf(b, "<span>");
+    escape(b, str(channel, "name"));
+    buf(b, "</span>");
+    if (unread > 99) buf(b, "<span class=\"count\">99+</span>");
+    else if (unread) buf(b, "<span class=\"count\">%lld</span>", unread);
+    buf(b, "</a>");
+}
+
+static void section(Buffer *b, Id ws, const char *name, const char *key, Json *channels, const char *op, const char *label)
+{
+    bool custom = !strncmp(key, "custom-", 7), dm = !strcmp(key, "direct");
+    buf(b, "<section class=\"side-section\"><div class=\"side-heading\"><button type=\"button\" class=\"section-toggle\" "
+           "data-collapse=\"%s\" aria-expanded=\"true\">", key);
+    view_icon(b, "chevron-down");
+    buf(b, "<span>");
+    escape(b, name);
+    buf(b, "</span></button>");
+    if (op) {
+        buf(b, "<button type=\"button\" class=\"icon-button\" data-do=\"%s\" data-section=\"%s\" aria-label=\"%s",
+            op, key, custom ? "Manage " : "");
+        escape(b, label);
+        buf(b, "\">");
+        view_icon(b, custom ? "ellipsis" : "plus");
+        buf(b, "</button>");
+    }
+    buf(b, "</div><div>");
+    for (size_t i = 0; i < view_count(channels); ++i)
+        nav_row(b, ws, view_row(channels, i));
+    if (custom && !view_count(channels))
+        buf(b, "<small class=\"loading-label\">Move a channel here from its details.</small>");
+    if (!custom && op)
+        view_button(b, "data-do", op, "side-add", "plus", dm ? "New message" : "Add channels");
+    buf(b, "</div></section>");
+}
+
+static void number_key(char key[32], Id id) { snprintf(key, 32, "%lld", id); }
+
+bare_response *view_sidebar(Context *c, Json *state)
+{
+    Buffer b = {0};
+    Json *me = item(state, "me"), *ws = item(state, "workspaces");
+    buf(&b, "<template data-slot=\"profile-toggle\">");
+    view_avatar(&b, me, "online");
+    buf(&b, "</template><template data-slot=\"profile-label\"><b>");
+    escape(&b, str(me, "name"));
+    buf(&b, "</b><small>");
+    escape(&b, str(me, "email"));
+    buf(&b, "</small></template><template data-slot=\"workspace-menu\"><div class=\"pop-profile\"><b>Workspaces</b></div>");
+    for (size_t i = 0; i < view_count(ws); ++i) {
+        Json *work = view_row(ws, i);
+        Id id = val(work, "id");
+        buf(&b, "<button type=\"button\" data-switch=\"%lld\">", id);
+        view_icon(&b, id == c->workspace ? "check" : "layout-grid");
+        escape(&b, str(work, "name"));
+        buf(&b, "</button>");
+    }
+    if (c->workspace && !strcmp(c->role, "owner"))
+        view_button(&b, "data-do", "new-workspace", "", "plus", "Create workspace");
+    buf(&b, "</template><template data-slot=\"sidebar-groups\">");
+    if (c->workspace) {
+        Json *channels = item(state, "channels"), *sections = item(state, "sections"),
+             *placements = item(state, "placements");
+        Json *buckets = json_object_new_object(), *by_channel = json_object_new_object();
+        Json *direct = json_object_new_array(), *regular = json_object_new_array();
+        for (size_t i = 0; i < view_count(placements); i++) {
+            Json *placement = view_row(placements, i);
+            char key[32];
+            number_key(key, val(placement, "channel_id"));
+            add_int(by_channel, key, val(placement, "section_id"));
+        }
+        for (size_t i = 0; i < view_count(channels); i++) {
+            Json *channel = view_row(channels, i);
+            char key[32];
+            number_key(key, val(channel, "id"));
+            Id id = val(by_channel, key);
+            Json *bucket = !strcmp(str(channel, "kind"), "dm") ? direct : regular;
+            if (id) {
+                number_key(key, id);
+                bucket = item(buckets, key);
+                if (!bucket) {
+                    bucket = json_object_new_array();
+                    add(buckets, key, bucket);
+                }
+            }
+            json_object_array_add(bucket, json_object_get(channel));
+        }
+        for (size_t i = 0; i < view_count(sections); i++) {
+            Json *s = view_row(sections, i);
+            char key[32], item_key[48];
+            number_key(key, val(s, "id"));
+            snprintf(item_key, sizeof(item_key), "custom-%s", key);
+            section(&b, c->workspace, str(s, "name"), item_key, item(buckets, key), "section-menu", str(s, "name"));
+        }
+        bool guest = !strcmp(c->role, "guest");
+        section(&b, c->workspace, "Channels", "channels", regular, guest ? NULL : "new-channel", "Create channel");
+        section(&b, c->workspace, "Direct messages", "direct", direct, "dms", "New direct message");
+        view_button(&b, "data-do", "new-section", "side-add", "plus", "Create section");
+        json_object_put(regular);
+        json_object_put(direct);
+        json_object_put(by_channel);
+        json_object_put(buckets);
+    }
+    buf(&b, "</template>");
+    json_object_put(state);
+    return html(c->req, &b, 200);
+}
+
+static void drawer_link(Buffer *b, const char *icon, const char *label, const char *action, const char *href)
+{
+    if (action) buf(b, "<button type=\"button\" class=\"drawer-link\" data-do=\"%s\">", action);
+    else buf(b, "<a class=\"drawer-link\" href=\"%s\">", href);
+    view_icon(b, icon);
+    buf(b, "<span>");
+    escape(b, label);
+    buf(b, "</span>");
+    view_icon(b, "chevron-right");
+    buf(b, "%s", action ? "</button>" : "</a>");
+}
+
+bare_response *view_details(Context *c, Json *channel, Json *details)
+{
+    Buffer b = {0};
+    bool dm = !strcmp(str(channel, "kind"), "dm"), priv = !strcmp(str(channel, "kind"), "private");
+    bool manage = flag(details, "can_manage"), guest = !strcmp(c->role, "guest");
+    const char *icon = dm ? "messages-square" : channel_icon(channel);
+    const char *kind = dm ? (flag(channel, "group_dm") ? "Group message" : "Direct message") :
+                       priv ? "Private channel" : "Public channel";
+    Json *people = item(details, "members"), *recordings = item(details, "recordings");
+    Id members = val(details, "member_count");
+    buf(&b, "<template data-slot=\"channel-badge\">");
+    if (dm) view_avatar(&b, channel, val(channel, "online") > (Id)time(NULL) - 180 ? "online" : NULL);
+    else view_icon(&b, icon);
+    buf(&b, "</template><template data-slot=\"face-stack\">");
+    for (size_t i = 0; i < view_count(people) && i < 3; i++)
+        view_avatar(&b, view_row(people, i), NULL);
+    if (members) buf(&b, "<span class=\"face-count\">%lld</span>", members);
+    buf(&b, "</template><template data-slot=\"drawer-title\">%s</template>"
+           "<template data-slot=\"drawer-body\"%s><div class=\"drawer-cover\"><span class=\"channel-badge\">",
+        dm ? "Conversation details" : "Channel details", manage ? " data-can-manage" : "");
+    view_icon(&b, icon);
+    buf(&b, "</span><h3>%s", dm ? "" : "#");
+    escape(&b, str(channel, "name"));
+    buf(&b, "</h3><p>");
+    const char *topic = str(channel, "topic");
+    escape(&b, dm ? "" : *topic ? topic : "No topic has been added.");
+    buf(&b, "</p><div class=\"drawer-meta\">");
+    view_icon(&b, dm ? icon : priv ? "lock" : "globe");
+    buf(&b, " %s</div></div><section class=\"drawer-block\"><h3>Members <small>%lld</small></h3>", kind, members);
+    for (size_t i = 0; i < view_count(people); i++) {
+        Json *p = view_row(people, i);
+        buf(&b, "<div class=\"drawer-user\">");
+        view_avatar(&b, p, val(p, "seen") > (Id)time(NULL) - 180 ? "online" : NULL);
+        buf(&b, "<b>");
+        escape(&b, str(p, "name"));
+        buf(&b, "%s</b><small>%s</small></div>", val(p, "id") == c->actor->id ? " (you)" : "",
+            flag(p, "manager") ? "Manager" : !strcmp(str(p, "role"), "guest") ? "Guest" : "");
+    }
+    if (!view_count(people)) buf(&b, "<p class=\"form-caption\">No members yet.</p>");
+    if (manage && !dm) drawer_link(&b, "users", "Manage members", "channel-members", NULL);
+    else if (!dm && !guest && !flag(channel, "joined")) drawer_link(&b, "plus", "Join channel", "join-channel", NULL);
+    else if (members > (Id)view_count(people)) drawer_link(&b, "users", "View members", "channel-members", NULL);
+    buf(&b, "</section><section class=\"drawer-block\"><h3>Conversation</h3>");
+    drawer_link(&b, "folder-open", "Move to section", "move-channel", NULL);
+    if (manage) {
+        char url[100];
+        snprintf(url, sizeof(url), "/w/%lld/c/%lld/export", c->workspace, c->channel);
+        drawer_link(&b, "chart-no-axes-column", "Channel insights", "channel-analytics", NULL);
+        drawer_link(&b, "download", "Export conversation", NULL, url);
+    }
+    if (flag(details, "can_convert")) drawer_link(&b, "lock", "Convert to private channel", "convert-dm", NULL);
+    if (manage && !dm) drawer_link(&b, "square-pen", "Edit channel", "edit-channel", NULL);
+    buf(&b, "</section>");
+    if (view_count(recordings)) {
+        buf(&b, "<section class=\"drawer-block\"><h3>Meeting recordings</h3>");
+        for (size_t i = 0; i < view_count(recordings); ++i) {
+            Json *file = view_row(recordings, i);
+            buf(&b, "<a class=\"drawer-link\" href=\"/files/%lld\" target=\"_blank\" rel=\"noopener\">", val(file, "id"));
+            view_icon(&b, "video");
+            buf(&b, "<span>");
+            escape(&b, str(file, "name"));
+            buf(&b, "</span>");
+            view_icon(&b, "external-link");
+            buf(&b, "</a>");
+        }
+        buf(&b, "</section>");
+    }
+    buf(&b, "</template>");
+    json_object_put(channel);
+    json_object_put(details);
+    return html(c->req, &b, 200);
+}

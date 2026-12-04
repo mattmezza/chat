@@ -48,7 +48,7 @@ export function createMeeting(ui) {
             ${action("mic", "Mute", "mic")}${action("camera", "Camera", "video")}${action("screen", "Share screen", "monitor-up")}
             ${action("draw", "Annotate", "pen-line")}${action("clear", "Clear marks", "eraser")}${action("record", "Record", "circle-dot")}
             ${action("leave", "Leave", "phone-off", "danger-button")}
-            ${current.host === state.data.me.id || state.details?.can_manage ? action("end", "End for everyone", "phone-off", "danger-button") : ""}</footer>`;
+            ${current.host === state.data.me.id || state.canManageChannel ? action("end", "End for everyone", "phone-off", "danger-button") : ""}</footer>`;
     $("[data-call=draw]").hidden = true;
     $("[data-call=clear]").hidden = true;
     modal.showModal();

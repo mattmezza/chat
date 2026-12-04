@@ -1,4 +1,7 @@
 #include "chat.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -88,6 +91,14 @@ bare_response *member_list(bare_request *r)
     }
     if (!strcmp(view, "storage"))
         storage_usage(c.db, workspace, page);
+#ifdef APP_HTML
+    if (fragment_requested(r)) {
+        bool manager = !strcmp(view, "channel") && channel_manage(&c) &&
+                       number(c.db, "SELECT 1 FROM channels WHERE id=? AND kind<>'dm'", "i", target);
+        sqlite3_close(c.db);
+        return view_members(&c, page, view, manager, next);
+    }
+#endif
     sqlite3_close(c.db);
     Json *out = json_object_new_object();
     add(out, "members", page);

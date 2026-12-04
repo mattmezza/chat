@@ -259,6 +259,13 @@ def run(base, database):
     assert "email" not in member.call(endpoint+"/members/people")["members"][0] or not member.call(endpoint+"/members/people")["members"][0]["email"]
     assert not guest.call(endpoint+"/members/dm")["members"]
     guest.call(endpoint+"/members/permissions",code=403)
+    guest.call(endpoint+"/members/permissions?fragment=1",code=403)
+    guest.call(endpoint+"/insights/settings?fragment=1&tab=people",code=403)
+    guest.call(endpoint+"/dialogs/invite?fragment=1",code=403)
+    assert b'data-slot="sidebar-groups"' in owner.call(endpoint+"/state?fragment=1")
+    assert b'id="new-dm"' in owner.call(endpoint+"/panels/dm?fragment=1")
+    assert b'data-member-page' in owner.call(endpoint+"/members/permissions?fragment=1")
+    assert b'data-slot="drawer-body"' in owner.call(f"{endpoint}/c/{general}/details/details?fragment=1")
     member.call(endpoint+f"/members/group?target={group_id}",code=403)
     with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)

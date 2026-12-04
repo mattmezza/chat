@@ -1,6 +1,5 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js";
-import { createMeeting } from "/assets/chat/meeting.js";
+import { createPanels } from "/assets/chat/panels.js?v=2";
 import { resizePanels } from "/assets/chat/layout.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -28,10 +27,8 @@ const avatar = ({ initials, color, name } = {}, presence = false) => {
     : "lavender";
   return `<span class="avatar-wrap"><span class="avatar ${style}" title="${esc(name)}">${esc(initials || "?")}</span>${presence ? '<span class="presence-indicator"></span>' : ""}</span>`;
 };
-const online = (value) => Number(value) > Date.now() / 1000 - 180;
 const chat = $("#conversation");
 const grid = $("#body-grid");
-const drawer = $("#drawer");
 const detailsBody = $("#drawer-body");
 const scroller = $("#chat-scroll");
 const timeline = $("#timeline");
@@ -65,7 +62,7 @@ const state = {
   quote: null,
   editing: 0,
   data: null,
-  details: null,
+  canManageChannel: false,
   view: "chat",
   timelineVersion: null,
 };
@@ -77,14 +74,13 @@ const selected = () =>
 const path = (channel = state.channel, ws = state.workspace) =>
   `/w/${ws}/c/${channel}`;
 const workspacePath = () => `/w/${state.workspace}`;
-const defined = (input, fallback = []) => input ?? fallback;
 const onlineLabel = $("#network");
-let toastTimer, installPrompt, focused, refreshTask;
+let toastTimer, installPrompt, focused, refreshTask, viewEpoch = 0;
 let selectedGeneration = 0,
   workspaceNavigation = 0;
 let initialized = false;
 let modalOptions = {};
-let lastSide = "";
+let sidebarSignature, sidebarRequest, detailRequest, channelFragments;
 let activityPolls = 0;
 let lastFullChannelRefresh = 0;
 
@@ -137,8 +133,39 @@ function toast(text) {
 function showError(error) {
   toast(error.message || "Something went wrong.");
 }
-function time(seconds, format) {
-  return new Date(seconds * 1000).toLocaleString(undefined, format);
+async function fragment(url, signal) {
+  const slot = document.createElement("div");
+  const response = document.createDocumentFragment();
+  let status = 0;
+  slot.hidden = true;
+  slot.addEventListener("htmx:after:request", (event) => {
+    status = event.detail.ctx.response.status;
+  });
+  document.body.append(slot);
+  try {
+    await htmx.ajax("GET", url, {
+      source: slot, target: slot, swap: "innerHTML",
+      ...(signal ? { fetch: (input, request) => fetch(input, { ...request, signal }) } : {}),
+    });
+    if (status === 401) location.href = "/login";
+    if (!status || status >= 400) {
+      const error = Error(status === 403 ? "This view requires permission." : "The view could not be loaded.");
+      error.status = status;
+      throw error;
+    }
+    for (const el of slot.querySelectorAll("[data-local-time]")) {
+      const date = new Date(+el.dataset.localTime * 1000);
+      el.dateTime = date.toISOString();
+      el.textContent = date.toLocaleString(undefined, {
+        month: "short", day: "numeric",
+        ...(el.hasAttribute("data-clock") ? { hour: "numeric", minute: "2-digit" } : {}),
+      });
+    }
+    response.append(...slot.childNodes);
+    return response;
+  } finally {
+    slot.remove();
+  }
 }
 
 function prepareTimeline(target) {
@@ -172,18 +199,32 @@ function prepareTimeline(target) {
   }
 }
 
-function popup(title, content, options = {}) {
+function openDialog(content, options = {}) {
   if (!dialog.open) focused = document.activeElement;
   modalOptions = options;
-  dialogBody.innerHTML = `<div class="dialog-head"><h2>${esc(title)}</h2><button class="icon-button" data-close-dialog aria-label="Close">${icon("x")}</button></div><div class="dialog-content">${content}</div>`;
+  dialogBody.replaceChildren(content);
   if (!dialog.open) dialog.showModal();
   queueMicrotask(() => dialogBody.querySelector("[data-focus]")?.focus());
   return dialogBody;
 }
-const actions = (label = "Save") =>
-  `<p class="form-error" role="alert" hidden></p><div class="dialog-buttons"><button type="button" class="secondary" data-close-dialog>Cancel</button><button type="submit" class="primary">${esc(label)}</button></div>`;
+function template(name) {
+  return document.getElementById(`template-${name}`).content.cloneNode(true);
+}
+function popup(title, content) {
+  const layout = template("dialog");
+  $("h2", layout).textContent = title;
+  $(".dialog-content", layout).append(content);
+  return openDialog(layout);
+}
 function modalForm(title, fields, label, submit) {
-  const box = popup(title, `<form>${fields}${actions(label)}</form>`);
+  const content = template("dialog-form");
+  $("[data-form-fields]", content).replaceWith(fields);
+  $(".primary", content).textContent = label;
+  const box = popup(title, content);
+  bindForm(box, submit);
+  return box;
+}
+function bindForm(box, submit) {
   $("form", box).addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget,
@@ -192,7 +233,7 @@ function modalForm(title, fields, label, submit) {
     button.disabled = true;
     error.hidden = true;
     try {
-      if ((await submit(new FormData(form))) !== false && dialog.open)
+      if ((await submit(new FormData(form))) !== false && form.isConnected && dialog.open)
         dialog.close();
     } catch (reason) {
       error.textContent = reason.message;
@@ -216,7 +257,9 @@ dialog.addEventListener("click", (event) => {
   if (event.target.closest("[data-close-dialog]")) dialog.close();
 });
 function confirmAction(title, body, label, callback) {
-  return modalForm(title, `<p>${esc(body)}</p>`, label, callback);
+  const fields = template("confirm");
+  $("p", fields).textContent = body;
+  return modalForm(title, fields, label, callback);
 }
 
 function setTheme(choice) {
@@ -245,122 +288,84 @@ function initials(name) {
     .join("")
     .toUpperCase();
 }
-function sidebarRow(channel) {
-  const active = channel.id === state.channel && state.view === "chat";
-  const symbol =
-    channel.kind === "dm"
-      ? avatar(channel, online(channel.online))
-      : icon(channel.kind === "private" ? "lock" : "hash");
-  return `<a href="/?w=${state.workspace}&amp;c=${channel.id}" class="side-row ${active ? "on" : ""} ${channel.unread ? "unread" : ""}" data-channel="${channel.id}" ${active ? 'aria-current="page"' : ""}>${symbol}<span>${esc(channel.name)}</span>${channel.unread && !active ? `<span class="count">${channel.unread > 99 ? "99+" : channel.unread}</span>` : ""}</a>`;
+function applySlots(content, include = () => true) {
+  for (const part of content.querySelectorAll("template[data-slot]")) {
+    const id = part.dataset.slot;
+    if (include(id)) document.getElementById(id).replaceChildren(part.content.cloneNode(true));
+  }
 }
-function section(title, key, body, addOp, label) {
-  const collapsed =
-    local.get(
-      `chat-collapse-${state.data.me.id}-${state.workspace}-${key}`,
-    ) === "1";
-  return `<section class="side-section"><div class="side-heading"><button class="section-toggle" data-collapse="${key}" aria-expanded="${!collapsed}">${icon(collapsed ? "chevron-right" : "chevron-down")}<span>${esc(title)}</span></button>
-        ${addOp ? `<button class="icon-button" data-do="${addOp}" data-section="${key}" aria-label="${esc(label)}" title="${esc(label)}">${icon(key.startsWith("custom-") ? "ellipsis" : "plus")}</button>` : ""}</div><div ${collapsed ? "hidden" : ""}>${body}</div></section>`;
+
+function toggleSection(toggle, collapsed) {
+  toggle.setAttribute("aria-expanded", String(!collapsed));
+  toggle.closest(".side-section").lastElementChild.hidden = collapsed;
+  $(".icon", toggle).classList.toggle("i-chevron-down", !collapsed);
+  $(".icon", toggle).classList.toggle("i-chevron-right", collapsed);
 }
-function sidebar() {
-  if (!state.data) return;
+
+function collapseKey(toggle) {
+  return `chat-collapse-${state.data.me.id}-${state.workspace}-${toggle.dataset.collapse}`;
+}
+
+function highlightChannel() {
+  const root = $("#sidebar-groups");
+  const previous = $(".on", root);
+  previous?.classList.remove("on");
+  previous?.removeAttribute("aria-current");
+  if (state.view !== "chat") return;
+  const active = $(`[data-channel="${state.channel}"]`, root);
+  active?.classList.add("on");
+  active?.setAttribute("aria-current", "page");
+}
+
+async function syncSidebar() {
+  const data = state.data;
+  const ws = state.workspace;
   const work = workspace();
   const name = work?.name || "Chat";
-  const me = state.data.me;
   document.documentElement.dataset.accent = work?.color || "violet";
   $(".workspace-title span").textContent = name;
   $("#rail-workspace").textContent = initials(name);
   $("#top-search span").textContent = `Search in ${name}`;
-  $("#profile-toggle").innerHTML = avatar(me, true);
-  $("#profile-label").innerHTML =
-    `<b>${esc(me.name)}</b><small>${esc(me.email)}</small>`;
-  $("#workspace-menu").innerHTML =
-    `<div class="pop-profile"><b>Workspaces</b></div>${state.data.workspaces
-      .map(
-        (w) =>
-          `<button data-switch="${w.id}">${icon(w.id === state.workspace ? "check" : "layout-grid")}${esc(w.name)}</button>`,
-      )
-      .join("")}
-        ${work?.role === "owner" ? `<button data-do="new-workspace">${icon("plus")} Create workspace</button>` : ""}`;
-  const channels = defined(state.data.channels);
-  const placements = defined(state.data.placements);
-  const guest = state.data.role === "guest";
-  const markup =
-    defined(state.data.sections)
-      .map((s) =>
-        section(
-          s.name,
-          `custom-${s.id}`,
-          channels
-            .filter((c) =>
-              placements.some(
-                (place) =>
-                  place.section_id === s.id && place.channel_id === c.id,
-              ),
-            )
-            .map(sidebarRow)
-            .join("") ||
-            '<small class="loading-label">Move a channel here from its details.</small>',
-          "section-menu",
-          `Manage ${s.name}`,
-        ),
-      )
-      .join("") +
-    section(
-      "Channels",
-      "channels",
-      channels
-        .filter(
-          (c) =>
-            c.kind !== "dm" && !placements.some((p) => p.channel_id === c.id),
-        )
-        .map(sidebarRow)
-        .join("") +
-        (!guest
-          ? `<button data-do="new-channel" class="side-add">${icon("plus")} Add channels</button>`
-          : ""),
-      !guest ? "new-channel" : "",
-      "Create channel",
-    ) +
-    section(
-      "Direct messages",
-      "direct",
-      channels
-        .filter(
-          (c) =>
-            c.kind === "dm" && !placements.some((p) => p.channel_id === c.id),
-        )
-        .map(sidebarRow)
-        .join("") +
-        `<button data-do="dms" class="side-add">${icon("plus")} New message</button>`,
-      "dms",
-      "New direct message",
-    ) +
-    `<button data-do="new-section" class="side-add">${icon("plus")} Create section</button>`;
-  if (String(markup) !== lastSide) {
-    $("#sidebar-groups").innerHTML = markup;
-    lastSide = markup;
-  }
   $("[data-do=analytics].rail-button").hidden = !isAdmin();
   $("[data-do=settings].rail-button").hidden = !isAdmin();
+  const signature = JSON.stringify([ws, data.me, data.workspaces, data.role, data.sections, data.placements,
+    data.channels?.map(({ id, name, kind, initials, color, online, unread }) =>
+      [id, name, kind, initials, color, online > Date.now() / 1000 - 180, unread])]);
+  if (signature === sidebarSignature) {
+    if (sidebarRequest?.signature !== signature) sidebarRequest?.abort();
+    return;
+  }
+  if (sidebarRequest?.signature === signature) return sidebarRequest.result;
+  sidebarRequest?.abort();
+  const request = new AbortController();
+  request.signature = signature;
+  request.result = (async () => {
+    try {
+      const content = await fragment((ws ? `/w/${ws}` : "") + "/state?fragment=1", request.signal);
+      if (request.signal.aborted || ws !== state.workspace) return;
+      applySlots(content);
+      for (const toggle of document.querySelectorAll("#sidebar-groups [data-collapse]"))
+        toggleSection(toggle, local.get(collapseKey(toggle)) === "1");
+      highlightChannel();
+      sidebarSignature = signature;
+    } catch (reason) {
+      if (!request.signal.aborted) throw reason;
+    } finally {
+      if (sidebarRequest === request) sidebarRequest = undefined;
+    }
+  })();
+  sidebarRequest = request;
+  return request.result;
 }
+
 function refreshHeader() {
   const channel = selected();
   if (!channel) return;
   const dm = channel.kind === "dm";
-  $("#channel-badge").innerHTML = dm
-    ? avatar(channel, online(channel.online))
-    : icon(channel.kind === "private" ? "lock" : "hash");
   $("#channel-title").textContent = channel.name;
   $("#channel-topic").textContent =
     (dm ? (channel.group_dm ? "Group message" : "Direct message") : channel.topic) || "Channel conversation";
   composer.placeholder = `Message ${dm ? channel.name : "#" + channel.name}`;
-  const people = defined(state.details?.members);
-  $("#face-stack").innerHTML =
-    people
-      .slice(0, 3)
-      .map((p) => avatar(p))
-      .join("") +
-    (state.details?.member_count ? `<span class="face-count">${state.details.member_count}</span>` : "");
   $("#call-button span").textContent = channel.room
     ? "Join call"
     : "Start call";
@@ -375,79 +380,46 @@ function drawerOpen(open) {
   $("#channel-title").setAttribute("aria-expanded", String(open));
 }
 function renderDetails() {
-  if (state.thread || !selected()) return;
-  const channel = selected(),
-    detail = state.details || {};
-  const dm = channel.kind === "dm",
-    people = defined(detail.members);
-  const guest = state.data.role === "guest";
-  const mainIcon = dm
-    ? "messages-square"
-    : channel.kind === "private"
-      ? "lock"
-      : "hash";
-  $("#drawer-title").textContent = dm
-    ? "Conversation details"
-    : "Channel details";
-  detailsBody.innerHTML = `<div class="drawer-cover"><span class="channel-badge">${icon(mainIcon)}</span><h3>${dm ? "" : "#"}${esc(channel.name)}</h3>
-        <p>${esc(dm ? "" : channel.topic || "No topic has been added.")}</p>
-        <div class="drawer-meta">${icon(dm ? "messages-square" : channel.kind === "private" ? "lock" : "globe")} ${dm ? (channel.group_dm ? "Group message" : "Direct message") : channel.kind === "private" ? "Private channel" : "Public channel"}</div></div>
-        <section class="drawer-block"><h3>Members <small>${detail.member_count || 0}</small></h3>${
-          people.length
-            ? people
-                .slice(0, 6)
-                .map(
-                  (p) =>
-                    `<div class="drawer-user">${avatar(p, online(p.seen))}<b>${esc(p.name)}${p.id === state.data.me.id ? " (you)" : ""}</b><small>${p.manager ? "Manager" : p.role === "guest" ? "Guest" : ""}</small></div>`,
-                )
-                .join("")
-            : '<p class="form-caption">No members yet.</p>'
-        }
-        ${
-          detail.can_manage && !dm
-            ? `<button class="drawer-link" data-do="channel-members">${icon("users")} <span>Manage members</span>${icon("chevron-right")}</button>`
-            : !dm && !guest && !channel.joined
-              ? `<button class="drawer-link" data-do="join-channel">${icon("plus")} <span>Join channel</span></button>`
-              : (detail.member_count || 0) > people.length
-                ? `<button class="drawer-link" data-do="channel-members">${icon("users")} <span>View members</span>${icon("chevron-right")}</button>`
-                : ""
-        }</section>
-        <section class="drawer-block"><h3>Conversation</h3>
-        <button class="drawer-link" data-do="move-channel">${icon("folder-open")} <span>Move to section</span>${icon("chevron-right")}</button>
-        ${
-          detail.can_manage
-            ? `<button class="drawer-link" data-do="channel-analytics">${icon("chart-no-axes-column")} <span>Channel insights</span>${icon("chevron-right")}</button>
-        <a class="drawer-link" href="${path()}/export">${icon("download")} <span>Export conversation</span>${icon("chevron-right")}</a>`
-            : ""
-        }
-        ${detail.can_convert ? `<button class="drawer-link" data-do="convert-dm">${icon("lock")} <span>Convert to private channel</span>${icon("chevron-right")}</button>` : ""}
-        ${detail.can_manage && !dm ? `<button class="drawer-link" data-do="edit-channel">${icon("square-pen")} <span>Edit channel</span>${icon("chevron-right")}</button>` : ""}
-        </section>
-        ${detail.recordings?.length ? `<section class="drawer-block"><h3>Meeting recordings</h3>${detail.recordings.map((f) => `<a class="drawer-link" href="/files/${f.id}" target="_blank" rel="noopener">${icon("video")} <span>${esc(f.name)}</span>${icon("external-link")}</a>`).join("")}</section>` : ""}`;
+  if (!state.thread && channelFragments)
+    applySlots(channelFragments, (id) => id.startsWith("drawer-"));
 }
+
 async function loadDetails() {
+  if (!state.channel) return;
+  detailRequest?.abort();
+  const request = new AbortController();
+  detailRequest = request;
   const channel = state.channel;
-  if (!channel) return;
-  const detail = await api(path(channel) + "/details/details");
-  if (channel !== state.channel) return;
-  state.details = detail;
-  refreshHeader();
-  renderDetails();
+  const generation = selectedGeneration;
+  try {
+    const content = await fragment(path(channel) + "/details/details?fragment=1", request.signal);
+    if (request.signal.aborted || generation !== selectedGeneration) return;
+    state.canManageChannel = !!$("[data-can-manage]", content);
+    channelFragments = content;
+    applySlots(content, (id) => !id.startsWith("drawer-"));
+    renderDetails();
+  } catch (reason) {
+    if (!request.signal.aborted && generation === selectedGeneration) throw reason;
+  } finally {
+    if (detailRequest === request) detailRequest = undefined;
+  }
 }
 
 const openAt = new URLSearchParams(location.search);
 function setUrl(push = true) {
+  if (push === null) return;
   const params = new URLSearchParams({ w: state.workspace, c: state.channel });
+  const dm = state.view === "dms";
+  if (dm) params.set("view", "dm");
   const target = `/?${params}`;
   if (target !== location.pathname + location.search)
-    history[push ? "pushState" : "replaceState"]({ chat: true }, "", target);
+    history[push ? "pushState" : "replaceState"]({ chat: true, dmFromChat: dm && push }, "", target);
 }
 
 async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
   if (!state.channel || !navigator.onLine) return;
   const generation = selectedGeneration;
   const route = path() + "/timeline";
-  const placeholder = document.createElement("div");
   const slot = section ? $("#thread-timeline") : timeline;
   if (!slot) return;
   const first = !slot.childElementCount;
@@ -459,62 +431,47 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
   const args = new URLSearchParams();
   if (section) args.set("thread", section);
   if (jump) args.set("around", jump);
-  const req = new URL(route, location.href);
-  req.search = args.toString();
-  placeholder.hidden = true;
-  document.body.append(placeholder);
-  try {
-    await htmx.ajax("GET", req.pathname + req.search, {
-      target: placeholder,
-      swap: "innerHTML",
-    });
-    if (
-      generation !== selectedGeneration ||
-      slot.chatOrder !== order ||
-      !placeholder.querySelector(".message-page")
-    )
-      return;
-    const page = placeholder.firstElementChild;
-    prepareTimeline(page);
-    if (!section) {
-      if (!jump && slot.querySelector(".message-page[data-older]")) {
-        const previous = slot.querySelector(".message-page:not([data-older])");
-        const overlap = new Set(
-          [...page.querySelectorAll("[data-message]")].map(
-            (el) => el.dataset.message,
-          ),
-        );
-        const keep = [...(previous?.children || [])].filter(
-          (el) => el.dataset.message && !overlap.has(el.dataset.message),
-        );
-        if (
-          keep.length &&
-          previous?.querySelectorAll("[data-message]").length === 40
-        ) {
-          const olderBatch = document.createElement("div");
-          olderBatch.className = "message-page";
-          olderBatch.dataset.older = "1";
-          olderBatch.append(...keep);
-          previous.before(olderBatch);
-        }
-        previous?.replaceWith(page);
-        page.querySelector("[data-before]")?.remove();
-      } else slot.replaceChildren(page);
-      state.timelineVersion = {
-        latest: Number(page.dataset.latest),
-        revision: Number(page.dataset.revision),
-        anchored: !!jump,
-      };
-      if (jump) reveal(jump);
-      else if (scroll || first || nearBottom)
-        scroller.scrollTop = scroller.scrollHeight;
-      else scroller.scrollTop = scrollBefore;
-    } else {
-      slot.replaceChildren(page);
-      if (jump) reveal(jump, slot);
-    }
-  } finally {
-    placeholder.remove();
+  const result = await fragment(route + "?" + args);
+  const page = result.firstElementChild;
+  if (generation !== selectedGeneration || slot.chatOrder !== order ||
+      !page?.classList.contains("message-page")) return;
+  prepareTimeline(page);
+  if (!section) {
+    if (!jump && slot.querySelector(".message-page[data-older]")) {
+      const previous = slot.querySelector(".message-page:not([data-older])");
+      const overlap = new Set(
+        [...page.querySelectorAll("[data-message]")].map(
+          (el) => el.dataset.message,
+        ),
+      );
+      const keep = [...(previous?.children || [])].filter(
+        (el) => el.dataset.message && !overlap.has(el.dataset.message),
+      );
+      if (
+        keep.length &&
+        previous?.querySelectorAll("[data-message]").length === 40
+      ) {
+        const olderBatch = document.createElement("div");
+        olderBatch.className = "message-page";
+        olderBatch.dataset.older = "1";
+        olderBatch.append(...keep);
+        previous.before(olderBatch);
+      }
+      previous?.replaceWith(page);
+      page.querySelector("[data-before]")?.remove();
+    } else slot.replaceChildren(page);
+    state.timelineVersion = {
+      latest: Number(page.dataset.latest),
+      revision: Number(page.dataset.revision),
+      anchored: !!jump,
+    };
+    if (jump) reveal(jump);
+    else if (scroll || first || nearBottom)
+      scroller.scrollTop = scroller.scrollHeight;
+    else scroller.scrollTop = scrollBefore;
+  } else {
+    slot.replaceChildren(page);
+    if (jump) reveal(jump, slot);
   }
 }
 function reveal(id, scope = timeline) {
@@ -533,39 +490,27 @@ async function older(button) {
   const here = thread ? detailsBody : scroller;
   const before = here.scrollHeight,
     offset = here.scrollTop;
-  const slot = document.createElement("div");
-  slot.hidden = true;
-  document.body.append(slot);
+  const args = new URLSearchParams({ before: button.dataset.before, before_at: button.dataset.beforeTime || 0 });
+  if (thread) args.set("thread", thread);
   button.disabled = true;
   try {
-    await htmx.ajax(
-      "GET",
-      path() +
-        `/timeline?before=${button.dataset.before}&before_at=${button.dataset.beforeTime || 0}${thread ? "&thread=" + thread : ""}`,
-      { target: slot, swap: "innerHTML" },
-    );
-    if (
-      generation === selectedGeneration &&
-      slot.firstElementChild?.classList.contains("message-page")
-    ) {
-      const page = slot.firstElementChild;
-      page.dataset.older = "1";
-      prepareTimeline(page);
-      host.before(page);
-      button.remove();
-      here.scrollTop = offset + (here.scrollHeight - before);
-    }
+    const result = await fragment(path() + "/timeline?" + args);
+    const page = result.firstElementChild;
+    if (generation !== selectedGeneration || !host.isConnected ||
+        !page?.classList.contains("message-page")) return;
+    page.dataset.older = "1";
+    prepareTimeline(page);
+    host.before(page);
+    button.remove();
+    here.scrollTop = offset + (here.scrollHeight - before);
   } finally {
     button.disabled = false;
-    slot.remove();
   }
 }
 function updateComposerContext() {
   const box = $("#composer-context");
   box.hidden = !(state.quote || state.editing);
-  if (state.quote || state.editing)
-    box.innerHTML = `<span>${state.editing ? "Editing message" : "Quoting " + esc(state.quote.author)}</span>
-        <button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel">${icon("x")}</button>`;
+  if (!box.hidden) $("span", box).textContent = state.editing ? "Editing message" : "Quoting " + state.quote.author;
 }
 const draftKey = () =>
   `chat-draft-${state.data?.me?.id}-${state.workspace}-${state.channel}`;
@@ -576,39 +521,57 @@ function clearContext(reset = false) {
   updateComposerContext();
 }
 function showChat() {
+  ++viewEpoch;
   state.view = "chat";
   chat.hidden = false;
-  $("#panel-page").hidden = true;
+  const panel = $("#panel-page");
+  panel.hidden = true;
+  panel.replaceChildren();
   document
     .querySelectorAll(".rail-button.active")
     .forEach((el) => el.classList.remove("active"));
   $(".rail-button[data-do=chat]").classList.add("active");
-  sidebar();
+  highlightChannel();
 }
-function showPanel(nav, title, content) {
+function showPanel(nav, content, { history: updateHistory = true } = {}) {
+  ++viewEpoch;
+  const fromDM = state.view === "dms";
   state.view = nav;
   chat.hidden = true;
-  $("#panel-page").hidden = false;
-  $("#panel-page").innerHTML =
-    `<div class="page-head"><div><h1>${esc(title)}</h1></div></div>${content}`;
+  const panel = $("#panel-page");
+  panel.hidden = false;
+  panel.replaceChildren(content);
+  panel.scrollTop = 0;
+  grid.classList.remove("side-open");
   drawerOpen(false);
   document
     .querySelectorAll(".rail-button.active")
     .forEach((el) => el.classList.remove("active"));
   $(`.rail-button[data-do="${nav}"]`)?.classList.add("active");
-  sidebar();
+  if (nav === "dms" && updateHistory) setUrl();
+  else if (fromDM && nav !== "dms") setUrl(false);
+  const heading = $("h1", panel);
+  if (heading) {
+    document.title = `${heading.textContent} · ${workspace()?.name || "Chat"}`;
+    heading.focus();
+  }
+  highlightChannel();
 }
 async function selectChannel(
   id,
   { push = true, jump = 0, thread = 0, force = false } = {},
 ) {
   if (!state.data.channels?.some((channel) => channel.id === id)) return;
+  const returning = state.view !== "chat";
   const change = id !== state.channel || force;
   if (change) {
     selectedGeneration++;
     state.channel = id;
     state.thread = 0;
-    state.details = null;
+    state.canManageChannel = false;
+    channelFragments = null;
+    $("#channel-badge").replaceChildren();
+    $("#face-stack").replaceChildren();
     state.timelineVersion = null;
     timeline.replaceChildren();
     clearContext(true);
@@ -617,16 +580,15 @@ async function selectChannel(
   grid.classList.remove("side-open");
   setUrl(push);
   refreshHeader();
-  if (!change && !jump && !thread) return;
   const revealDetails = innerWidth > 920 && local.get("chat-drawer", "1") === "1";
+  if (!change && !jump && !thread) {
+    if (returning) drawerOpen(revealDetails);
+    return;
+  }
   drawerOpen(revealDetails);
-  if (revealDetails)
-    detailsBody.innerHTML =
-      '<div class="drawer-loading">Loading channel details…</div>';
+  if (revealDetails) detailsBody.replaceChildren(template("drawer-loading"));
   if (thread) openThread(thread, jump).catch(showError);
-  const channel = selected();
-  channel.unread = 0;
-  sidebar();
+  highlightChannel();
   await Promise.all([
     loadTimeline({ scroll: true, jump: thread ? 0 : jump }),
     loadDetails(),
@@ -650,17 +612,15 @@ async function switchWorkspace(id, target = 0, push = true) {
   state.workspace = id;
   const channel =
     dataset.channels.find((row) => row.id === target) || dataset.channels[0];
-  sidebar();
+  const navigationReady = syncSidebar();
   if (channel) await selectChannel(channel.id, { push, force: true });
   else {
     state.channel = 0;
     drawerOpen(false);
-    showPanel(
-      "chat",
-      "Your workspace",
-      '<div class="empty-thread"><h3>No conversations yet</h3><p>Ask your workspace admin to add you to a channel.</p></div>',
-    );
+    showPanel("chat", template("empty-workspace"));
+    setUrl(push);
   }
+  await navigationReady;
 }
 async function refreshState(full = true) {
   if (!state.workspace || !navigator.onLine) return;
@@ -692,11 +652,12 @@ async function refreshWorkspace(ws, full) {
   }
   if (ws !== state.workspace) return;
   state.data = fresh;
+  await syncSidebar();
+  if (ws !== state.workspace) return;
   if (state.channel && !selected() && fresh.channels.length) {
     await selectChannel(fresh.channels[0].id, { force: true });
     return;
   }
-  sidebar();
   refreshHeader();
   const nearBottom =
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 170;
@@ -724,7 +685,7 @@ async function openThread(id, jump = 0) {
   state.thread = id;
   drawerOpen(true);
   $("#drawer-title").textContent = "Thread";
-  detailsBody.innerHTML = `<div id="thread-timeline"></div><form class="thread-compose" id="thread-form"><input name="body" type="text" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"><button class="send-button" type="submit" aria-label="Send reply">${icon("send")}</button></form>`;
+  detailsBody.replaceChildren(template("thread"));
   $("#thread-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = event.currentTarget.elements.body;
@@ -933,11 +894,11 @@ function format(type) {
   if (type === "link") {
     const from = composer.selectionStart,
       to = composer.selectionEnd;
+    const fields = template("link-fields");
+    $("[name=label]", fields).value = text;
     modalForm(
       "Insert link",
-      '<label>Link text<input name="label" data-focus value="' +
-        esc(text) +
-        '"></label><label>URL<input type="url" name="url" required placeholder="https://"></label>',
+      fields,
       "Insert",
       (data) => {
         const url = new URL(data.get("url"));
@@ -969,10 +930,14 @@ const emojis = Array.from(
   .join("")
   .match(/\p{Extended_Pictographic}\uFE0F?/gu);
 function emojiPicker(id) {
-  const box = popup(
-    id ? "Add reaction" : "Insert emoji",
-    `<div class="emoji-grid">${emojis.map((e) => `<button type="button" data-emoji="${e}">${e}</button>`).join("")}</div>`,
-  );
+  const content = template("emoji");
+  for (const emoji of emojis) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.emoji = button.textContent = emoji;
+    $(".emoji-grid", content).append(button);
+  }
+  const box = popup(id ? "Add reaction" : "Insert emoji", content);
   $(".emoji-grid", box).addEventListener("click", async function pick(event) {
     const option = event.target.closest("[data-emoji]");
     if (!option || !box.contains(option)) return;
@@ -994,12 +959,9 @@ async function recordMessage(mode) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
     throw Error("Microphone and camera require HTTPS or localhost.");
   const disclosure = mode === "video" ? "video" : "voice";
-  const box = popup(
-    `Record a ${disclosure} message`,
-    `
-        <div class="record-preview" ${mode === "voice" ? "hidden" : ""}><video playsinline muted autoplay></video></div>
-        <p data-record-status>Allow access to begin.</p><div class="dialog-buttons"><button type="button" class="secondary" data-close-dialog>Cancel</button><button class="primary" type="button" data-stop disabled>Stop</button></div>`,
-  );
+  const content = template("record");
+  $(".record-preview", content).hidden = mode === "voice";
+  const box = popup(`Record a ${disclosure} message`, content);
   let stream, recorder;
   const buffers = [];
   let cancelled = false;
@@ -1059,7 +1021,7 @@ async function recordMessage(mode) {
       const url = URL.createObjectURL(recording);
       modalOptions.close = () => URL.revokeObjectURL(url);
       const status = $("[data-record-status]", box);
-      status.innerHTML = "";
+      status.replaceChildren();
       const player = document.createElement(
         mode === "video" ? "video" : "audio",
       );
@@ -1094,29 +1056,27 @@ async function recordMessage(mode) {
   }
 }
 
-const meeting = createMeeting({
-  api,
-  path,
-  upload,
-  toast,
-  icon,
-  esc,
-  avatar,
-  getState: () => state,
-  refresh: refreshState,
-});
+let meeting;
+async function runMeeting(action, value) {
+  const version = selectedGeneration;
+  meeting ??= import("/assets/chat/meeting.js?v=2").then(({ createMeeting }) =>
+    createMeeting({ api, path, upload, toast, icon, esc, avatar, getState: () => state, refresh: refreshState }),
+  ).catch((reason) => {
+    meeting = undefined;
+    throw reason;
+  });
+  const controller = await meeting;
+  if (version === selectedGeneration) await controller[action](value);
+}
 const panels = createPanels({
   $,
   api,
-  esc,
-  icon,
-  avatar,
-  online,
   toast,
-  time,
   popup,
-  modalForm,
-  actions,
+  openDialog,
+  bindForm,
+  fragment,
+  template,
   confirmAction,
   showPanel,
   selectChannel,
@@ -1127,8 +1087,7 @@ const panels = createPanels({
   path,
   getState: () => state,
   getChannel: selected,
-  workspace,
-  admin: isAdmin,
+  viewVersion: () => viewEpoch,
   setTheme,
   local,
   queued,
@@ -1144,18 +1103,19 @@ const operations = {
       document.documentElement.dataset.theme === "dark" ? "light" : "dark",
     ),
   chat: () => state.channel && selectChannel(state.channel, { push: false }),
-  help: () =>
-    popup(
-      "Using Chat",
-      `<p><strong>⌘ / Ctrl + K</strong> searches your workspace. <strong>Enter</strong> sends a message and <strong>Shift + Enter</strong> adds a line.</p>
-        <p>Use the controls on a message to quote, react, reply in a thread, or save it. Open a call to share your screen.</p>`,
-    ),
+  "cancel-dm": () => {
+    if (history.state?.dmFromChat) history.back();
+    else if (state.channel) return selectChannel(state.channel, { push: false });
+    else showPanel("chat", template("empty-workspace"));
+  },
+  help: () => popup("Using Chat", template("help")),
   details: () => {
     if (!grid.classList.contains("no-drawer")) closeDrawer();
     else {
       local.set("chat-drawer", "1");
       drawerOpen(true);
-      renderDetails();
+      if (channelFragments) renderDetails();
+      else return loadDetails();
     }
   },
   "close-drawer": closeDrawer,
@@ -1167,18 +1127,18 @@ const operations = {
   "record-video": () => recordMessage("video"),
   call: () =>
     selected().room
-      ? meeting.join(selected().room)
+      ? runMeeting("join", selected().room)
       : modalForm(
           "Start a call",
-          '<label>Meeting type<select name="mode"><option value="video">Video call</option><option value="voice">Voice call</option></select></label>',
+          template("call-fields"),
           "Start call",
           async (data) => {
             dialog.close();
-            await meeting.start(data.get("mode"));
+            await runMeeting("start", data.get("mode")).catch(showError);
             return false;
           },
         ),
-  "join-call": () => selected().room && meeting.join(selected().room),
+  "join-call": () => selected().room && runMeeting("join", selected().room),
   "join-channel": async () => {
     await api(path() + "/details/join", {});
     await refreshState();
@@ -1190,10 +1150,7 @@ const operations = {
       await installPrompt.prompt();
       installPrompt = null;
     } else
-      popup(
-        "Install Chat",
-        "<p>Use your browser’s Install app or Add to Home Screen command. Chat opens in its own window when installed.</p>",
-      );
+      popup("Install Chat", template("install"));
   },
   signout: async () => {
     await api("/auth/signout", {});
@@ -1221,9 +1178,10 @@ document.addEventListener("click", async (event) => {
       return;
     }
     if (data.collapse) {
-      const key = `chat-collapse-${state.data.me.id}-${state.workspace}-${data.collapse}`;
-      local.set(key, local.get(key) === "1" ? "0" : "1");
-      sidebar();
+      const key = collapseKey(target);
+      const collapsed = local.get(key) !== "1";
+      local.set(key, collapsed ? "1" : "0");
+      toggleSection(target, collapsed);
       return;
     }
     if (data.before) {
@@ -1297,15 +1255,21 @@ document.addEventListener("keydown", (event) => {
     operations.search();
   }
 });
-window.addEventListener("popstate", () => {
+window.addEventListener("popstate", async () => {
   if (!initialized) return;
   const params = new URLSearchParams(location.search);
   const w = Number(params.get("w")) || state.workspace,
     c = Number(params.get("c")) || state.channel;
-  (w === state.workspace
-    ? selectChannel(c, { push: false })
-    : switchWorkspace(w, c, false)
-  ).catch(showError);
+  try {
+    const dm = params.get("view") === "dm";
+    if (w !== state.workspace) await switchWorkspace(w, c, dm ? null : false);
+    else if (c) await selectChannel(c, { push: dm ? null : false });
+    else if (!dm && state.view === "dms") showPanel("chat", template("empty-workspace"));
+    if (dm) {
+      await panels.composeDM({ history: false });
+      setUrl(false);
+    }
+  } catch (error) { showError(error); }
 });
 function connectivity() {
   onlineLabel.hidden = navigator.onLine;
@@ -1323,14 +1287,17 @@ async function boot() {
   const ws =
     root.workspaces.find((w) => w.id === Number(openAt.get("w"))) ||
     root.workspaces[0];
-  if (ws) await switchWorkspace(ws.id, Number(openAt.get("c")), false);
+  if (ws) {
+    const dm = openAt.get("view") === "dm";
+    await switchWorkspace(ws.id, Number(openAt.get("c")), dm ? null : false);
+    if (dm) {
+      await panels.composeDM({ history: false });
+      setUrl(false);
+    }
+  }
   else {
-    sidebar();
-    showPanel(
-      "chat",
-      "Your workspace",
-      "<p>You have not joined a workspace. Ask an administrator for an invitation.</p>",
-    );
+    await syncSidebar();
+    showPanel("chat", template("no-workspaces"));
   }
   initialized = true;
   connectivity();

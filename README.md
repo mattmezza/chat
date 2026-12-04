@@ -105,7 +105,9 @@ Create integrations in **Workspace settings → Integrations**. Send incoming me
 
 Chat uses one server process with eight request workers and one maintenance worker. Directory, permission, channel, group, and per-seat storage tables fetch up to 40 rows per page. Conversation details return six member previews and a count. Workspace refreshes carry conversation summaries and omit the full member directory.
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 16.4 MiB RSS after initial owner setup and peaked at 33.4 MiB. Member-list p95 ranged from 29 to 34 ms, and a substring search for one member out of 10,001 took 131 ms at p95. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Chat renders timelines, the sidebar, directory pages, settings, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles media, browser interaction, and the offline send queue. The browser loads the WebRTC module when you start or join a call.
+
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 16.3 MiB RSS after initial owner setup and peaked at 32.8 MiB. Directory and permissions HTML pages took 30 and 33 ms at p95. A substring search for one member out of 10,001 took 130 ms at p95. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py

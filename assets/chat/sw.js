@@ -6,10 +6,9 @@ const files = [
   "/assets/htmx.js",
   "/assets/alpine.js",
   "/assets/chat/theme.js",
-  "/assets/chat/app.js",
+  "/assets/chat/app.js?v=2",
   "/assets/chat/layout.js",
-  "/assets/chat/panels.js",
-  "/assets/chat/meeting.js",
+  "/assets/chat/panels.js?v=2",
   "/assets/chat/register.js",
   "/assets/chat/login.js",
   "/assets/chat/icon-192.png",
@@ -49,7 +48,7 @@ self.addEventListener("fetch", (event) => {
     (url.pathname === "/" || url.pathname === "/login")
   ) {
     event.respondWith(fetch(request).catch(() => caches.match("/offline")));
-  } else if (files.includes(url.pathname) && !url.search) {
+  } else if (files.includes(url.pathname + url.search)) {
     event.respondWith(
       (async () => {
         try {

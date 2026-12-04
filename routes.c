@@ -1,4 +1,7 @@
 #include "chat.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
 #include "contracts.gen.h"
 #include "embedded.h"
 #include <string.h>
@@ -28,8 +31,9 @@ static bare_response *asset(bare_request *r)
         if (strcmp(name, chat_assets[i].name))
             continue;
         bare_response *out = bare_reply(r, 200, chat_assets[i].mime, chat_assets[i].data);
-        bare_response_header(out, "Cache-Control",
-                             !strcmp(name, "sw.js") ? "no-cache" : "public, max-age=3600");
+        size_t length = strlen(name);
+        bool script = length >= 3 && !strcmp(name + length - 3, ".js");
+        bare_response_header(out, "Cache-Control", script ? "no-cache" : "public, max-age=3600");
         bare_response_header(out, "X-Content-Type-Options", "nosniff");
         return out;
     }
@@ -115,6 +119,8 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/sw.js", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/manifest.webmanifest", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/offline", BARE_PUBLIC, asset),
+    ROUTE(BARE_GET, "/w/{workspace}/panels/{view}", BARE_SESSION, view_panel),
+    ROUTE(BARE_GET, "/w/{workspace}/dialogs/{view}", BARE_SESSION, view_dialog),
 #ifdef BARE_DEV
     ROUTE(BARE_GET, "/__bare/reload.js", BARE_PUBLIC, app_dev_script),
     ROUTE(BARE_GET, "/__bare/events", BARE_PUBLIC, app_dev_events),
