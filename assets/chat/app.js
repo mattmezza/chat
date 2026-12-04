@@ -1,6 +1,7 @@
 import htmx from "/assets/htmx.js";
 import { createPanels } from "/assets/chat/panels.js";
 import { createMeeting } from "/assets/chat/meeting.js";
+import { resizePanels } from "/assets/chat/layout.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -56,6 +57,7 @@ const local = {
     } catch {}
   },
 };
+const fitPanels = resizePanels(grid, local);
 const state = {
   workspace: 0,
   channel: 0,
@@ -367,6 +369,7 @@ function refreshHeader() {
 }
 function drawerOpen(open) {
   grid.classList.toggle("no-drawer", !open);
+  fitPanels();
   $(".details-button").classList.toggle("selected", open);
   $(".details-button").setAttribute("aria-expanded", String(open));
   $("#channel-title").setAttribute("aria-expanded", String(open));

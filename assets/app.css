@@ -355,15 +355,37 @@ a {
 }
 .body-grid {
   display: grid;
-  grid-template-columns: 72px 247px minmax(290px, 1fr) 282px;
+  grid-template-columns: 72px var(--sidebar-width, 247px) minmax(290px, 1fr) var(--drawer-width, 282px);
   min-height: 0;
 }
 .body-grid.no-drawer {
-  grid-template-columns: 72px 247px minmax(290px, 1fr);
+  grid-template-columns: 72px var(--sidebar-width, 247px) minmax(290px, 1fr);
 }
 .no-drawer .drawer {
   display: none;
 }
+.sidebar, .drawer { position: relative; }
+.panel-resizer {
+  position: absolute;
+  inset-block: 0;
+  width: 10px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.sidebar > .panel-resizer { right: -5px; }
+.drawer > .panel-resizer { left: -5px; }
+.panel-resizer::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 4px;
+  width: 2px;
+}
+.panel-resizer:hover::after, .panel-resizer:focus-visible::after,
+.panel-resizer[data-dragging]::after { background: var(--brand); }
+.panel-dragging, .panel-dragging * { cursor: col-resize !important; user-select: none; }
 .rail {
   background: var(--rail);
   color: var(--rail-fg);
@@ -2027,10 +2049,10 @@ a {
 }
 @media (max-width: 1170px) {
   .body-grid {
-    grid-template-columns: 66px 221px minmax(290px, 1fr) 247px;
+    grid-template-columns: 66px var(--sidebar-width, 221px) minmax(290px, 1fr) var(--drawer-width, 247px);
   }
   .body-grid.no-drawer {
-    grid-template-columns: 66px 221px minmax(290px, 1fr);
+    grid-template-columns: 66px var(--sidebar-width, 221px) minmax(290px, 1fr);
   }
   .channel-header {
     padding: 0 15px;
@@ -2051,7 +2073,7 @@ a {
 @media (max-width: 920px) {
   .body-grid,
   .body-grid.no-drawer {
-    grid-template-columns: 60px 197px minmax(0, 1fr);
+    grid-template-columns: 60px var(--sidebar-width, 197px) minmax(0, 1fr);
   }
   .rail-button {
     width: 50px;
@@ -2061,7 +2083,7 @@ a {
     right: 0;
     top: 60px;
     bottom: 0;
-    width: min(300px, 93vw);
+    width: var(--drawer-width, min(300px, 93vw));
     z-index: 10;
     box-shadow: var(--shadow);
   }
@@ -2132,7 +2154,7 @@ a {
     left: 59px;
     top: 46px;
     bottom: 0;
-    width: min(245px, calc(100vw - 59px));
+    width: var(--sidebar-width, min(245px, calc(100vw - 59px)));
     z-index: 11;
     box-shadow: var(--shadow);
   }
@@ -2195,6 +2217,10 @@ a {
   }
 }
 @media (pointer: coarse) {
+  .panel-resizer { width: 18px; }
+  .sidebar > .panel-resizer { right: -9px; }
+  .drawer > .panel-resizer { left: -9px; }
+  .panel-resizer::after { left: 8px; }
   .message-actions {
     position: relative;
     opacity: 1;
