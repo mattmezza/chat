@@ -8,12 +8,12 @@
 #define MEMBER_PAGE 40
 
 static const char *const member_query =
-    "SELECT u.id,u.name,u.initials,u.color,m.role,m.seen,"
+    "SELECT u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.display_name,u.job_title,u.status_emoji,u.status_text,u.status_until,m.role,m.seen,"
     "CASE WHEN ?7='permissions' THEN u.email ELSE '' END email,coalesce(cm.manager,0) manager "
     "FROM members m JOIN users u ON u.id=m.user_id "
     "LEFT JOIN channel_members cm ON cm.channel_id=?5 AND cm.user_id=u.id "
     "WHERE m.workspace_id=?1 AND m.user_id>?2 "
-    "AND (?3='' OR instr(lower(u.name),lower(?3))>0 OR "
+    "AND (?3='' OR instr(lower(u.name),lower(?3))>0 OR instr(lower(u.display_name),lower(?3))>0 OR "
     "(?7='permissions' AND instr(lower(u.email),lower(?3))>0)) "
     "AND CASE ?7 "
     "WHEN 'channel' THEN cm.user_id IS NOT NULL "

@@ -8,6 +8,7 @@ LABEL org.opencontainers.image.source="https://github.com/mattmezza/chat" \
 COPY chat-linux-${TARGETARCH} /chat
 COPY licenses /licenses
 COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY zoneinfo /usr/share/zoneinfo
 COPY --chown=65532:65532 data /data
 ENV BARE_DB=/data/chat.db CHAT_UPLOAD_DIR=/data/uploads \
     BARE_STANDALONE=1 BARE_LISTEN=0.0.0.0:8080 BARE_HOST=localhost:8080 BARE_ORIGIN=http://localhost:8080

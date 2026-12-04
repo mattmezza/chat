@@ -57,7 +57,8 @@ bare_response *webhook(bare_request *r)
     sqlite3_finalize(s);
     if (success && !id) {
         id = sqlite3_last_insert_rowid(db);
-        if (*nonce)
+        success = activity_message(db,ws,id,false);
+        if (success && *nonce)
             success = run_sql(db, "INSERT INTO hook_receipts VALUES(?,?,?,unixepoch())", "isi", integration,
                               nonce, id);
     }
@@ -201,6 +202,10 @@ void *chat_maintenance(void *app)
                 for (size_t i = 0; i < json_object_array_length(workspaces); i++)
                     retention(db, val(json_object_array_get_idx(workspaces, i), "id"));
                 json_object_put(workspaces);
+                run_sql(db, "UPDATE users SET status_text='',status_emoji='',status_until=NULL WHERE status_until<=unixepoch()", "");
+                run_sql(db,"DELETE FROM bare_jobs WHERE id IN (SELECT id FROM bare_jobs "
+                    "WHERE state IN('done','failed') AND available_at<unixepoch()-604800 LIMIT 100)","");
+                run_sql(db,"DELETE FROM scheduled_messages WHERE state='sent' AND due<unixepoch()-604800","");
                 run_sql(db, "DELETE FROM sessions WHERE expires<unixepoch()", "");
                 run_sql(db, "DELETE FROM sign_in_limits WHERE bucket<unixepoch()/300-2", "");
                 run_sql(db, "DELETE FROM invitations WHERE expires<unixepoch()", "");

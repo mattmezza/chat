@@ -94,6 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           cp /etc/ssl/certs/ca-certificates.crt artifacts/
+          cp -a /usr/share/zoneinfo artifacts/zoneinfo
           mkdir artifacts/data
           touch artifacts/data/.keep
           docker buildx build --push --platform linux/amd64,linux/arm64 \

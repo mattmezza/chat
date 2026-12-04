@@ -339,6 +339,8 @@ bare_response *workspace_action(bare_request *r)
                               (Id)flag(p, "enabled"), id, ws) &&
                       sqlite3_changes(c.db) > 0;
     }
+    if (success && !strcmp(action,"dm"))
+        success=run_sql(c.db,"DELETE FROM hidden_dms WHERE channel_id=? AND user_id=?","ii",id,actor);
     if (success && strcmp(action, "dm") && strcmp(action, "profile") && strcmp(action, "place") &&
         strncmp(action, "section", 7)) {
         char event[80], detail[120];
@@ -379,7 +381,7 @@ bare_response *channel_action(bare_request *r)
         Json *out = json_object_new_object();
         add(out, "members",
             rows(c.db,
-                 "SELECT u.id,u.name,u.initials,u.color,m.role,m.seen,cm.manager FROM channel_members cm JOIN "
+                 "SELECT u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,m.role,m.seen,cm.manager FROM channel_members cm JOIN "
                  "users u ON u.id=cm.user_id "
                  "JOIN members m ON m.user_id=u.id AND m.workspace_id=? WHERE cm.channel_id=? ORDER BY "
                  "cm.manager DESC,cm.user_id LIMIT 6",
@@ -413,7 +415,10 @@ bare_response *channel_action(bare_request *r)
     bool success = false, denied = false;
     bool regular = number(c.db, "SELECT id FROM channels WHERE id=? AND kind<>'dm'", "i", ch) > 0;
     bool archived = number(c.db, "SELECT archived FROM channels WHERE id=?", "i", ch) != 0;
-    if ((!strcmp(action, "hide") || !strcmp(action, "restore")) && !regular) {
+    if (!strcmp(action,"mark-read")) {
+        success=run_sql(c.db,"INSERT INTO channel_reads SELECT ?,?,coalesce(max(id),0) FROM messages WHERE channel_id=? "
+            "ON CONFLICT(channel_id,user_id) DO UPDATE SET last_id=max(last_id,excluded.last_id)","iii",ch,actor,ch);
+    } else if ((!strcmp(action, "hide") || !strcmp(action, "restore")) && !regular) {
         success = !strcmp(action, "restore")
             ? run_sql(c.db, "DELETE FROM hidden_dms WHERE channel_id=? AND user_id=?", "ii", ch, actor)
             : run_sql(c.db, "INSERT OR REPLACE INTO hidden_dms SELECT ?,?,coalesce(max(id),0) "
@@ -425,7 +430,9 @@ bare_response *channel_action(bare_request *r)
                 success = archived && run_sql(c.db, "DELETE FROM channels WHERE id=?", "i", ch);
             else
                 success = run_sql(c.db, "UPDATE channels SET archived=CASE WHEN ? THEN unixepoch() ELSE NULL END,"
-                                  "revision=revision+1 WHERE id=?", "ii", (Id)!strcmp(action, "archive"), ch);
+                                  "revision=revision+1 WHERE id=?", "ii", (Id)!strcmp(action, "archive"), ch) &&
+                    (strcmp(action,"archive") || run_sql(c.db,"UPDATE rooms SET ended=unixepoch() "
+                        "WHERE channel_id=? AND ended IS NULL","i",ch));
         }
     } else if (archived) {
         sqlite3_close(c.db);
@@ -466,7 +473,7 @@ bare_response *channel_action(bare_request *r)
                 run_sql(c.db, "DELETE FROM channel_members WHERE channel_id=? AND user_id=?", "ii", ch, user);
         }
     }
-    if (success) {
+    if (success && strcmp(action,"mark-read") && strcmp(action,"hide")) {
         char event[64], detail[100];
         snprintf(event, sizeof(event), "channel.%s", action);
         snprintf(detail, sizeof(detail), "Channel %lld; member %lld", ch, user);
@@ -553,12 +560,11 @@ bare_response *insights(bare_request *r)
     bool fragment = fragment_requested(r);
 #endif
     Json *out = json_object_new_object();
-    if (choice(view, "search", "saved") || !strcmp(view, "threads")) {
-        const char *needle = query(r, "q");
+    if (!strcmp(view, "search")) {
+        add(out, "messages", search_messages(&c, query(r, "q"), integer(query(r, "before"))));
+    } else if (choice(view, "saved", "threads")) {
         Id before = integer(query(r, "before"));
         Id mode = !strcmp(view, "saved") ? 1 : !strcmp(view, "threads") ? 2 : 0;
-        if (strlen(needle) > 240)
-            needle = "";
         add(out, "messages",
             rows(c.db,
                  "SELECT "
@@ -570,12 +576,11 @@ bare_response *insights(bare_request *r)
                  "AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?3<>'guest') OR (c.kind='private' AND c.members_only=0 AND ?3 "
                  "IN('owner','admin'))) "
                  "AND (?4<>1 OR EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?1)) AND "
-                 "(?4<>2 OR (m.thread_id IS NULL AND EXISTS(SELECT 1 FROM messages t WHERE t.thread_id=m.id "
-                 "AND (m.user_id=?1 OR t.user_id=?1)))) "
-                 "AND (?4<>0 OR (?5<>'' AND (instr(lower(m.body),lower(?5))>0 OR "
-                 "instr(lower(coalesce(u.name,m.original_author,'')),lower(?5))>0))) "
-                 "AND m.id<?6 ORDER BY m.id DESC LIMIT 40",
-                 "iisisi", actor, ws, c.role, mode, needle, before ? before : (Id)9223372036854775807LL));
+                 "(?4<>2 OR (m.thread_id IS NULL AND (EXISTS(SELECT 1 FROM thread_followers tf "
+                 "WHERE tf.message_id=m.id AND tf.user_id=?1 AND tf.enabled=1) OR EXISTS(SELECT 1 FROM messages t "
+                 "WHERE t.thread_id=m.id AND (m.user_id=?1 OR t.user_id=?1))))) "
+                 "AND m.id<?5 ORDER BY m.id DESC LIMIT 40",
+                 "iisii", actor, ws, c.role, mode, before ? before : (Id)9223372036854775807LL));
     } else if (!strcmp(view, "channel") && c.channel && channel_manage(&c)) {
         counts(out, &c, number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days));
     } else if (!strcmp(view, "workspace") && permitted) {

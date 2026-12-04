@@ -1,0 +1,193 @@
+#include "chat.h"
+#include "bare_mail.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static const char *env(const char *key)
+{
+    const char *value=getenv(key);
+    return value && *value ? value : NULL;
+}
+
+static bare_str bytes(const char *s) { return (bare_str){s,strlen(s)}; }
+
+static bool digest_render_send(const app_state *app, Json *profile, Id count)
+{
+    const char *from=env("CHAT_MAIL_FROM"), *to=str(profile,"email");
+    const bare_curl_endpoint connection={.endpoint=env("CHAT_SMTP_URL"),.username=env("CHAT_SMTP_USER"),
+        .password=env("CHAT_SMTP_PASSWORD"),.ca_file=env("CHAT_SMTP_CA_FILE"),.timeout_ms=3000};
+    bare_mail_driver driver;
+    if (!connection.endpoint || !from || !bare_mail_address(bytes(from)) ||
+        !bare_mail_address(bytes(to)) || bare_curl_smtp(&connection,&driver)!=BARE_OK) return false;
+    char total[24], url[512];
+    snprintf(total,sizeof(total),"%lld",count);
+    int length=snprintf(url,sizeof(url),"%s/?view=activity",app->origin && *app->origin ? app->origin : "http://127.0.0.1:8080");
+    if (length<0 || (size_t)length>=sizeof(url)) return false;
+    const bare_mail_template template={
+        .subject=BARE_STR("Your Chat activity digest"),
+        .text=BARE_STR("Hi {{name}},\n\nHere’s your daily Chat digest. You have {{count}} unread activity items. "
+            "Open Chat to view your mentions, direct messages and followed threads.\n\n{{url}}\n\n"
+            "You can change your email delivery settings in Preferences → Notifications.\n"),
+        .html=BARE_STR("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><body style=\"margin:0;background:#f4effb;"
+            "font:16px/1.6 system-ui,sans-serif;color:#262034\"><table role=\"presentation\" width=\"100%\"><tr><td align=\"center\" "
+            "style=\"padding:32px 12px\"><table role=\"presentation\" width=\"100%\" style=\"max-width:560px;background:white;"
+            "border-radius:16px;border:1px solid #e1dbe9\"><tr><td style=\"background:#251641;color:white;padding:18px 28px;"
+            "border-radius:16px 16px 0 0;font-size:22px;font-weight:bold\">Chat</td></tr><tr><td style=\"padding:24px 28px\">"
+            "<h1 style=\"margin:0 0 12px;font-size:27px\">Your daily activity</h1><p>Hi {{name}},</p><p>You have <strong>{{count}}"
+            " unread activity items</strong>. Open Chat to see your mentions, direct messages and followed threads.</p>"
+            "<p style=\"margin:28px 0\"><a href=\"{{url}}\" style=\"padding:12px 18px;color:white;background:#6338b8;border-radius:8px;"
+            "text-decoration:none;font-weight:bold\">Open activity</a></p><p style=\"font-size:13px;color:#72697f\">Change your email delivery "
+            "settings in Preferences → Notifications.</p></td></tr></table></td></tr></table></body></html>")
+    };
+    const char *name=str(profile,"first_name");
+    const bare_template_field fields[]={{.name="name",.value=bytes(*name?name:str(profile,"name"))},{.name="count",.value=bytes(total)},{.name="url",.value=bytes(url)}};
+    bare_mail_content content={0};
+    if (bare_mail_render(&template,fields,3,&content)!=BARE_OK) return false;
+    const bare_mail mail={.from=bytes(from),.to=bytes(to),.subject=content.subject,.body=content.text,.html=content.html};
+    bool sent=bare_mail_send(&driver,NULL,&mail)==BARE_OK;
+    bare_mail_content_destroy(&content);
+    return sent;
+}
+
+static Id digest_slot(const char *zone, Id now, int minute, char date[16], bool *elapsed)
+{
+    int off=0;
+    zone_offset(zone,now,&off);
+    time_t local=(time_t)(now+off);
+    struct tm parts;
+    if (!gmtime_r(&local,&parts)) return now+3600;
+    strftime(date,16,"%Y-%m-%d",&parts);
+    *elapsed=parts.tm_hour*60+parts.tm_min>=minute;
+    if (*elapsed) parts.tm_mday++;
+    parts.tm_hour=minute/60;
+    parts.tm_min=minute%60;
+    parts.tm_sec=0;
+    Id naive=(Id)timegm(&parts);
+    Id due=naive-off;
+    zone_offset(zone,due,&off);
+    due=naive-off;
+    /* Ambiguous or skipped wall time is rechecked when the worker wakes. */
+    return due>now ? due : now+60;
+}
+
+static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
+{
+    if (!env("CHAT_SMTP_URL") || !env("CHAT_MAIL_FROM")) return;
+    if (!run_sql(db,"BEGIN IMMEDIATE","")) return;
+    Json *targets=rows(db,"SELECT user_id,failures FROM digest_due WHERE due<=? ORDER BY due,user_id LIMIT 4","i",now);
+    for (size_t i=0;i<json_object_array_length(targets);i++)
+        run_sql(db,"UPDATE digest_due SET due=? WHERE user_id=?","ii",now+120,
+            val(json_object_array_get_idx(targets,i),"user_id"));
+    if (!run_sql(db,"COMMIT","")) { json_object_put(targets); return; }
+    for (size_t i=0;i<json_object_array_length(targets);i++) {
+        Json *row=json_object_array_get_idx(targets,i);
+        Id user=val(row,"user_id"), failures=val(row,"failures");
+        Json *p=account_profile(db,user);
+        Json *unread=activity_rows(db,user,0,0,true,101);
+        Id count=0;
+        bool all=!strcmp(str(p,"notify"),"all");
+        for (size_t j=0;j<json_object_array_length(unread);j++)
+            if (all || val(json_object_array_get_idx(unread,j),"reason")>1) count++;
+        json_object_put(unread);
+        if (!p || !count || (item(p,"email_digest") && !flag(p,"email_digest")) ||
+            !strcmp(str(p,"notify"),"nothing")) {
+            run_sql(db,"DELETE FROM digest_due WHERE user_id=?","i",user);
+        } else {
+            const char *clock=str(p,"digest_time"), *zone=str(p,"timezone");
+            int minute=strlen(clock)==5 ? 60*atoi(clock)+atoi(clock+3) : 540;
+            char today[16]="";
+            bool elapsed=false;
+            Id next=digest_slot(zone,now,minute,today,&elapsed);
+            Id paused=val(p,"paused_until");
+            bool due=elapsed && paused<=now && !number(db,
+                "SELECT 1 FROM user_preferences WHERE user_id=? AND digest_day=?","is",user,today);
+            if (due && digest_render_send(app,p,count)) {
+                run_sql(db,"INSERT INTO user_preferences(user_id,digest_day) VALUES(?,?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET digest_day=excluded.digest_day","is",user,today);
+                failures=0;
+            } else if (due) {
+                ++failures;
+                Id delay=60LL << (failures>7 ? 7 : failures);
+                fprintf(stderr,"Chat digest delivery failed for user %lld\n",user);
+                if (now+delay<next) next=now+delay;
+            } else if (paused>now && paused<next) {
+                next=paused;
+            }
+            run_sql(db,"UPDATE digest_due SET due=?,failures=? WHERE user_id=?","iii",next,failures,user);
+        }
+        json_object_put(p);
+    }
+    json_object_put(targets);
+}
+
+static void dispatch_push(sqlite3 *db, Id now)
+{
+    if (!push_configured() || !run_sql(db,"BEGIN IMMEDIATE","")) return;
+    Json *targets=rows(db,"SELECT s.*,coalesce(p.show_preview,0) preview,coalesce(p.notify,'mentions') notify "
+        "FROM push_subscriptions s LEFT JOIN user_preferences p ON p.user_id=s.user_id "
+        "WHERE s.next_attempt<=?1 AND coalesce(p.push,1)=1 AND coalesce(p.notify,'mentions')<>'nothing' "
+        "AND coalesce(p.paused_until,0)<=?1 AND EXISTS(SELECT 1 FROM activity a WHERE a.user_id=s.user_id "
+        "AND a.read_at IS NULL AND a.id>s.last_activity AND a.created<=?1-15 AND a.created>?1-86400) "
+        "ORDER BY s.next_attempt,s.id LIMIT 6","i",now);
+    for (size_t i=0;i<json_object_array_length(targets);i++)
+        run_sql(db,"UPDATE push_subscriptions SET next_attempt=? WHERE id=?","ii",now+120,
+            val(json_object_array_get_idx(targets,i),"id"));
+    if (!run_sql(db,"COMMIT","")) { json_object_put(targets); return; }
+    for (size_t i=0;i<json_object_array_length(targets);i++) {
+        Json *target=json_object_array_get_idx(targets,i);
+        Id id=val(target,"id"), user=val(target,"user_id"), cursor=val(target,"last_activity");
+        Json *list=activity_rows(db,user,0,cursor,true,101), *recent=NULL;
+        Id count=0, highest=cursor;
+        for (size_t j=0;j<json_object_array_length(list);j++) {
+            Json *row=json_object_array_get_idx(list,j);
+            if (val(row,"id")>highest) highest=val(row,"id");
+            if (val(row,"created")<now-86400 ||
+                (val(row,"reason")==1 && strcmp(str(target,"notify"),"all"))) continue;
+            if (!recent) recent=row;
+            count++;
+        }
+        int status=204;
+        if (count) {
+            Json *payload=json_object_new_object();
+            char summary[120];
+            if (count==1) snprintf(summary,sizeof(summary),"You have new activity in Chat");
+            else snprintf(summary,sizeof(summary),"You have %lld%s new updates",count,count==101?"+":"");
+            add_text(payload,"title","Chat");
+            add_text(payload,"body",count==1 && flag(target,"preview") && *str(recent,"preview") ? str(recent,"preview") : summary);
+            add_int(payload,"count",activity_count(db,user));
+            status=push_send(str(target,"endpoint"),str(target,"p256dh"),str(target,"auth"),
+                json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN));
+            json_object_put(payload);
+        } else {
+            highest=number(db,"SELECT coalesce(max(id),?) FROM activity WHERE user_id=?","ii",cursor,user);
+        }
+        json_object_put(list);
+        if (status==404 || status==410) {
+            run_sql(db,"DELETE FROM push_subscriptions WHERE id=? AND user_id=? AND next_attempt=?",
+                "iii",id,user,now+120);
+        } else if (status>=200 && status<300) {
+            run_sql(db,"UPDATE push_subscriptions SET last_activity=?,next_attempt=?,failures=0 "
+                "WHERE id=? AND user_id=? AND next_attempt=?","iiiii",highest,now+90,id,user,now+120);
+        } else {
+            Id failures=val(target,"failures")+1;
+            Id backoff=90LL << (failures>6 ? 6 : failures);
+            run_sql(db,"UPDATE push_subscriptions SET next_attempt=?,failures=? WHERE id=? AND user_id=? AND next_attempt=?",
+                "iiiii",now+backoff,failures,id,user,now+120);
+            fprintf(stderr,"Chat push delivery failed for subscription %lld (HTTP %d)\n",id,status);
+        }
+    }
+    json_object_put(targets);
+}
+
+bool dispatch_notifications(const app_state *app)
+{
+    sqlite3 *db=chat_db(app);
+    if (!db) return false;
+    Id now=time(NULL);
+    dispatch_push(db,now);
+    dispatch_digest(app,db,now);
+    sqlite3_close(db);
+    return true;
+}

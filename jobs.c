@@ -45,7 +45,7 @@ bare_response *scheduled_write(bare_request *r)
 
     const char *body = str(p, "body"), *nonce = str(p, "nonce");
     Id due = val(p, "due"), now = time(NULL), id = 0;
-    if (!name_ok(body, 32000) || !name_ok(nonce, 80) || due <= now || due > now + 366 * 86400LL) {
+    if (!*body || strlen(body)>32000 || strspn(body," \r\n\t")==strlen(body) || !name_ok(nonce, 80) || due <= now || due > now + 366 * 86400LL) {
         json_object_put(p);
         return problem(r, 422, "Choose a future send time within one year and enter a message.");
     }
@@ -132,9 +132,7 @@ static bool deliver_scheduled(sqlite3 *db, Id id)
             (!thread || number(db, "SELECT 1 FROM messages WHERE id=? AND channel_id=? AND thread_id IS NULL",
                             "ii", thread, channel));
         Context c = {.db = db, .actor = &actor, .channel = channel, .workspace = workspace};
-        char nonce[40];
-        snprintf(nonce, sizeof(nonce), "scheduled:%lld", id);
-        success = (!allowed || insert_message(&c, str(row, "body"), quote, thread, nonce)) &&
+        success = (!allowed || insert_message(&c, str(row, "body"), quote, thread, "")) &&
             run_sql(db, "UPDATE scheduled_messages SET state=? WHERE id=?", "si", allowed ? "sent" : "failed", id);
     }
     json_object_put(list);
@@ -143,6 +141,12 @@ static bool deliver_scheduled(sqlite3 *db, Id id)
 
 void chat_jobs(const app_state *app)
 {
+    if (getenv("CHAT_VAPID_KEY_FILE") || getenv("CHAT_SMTP_URL")) {
+        const bare_schedule_spec periodic = {.name=BARE_STR("notification_delivery"),.every_seconds=20,
+            .job={.kind=BARE_STR("notification_delivery"),.payload=BARE_STR("{}"),.locale=BARE_STR("en"),.max_attempts=4},
+            .overlap=BARE_SCHEDULE_COALESCE};
+        bare_schedule_tick(app->db,&periodic,1,time(NULL),NULL);
+    }
     for (unsigned i = 0; i < 8; i++) {
         bare_job job;
         if (bare_job_claim(app->db, time(NULL), 120, &job) != BARE_OK)
@@ -153,8 +157,20 @@ void chat_jobs(const app_state *app)
             completed = db && run_sql(db, "BEGIN IMMEDIATE", "") &&
                 deliver_scheduled(db, integer(job.payload)) && run_sql(db, "COMMIT", "");
             sqlite3_close(db);
+        } else if (!strcmp(job.kind,"notification_delivery")) {
+            completed=dispatch_notifications(app);
         }
         if (completed) bare_job_ack(app->db, time(NULL), &job);
-        else bare_job_fail(app->db, time(NULL), &job);
+        else {
+            bare_job_fail(app->db, time(NULL), &job);
+            if (!strcmp(job.kind,"scheduled_message") && job.attempt>=8) {
+                sqlite3 *db=chat_db(app);
+                if (db) {
+                    run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND state='pending'","i",
+                        integer(job.payload));
+                    sqlite3_close(db);
+                }
+            }
+        }
     }
 }

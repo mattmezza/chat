@@ -6,6 +6,7 @@ bool fragment_requested(bare_request *);
 size_t view_count(Json *);
 Json *view_row(Json *, size_t);
 void view_icon(Buffer *, const char *);
+bare_response *preferences_view(bare_request *);
 void view_avatar(Buffer *, Json *, const char *presence);
 void view_button(Buffer *, const char *attribute, const char *action, const char *style,
                  const char *icon, const char *label);

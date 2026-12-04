@@ -34,7 +34,9 @@
           "edit",
           "delete",
           "reaction",
-          "save"
+          "save",
+          "follow",
+          "unfollow"
         ]
       },
       "body": {
@@ -77,6 +79,17 @@
         "type": "i64",
         "min": 1
       }
+    }
+  },
+  "bot_post_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "channel": {"type":"i64","source":"path","min":1},
+      "text": {"type":"text","max":32000,"nonblank":true},
+      "nonce": {"type":"text","max":80,"required":false},
+      "thread": {"type":"i64","min":0,"required":false},
+      "quote": {"type":"i64","min":0,"required":false}
     }
   },
   "hook_message_input": {

@@ -376,7 +376,8 @@ bare_response *sso(bare_request *r)
         return problem(r, 401, "The identity broker did not verify this request.");
     const char *issuer = request_string(r, verified.issuer), *subject = request_string(r, verified.subject),
                *email = request_string(r, verified.email);
-    if (!email_ok(email))
+    const char *domain = strrchr(email,'@');
+    if (!email_ok(email) || (domain && !strcasecmp(domain,"@chat.invalid")))
         return problem(r, 422, "Your identity provider must share a verified email.");
     sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
@@ -385,7 +386,7 @@ bare_response *sso(bare_request *r)
     }
     Id id = number(db, "SELECT id FROM users WHERE issuer=? AND subject=?", "ss", issuer, subject);
     if (!id) {
-        run_sql(db, "UPDATE users SET issuer=?,subject=? WHERE email=? AND issuer IS NULL", "sss", issuer,
+        run_sql(db, "UPDATE users SET issuer=?,subject=? WHERE email=? AND issuer IS NULL AND NOT EXISTS(SELECT 1 FROM bots WHERE user_id=users.id)", "sss", issuer,
                 subject, email);
         id = number(db, "SELECT id FROM users WHERE issuer=? AND subject=?", "ss", issuer, subject);
     }

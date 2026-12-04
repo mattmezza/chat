@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef APP_HTML
 static const char *const allowed_colors[] = {"lavender", "pink", "teal", "peach", "blue", "violet", "green"};
 static const char *color(const char *value)
 {
@@ -19,11 +20,14 @@ static const char *color(const char *value)
     return "lavender";
 }
 
+#endif
+
 static void icon(Buffer *b, const char *name)
 {
     buf(b, "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>", name);
 }
 
+#ifndef APP_HTML
 static void avatar(Buffer *b, const char *initials, const char *background, const char *name)
 {
     buf(b, "<span class=\"avatar %s\" title=\"", color(background));
@@ -32,6 +36,8 @@ static void avatar(Buffer *b, const char *initials, const char *background, cons
     escape(b, initials && *initials ? initials : "?");
     buf(b, "</span>");
 }
+
+#endif
 
 static void escape_slice(Buffer *b, const char *text, size_t len)
 {
@@ -83,6 +89,31 @@ static void multiline(Buffer *b, const char *text)
                 continue;
             }
         }
+        if (!strncmp(p,"@[",2)) {
+            const char *end=strstr(p+2,"](");
+            if (end && end-p<=170 && !memchr(p,'\n',(size_t)(end-p))) {
+                const char *key=end+2;
+                size_t width=!strncmp(key,"user:",5)?5:!strncmp(key,"group:",6)?6:0;
+                if (width) {
+                    const char *digits=key+width, *stop=digits+strspn(digits,"0123456789");
+                    if (stop>digits && *stop==')') {
+                        buf(b,"<span class=\"mention\">@");
+                        escape_slice(b,p+2,(size_t)(end-p-2));
+                        buf(b,"</span>");
+                        p=stop+1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (!strncmp(p,"@all",4) || !strncmp(p,"@here",5)) {
+            size_t n=p[1]=='a' ? 4 : 5;
+            if (!p[n] || strchr(" \t\r\n,.!?;:)]}",p[n])) {
+                buf(b,"<span class=\"mention\">%.*s</span>",(int)n,p);
+                p+=n;
+                continue;
+            }
+        }
         bool markup = false;
         for (size_t i = 0; i < sizeof(formats) / sizeof(*formats); i++) {
             const char *mark = formats[i][0], *tag = formats[i][1];
@@ -101,7 +132,7 @@ static void multiline(Buffer *b, const char *text)
         }
         if (markup)
             continue;
-        const char *next = p + strcspn(p + 1, "[h*~_`") + 1;
+        const char *next = p + strcspn(p + 1, "@[h*~_`") + 1;
         escape_slice(b, p, (size_t)(next - p));
         p = next;
     }
@@ -120,6 +151,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "coalesce(u.name,'Direct message') ELSE c.name END AS name,"
             "(c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%')) group_dm,"
             "coalesce(u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
+            "u.presence,u.id avatar_user,u.avatar_version,u.timezone,u.status_text,u.status_emoji,u.status_until,"
             "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
             "CASE WHEN ?=0 THEN (SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
             "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?) ELSE 0 END unread,"
@@ -156,6 +188,13 @@ bare_response *state_view(bare_request *r)
     if (!context_open(&c, r, false))
         return problem(r, 403, "Workspace access is required.");
     Id a = c.actor->id, w = c.workspace;
+    Id requested = integer(query(r,"conversation")), scope=0;
+    if (w && requested) {
+        Json *out = channel_access(c.db,requested,a,&scope,NULL) && scope==w
+            ? channel_rows(&c,requested-1,requested,1) : NULL;
+        sqlite3_close(c.db);
+        return out ? reply(r,out,200) : problem(r,404,"Conversation unavailable.");
+    }
     Json *out = json_object_new_object();
     bool fragment = false;
 #ifdef APP_HTML
@@ -163,9 +202,8 @@ bare_response *state_view(bare_request *r)
 #endif
     bool page_only = w && !fragment && !strcmp(query(r, "channels"), "1");
     if (!page_only) {
-        Json *me = rows(c.db, "SELECT id,name,initials,color,email FROM users WHERE id=?", "i", a);
-        add(out, "me", json_object_get(json_object_array_get_idx(me, 0)));
-        json_object_put(me);
+        add(out, "me", account_profile(c.db,a));
+        add_int(out, "activity_unread", activity_count(c.db,a));
         add_int(out, "demo", c.actor->demo);
         add_int(out, "upload_max", (Id)upload_limit(bare_request_app_context(r)));
         add(out, "workspaces",
@@ -236,14 +274,17 @@ bare_response *state_view(bare_request *r)
 
 static const char *const projection =
     "SELECT "
-    "m.id,m.body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,coalesce(m.original_author,u.name,'Former "
+    "m.id,m.body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,coalesce(m.original_author,"
+    "CASE WHEN ?1 THEN nullif(u.display_name,'') END,u.name,'Former "
     "teammate') name,"
-    "coalesce(u.initials,'?') initials,coalesce(u.color,'lavender') color,"
+    "coalesce(u.initials,'?') initials,coalesce(u.color,'lavender') color,u.id avatar_user,u.avatar_version,"
+    "u.status_emoji,u.status_text,u.status_until,EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,"
+    "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
     "CASE WHEN q.channel_id=m.channel_id THEN substr(q.body,1,512) ELSE '' END quote_body,"
     "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author,qu.name,'Former teammate') ELSE '' "
     "END quote_name,"
     "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id) replies,"
-    "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?) saved "
+    "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?2) saved "
     "FROM messages m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN messages q ON q.id=m.quote_id "
     "LEFT JOIN users qu ON qu.id=q.user_id ";
 
@@ -263,7 +304,11 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
         escape(b, who);
         buf(b, "\">");
     }
+#ifdef APP_HTML
+    view_avatar(b,m,NULL);
+#else
     avatar(b, str(m, "initials"), str(m, "color"), who);
+#endif
     if (dm_link)
         buf(b, "</button>");
     buf(b, "<div class=\"message-content\"><div class=\"message-byline\">");
@@ -273,6 +318,14 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
         buf(b, "<b>");
     escape(b, who);
     buf(b, "%s<time data-time=\"%lld\"></time>", dm_link ? "</button>" : "</b>", val(m, "created"));
+    if (flag(m,"bot")) buf(b, "<small class=\"author-bot\">Bot</small>");
+    if (*str(m,"status_emoji") && (!val(m,"status_until") || val(m,"status_until")>time(NULL))) {
+        buf(b,"<span class=\"author-status\" title=\"");
+        escape(b,str(m,"status_text"));
+        buf(b,"\">");
+        escape(b,str(m,"status_emoji"));
+        buf(b,"</span>");
+    }
     if (val(m, "edited"))
         buf(b, "<small>(edited)</small>");
     buf(b, "</div>");
@@ -359,6 +412,14 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
         icon(b, actions[i][1]);
         buf(b, "</button>");
     }
+    if (!val(m,"thread_id")) {
+        bool following=flag(m,"followed");
+        const char *label=following?"Unfollow thread":"Follow thread";
+        buf(b,"<button type=\"button\" class=\"icon-button%s\" data-action=\"%s\" title=\"%s\" aria-label=\"%s\">",
+            following?" marked":"",following?"unfollow":"follow",label,label);
+        icon(b,"bell");
+        buf(b,"</button>");
+    }
     buf(b, "</div></article>");
 }
 
@@ -388,9 +449,10 @@ bare_response *timeline(bare_request *r)
     else
         buf(&statement, "m.thread_id IS NULL ");
     buf(&statement, "AND (m.created,m.id)<(?,?) ORDER BY m.created DESC,m.id DESC LIMIT 41");
-    Json *messages = thread ? rows(c.db, statement.data, "iiiiii", c.actor->id, c.channel, thread, thread,
+    Id display_names = number(c.db,"SELECT show_display FROM user_preferences WHERE user_id=?","i",c.actor->id);
+    Json *messages = thread ? rows(c.db, statement.data, "iiiiiii", display_names,c.actor->id, c.channel, thread, thread,
                                    date_bound, id_bound)
-                            : rows(c.db, statement.data, "iiii", c.actor->id, c.channel, date_bound, id_bound);
+                            : rows(c.db, statement.data, "iiiii", display_names,c.actor->id, c.channel, date_bound, id_bound);
     clear(&statement);
     size_t total = json_object_array_length(messages);
     Buffer b = {0};
@@ -438,7 +500,8 @@ bare_response *timeline(bare_request *r)
         clear(&cards[i]);
     buf(&b, "</div>");
     run_sql(c.db, "COMMIT", "");
-    if (!thread && latest && !before && !around)
+    if (!thread && latest && !before && !around && strcmp(query(r,"read"),"0") &&
+        !number(c.db,"SELECT 1 FROM user_preferences WHERE user_id=? AND mark_read=0","i",c.actor->id))
         run_sql(c.db,
                 "INSERT INTO channel_reads VALUES(?,?,?) ON CONFLICT(channel_id,user_id) DO UPDATE SET "
                 "last_id=max(last_id,excluded.last_id)",
@@ -475,7 +538,7 @@ Id insert_message(Context *c, const char *body, Id quote, Id thread, const char 
                  "iisiis", c->channel, c->actor->id, body, quote, thread, nonce))
         return 0;
     Id id = sqlite3_last_insert_rowid(c->db);
-    return message_delivery(c->db, c->workspace, id) ? id : 0;
+    return message_delivery(c->db, c->workspace, id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
 }
 
 bare_response *message_write(bare_request *r)
@@ -508,7 +571,8 @@ bare_response *message_write(bare_request *r)
         Id author = number(c.db, "SELECT user_id FROM messages WHERE id=?", "i", id);
         if (!strcmp(action, "edit") && author == actor && strlen(body) <= 32000 &&
             strspn(body, " \r\n\t") != strlen(body)) {
-            success = run_sql(c.db, "UPDATE messages SET body=?,edited=unixepoch() WHERE id=?", "si", body, id);
+            success = run_sql(c.db, "UPDATE messages SET body=?,edited=unixepoch() WHERE id=?", "si", body, id) &&
+                activity_message(c.db,c.workspace,id,true);
             if (success)
                 audit(c.db, c.workspace, actor, "message.edited", "");
         } else if (!strcmp(action, "delete") && (author == actor || channel_manage(&c))) {
@@ -528,6 +592,10 @@ bare_response *message_write(bare_request *r)
                 if (success)
                     audit(c.db, c.workspace, actor, "message.reaction", "");
             }
+        } else if ((!strcmp(action, "follow") || !strcmp(action, "unfollow")) &&
+                   !number(c.db,"SELECT thread_id FROM messages WHERE id=?","i",id)) {
+            success=run_sql(c.db,"INSERT INTO thread_followers VALUES(?,?,?) ON CONFLICT(message_id,user_id) "
+                "DO UPDATE SET enabled=excluded.enabled","iii",id,actor,(Id)!strcmp(action,"follow"));
         } else if (!strcmp(action, "save")) {
             bool exists = number(c.db, "SELECT 1 FROM saved WHERE message_id=? AND user_id=?", "ii", id, actor);
             success = run_sql(c.db,

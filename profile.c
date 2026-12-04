@@ -1,0 +1,368 @@
+#include "chat.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+Json *account_profile(sqlite3 *db, Id user)
+{
+    Json *list = rows(db, "SELECT u.id,u.name,u.email,u.initials,u.color,u.first_name,u.last_name,u.display_name,"
+        "u.job_title,u.status_text,u.status_emoji,u.status_until,u.presence,u.timezone,u.timezone_manual,u.avatar_version,"
+        "coalesce((SELECT max(seen) FROM members WHERE user_id=u.id),0) seen,"
+        "p.theme,p.font,p.show_display,p.format_toolbar,p.compact,p.previews,p.unread_only,p.rail_labels,p.clock,"
+        "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
+        "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview "
+        "FROM users u LEFT JOIN user_preferences p ON p.user_id=u.id WHERE u.id=?", "i", user);
+    Json *profile = json_object_get(json_object_array_get_idx(list, 0));
+    json_object_put(list);
+    return profile;
+}
+
+const char *person_presence(Json *p, const char *seen)
+{
+    const char *state = str(p, "presence");
+    if (!strcmp(state, "online") || !strcmp(state, "away") || !strcmp(state, "busy") || !strcmp(state, "offline"))
+        return state;
+    Id elapsed = (Id)time(NULL) - val(p, seen);
+    return elapsed < 180 ? "online" : elapsed < 900 ? "away" : "offline";
+}
+
+static bool optional_text(const char *s, size_t limit)
+{
+    return strlen(s) <= limit && !strpbrk(s, "\r\n\t");
+}
+
+static bool one_of(const char *s, const char *const *list)
+{
+    for (; *list; list++)
+        if (!strcmp(s, *list)) return true;
+    return false;
+}
+
+static bool digest_clock(const char *clock)
+{
+    return strlen(clock)==5 && clock[2]==':' && isdigit((unsigned char)clock[0]) &&
+        isdigit((unsigned char)clock[1]) && isdigit((unsigned char)clock[3]) &&
+        isdigit((unsigned char)clock[4]) && atoi(clock)<24 && atoi(clock+3)<60;
+}
+
+static bool update_settings(Context *c, Json *p, const char *tab)
+{
+    Id me = c->actor->id;
+    if (!run_sql(c->db, "INSERT OR IGNORE INTO user_preferences(user_id) VALUES(?)", "i", me))
+        return false;
+    if (!strcmp(tab, "appearance")) {
+        const char *theme = str(p, "theme"), *font = str(p, "font");
+        return one_of(theme, (const char *const[]){"light","dark","system",NULL}) &&
+            one_of(font, (const char *const[]){"default","geist",NULL}) &&
+            run_sql(c->db, "UPDATE user_preferences SET theme=?,font=? WHERE user_id=?", "ssi", theme, font, me);
+    }
+    if (!strcmp(tab, "messages"))
+        return run_sql(c->db, "UPDATE user_preferences SET show_display=?,compact=?,previews=? WHERE user_id=?",
+            "iiii", (Id)flag(p,"show_display"), (Id)flag(p,"compact"), (Id)flag(p,"previews"), me);
+    if (!strcmp(tab, "home"))
+        return run_sql(c->db, "UPDATE user_preferences SET unread_only=? WHERE user_id=?",
+            "ii", (Id)flag(p,"unread_only"), me);
+    if (!strcmp(tab, "navigation"))
+        return run_sql(c->db, "UPDATE user_preferences SET rail_labels=? WHERE user_id=?",
+            "ii", (Id)flag(p,"rail_labels"), me);
+    if (!strcmp(tab, "accessibility"))
+        return run_sql(c->db, "UPDATE user_preferences SET reduced_motion=?,high_contrast=? WHERE user_id=?",
+            "iii", (Id)flag(p,"reduced_motion"), (Id)flag(p,"high_contrast"), me);
+    if (!strcmp(tab, "reading"))
+        return run_sql(c->db, "UPDATE user_preferences SET mark_read=? WHERE user_id=?", "ii", (Id)flag(p,"mark_read"), me);
+    if (!strcmp(tab, "calls")) {
+        const char *mode = str(p,"call_mode");
+        return one_of(mode, (const char *const[]){"video","voice",NULL}) &&
+            run_sql(c->db, "UPDATE user_preferences SET call_mode=? WHERE user_id=?", "si", mode, me);
+    }
+    if (!strcmp(tab, "advanced"))
+        return run_sql(c->db, "UPDATE user_preferences SET send_enter=?,format_toolbar=?,timezone_warning=? WHERE user_id=?",
+            "iiii", (Id)flag(p,"send_enter"), (Id)flag(p,"format_toolbar"), (Id)flag(p,"timezone_warning"), me);
+    if (!strcmp(tab, "region")) {
+        const char *zone = str(p,"timezone"), *clock = str(p,"clock");
+        int offset;
+        return zone_offset(zone, time(NULL), &offset) &&
+            one_of(clock, (const char *const[]){"locale","12","24",NULL}) &&
+            run_sql(c->db, "UPDATE users SET timezone=?,timezone_manual=? WHERE id=?",
+                "sii", zone, (Id)!flag(p,"auto_timezone"), me) &&
+            run_sql(c->db, "UPDATE user_preferences SET clock=? WHERE user_id=?", "si", clock, me);
+    }
+    if (!strcmp(tab, "notifications")) {
+        const char *notify = str(p,"notify"), *clock = str(p,"digest_time"), *zone = str(p,"timezone");
+        Id now = time(NULL), pause = val(p,"paused_until");
+        int offset;
+        return one_of(notify, (const char *const[]){"mentions","all","nothing",NULL}) &&
+            digest_clock(clock) && zone_offset(zone, now, &offset) && pause >= 0 && pause <= now+366*86400LL &&
+            run_sql(c->db, "UPDATE users SET timezone=?,timezone_manual=CASE WHEN timezone<>? THEN 1 ELSE timezone_manual END "
+                "WHERE id=?", "ssi", zone, zone, me) &&
+            run_sql(c->db, "UPDATE user_preferences SET notify=?,push=?,email_digest=?,digest_time=?,paused_until=?,"
+                "show_preview=? WHERE user_id=?", "siisiii", notify, (Id)flag(p,"push"), (Id)flag(p,"email_digest"), clock,
+                pause, (Id)flag(p,"show_preview"), me);
+    }
+    return false;
+}
+
+bare_response *account_write(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, true)) return problem(r, 403, "Please sign in.");
+    const char *tab = param(r, "tab");
+    Json *p = read_json(bare_request_body(r));
+    Id me = c.actor->id;
+    bool success = false;
+    if (!strcmp(tab, "profile")) {
+        const char *first = str(p,"first_name"), *last = str(p,"last_name"),
+            *display = str(p,"display_name"), *title = str(p,"job_title");
+        if (name_ok(first,80) && optional_text(first,80) && optional_text(last,80) &&
+            optional_text(display,80) && optional_text(title,100)) {
+            char initials[3] = {'?', 0, 0};
+            if (isalpha((unsigned char)*first)) initials[0] = (char)toupper((unsigned char)*first);
+            if (isalpha((unsigned char)*last)) initials[1] = (char)toupper((unsigned char)*last);
+            success = run_sql(c.db,
+                "UPDATE users SET first_name=trim(?1),last_name=trim(?2),name=trim(trim(?1)||' '||trim(?2)),"
+                "display_name=trim(?3),job_title=trim(?4),initials=?5 WHERE id=?6",
+                "sssssi", first,last,display,title,initials,me);
+        }
+    } else if (!strcmp(tab, "status")) {
+        const char *emoji = str(p,"emoji"), *status = str(p,"status");
+        Id now = time(NULL), until = val(p,"until");
+        success = optional_text(emoji,32) && optional_text(status,120) &&
+            (!until || (until>now && until<=now+366*86400LL)) &&
+            run_sql(c.db, "UPDATE users SET status_emoji=?,status_text=?,status_until=nullif(?,0) WHERE id=?",
+                "ssii", emoji,status,until,me);
+    } else if (!strcmp(tab, "presence")) {
+        const char *presence = str(p,"presence");
+        success = one_of(presence,(const char *const[]){"automatic","online","away","busy","offline",NULL}) &&
+            run_sql(c.db,"UPDATE users SET presence=? WHERE id=?","si",presence,me);
+    } else if (!strcmp(tab, "detect-zone")) {
+        const char *zone = str(p,"timezone");
+        int offset;
+        success = zone_offset(zone,time(NULL),&offset) &&
+            run_sql(c.db,"UPDATE users SET timezone=? WHERE id=? AND timezone_manual=0 AND timezone<>?","sis",zone,me,zone);
+    } else if (!strcmp(tab, "avatar-remove")) {
+        success = run_sql(c.db, "UPDATE users SET avatar_key='',avatar_bytes=0,avatar_version=0 WHERE id=?", "i", me);
+    } else {
+        success = update_settings(&c, p, tab);
+    }
+    if (success && (!strcmp(tab,"notifications") || !strcmp(tab,"region") || !strcmp(tab,"detect-zone")))
+        success=run_sql(c.db,"INSERT INTO digest_due(user_id,due) "
+            "SELECT ?,unixepoch() WHERE EXISTS(SELECT 1 FROM activity WHERE user_id=? AND read_at IS NULL) "
+            "ON CONFLICT(user_id) DO UPDATE SET due=excluded.due,failures=0","ii",me,me);
+    success = success && run_sql(c.db,"COMMIT","");
+    Json *out = success ? account_profile(c.db,me) : NULL;
+    json_object_put(p);
+    sqlite3_close(c.db);
+    return success ? reply(r,out,200) : problem(r,422,"Check the settings and try again.");
+}
+
+static const char *avatar_type(bare_request *r)
+{
+    char magic[16];
+    size_t n = 0;
+    if (bare_upload_read(r,0,magic,sizeof(magic),&n)!=BARE_OK || n<12) return NULL;
+    if (!memcmp(magic,"\x89PNG\r\n\x1a\n",8)) return "image/png";
+    if (!memcmp(magic,"\xff\xd8\xff",3)) return "image/jpeg";
+    if (!memcmp(magic,"RIFF",4) && !memcmp(magic+8,"WEBP",4)) return "image/webp";
+    return NULL;
+}
+
+bare_response *avatar_upload(bare_request *r)
+{
+    const app_state *app = bare_request_app_context(r);
+    const size_t size = bare_upload_size(r);
+    if (!size || size>4*1024*1024 || size>upload_limit(app))
+        return problem(r,413,"Choose an image under 4 MiB and within the server upload limit.");
+    const char *mime = avatar_type(r);
+    if (!mime) return problem(r,422,"Choose a PNG, JPEG or WebP image.");
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
+    char key[65];
+    bool staged = storage_stage(c.db,app->storage,key);
+    sqlite3_close(c.db);
+    if (!staged || !storage_publish(r,NULL,key) || !context_open(&c,r,true))
+        return problem(r,503,"Avatar storage is temporarily unavailable.");
+    bool saved = run_sql(c.db, "UPDATE users SET avatar_key=?,avatar_storage=?,avatar_mime=?,"
+        "avatar_bytes=?,avatar_version=max(avatar_version+1,unixepoch()) WHERE id=?",
+        "sisii", key,(Id)app->storage,mime,(Id)size,c.actor->id) &&
+        run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
+    sqlite3_close(c.db);
+    return saved ? ok(r) : problem(r,503,"The avatar could not be saved.");
+}
+
+bare_response *avatar_read(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
+    Id id = integer(param(r,"user"));
+    sqlite3_stmt *s = sql(c.db,"SELECT avatar_key,avatar_storage,avatar_mime,avatar_bytes FROM users u "
+        "WHERE u.id=?1 AND avatar_key<>'' AND (u.id=?2 OR EXISTS(SELECT 1 FROM members other JOIN members me "
+        "ON me.workspace_id=other.workspace_id AND me.user_id=?2 WHERE other.user_id=u.id))",
+        "ii",id,c.actor->id);
+    char key[65]="", mime[16]="";
+    Id backend=0;
+    size_t size=0;
+    if (s && sqlite3_step(s)==SQLITE_ROW) {
+        snprintf(key,sizeof(key),"%s",col(s,0));
+        snprintf(mime,sizeof(mime),"%s",col(s,2));
+        backend=sqlite3_column_int64(s,1);
+        size=(size_t)sqlite3_column_int64(s,3);
+    }
+    sqlite3_finalize(s);
+    sqlite3_close(c.db);
+    if (!*key) return problem(r,404,"Avatar unavailable.");
+    int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL);
+    if (fd<0) return problem(r,503,"Avatar storage temporarily unavailable.");
+    const bare_file_options options={.content_type=mime};
+    return bare_file_reply(r,fd,&options);
+}
+
+#ifdef APP_HTML
+typedef struct {
+    const char *id, *label, *intro;
+} PreferenceTab;
+
+static const PreferenceTab tabs[] = {
+    {"profile","Profile","Choose how teammates see you across Chat."},
+    {"notifications","Notifications","Choose which conversations can interrupt you and when."},
+    {"home","Home","Choose which conversations appear in your sidebar."},
+    {"navigation","Navigation","Adjust the workspace navigation rail."},
+    {"appearance","Appearance","Choose the colors and typography you use across devices."},
+    {"messages","Messages & media","Adjust how messages and attachments are displayed."},
+    {"region","Language & region","Set your local time and how Chat displays timestamps."},
+    {"accessibility","Accessibility","Adjust the interface for readability and comfort."},
+    {"reading","Mark as read","Control when conversations are marked as read."},
+    {"calls","Audio & video","Choose the default for new calls."},
+    {"advanced","Advanced","Adjust keyboard behavior and the message composer."}
+};
+
+static void field(Buffer *b, const char *label, const char *name, const char *value, const char *attrs)
+{
+    buf(b,"<label>%s<input name=\"%s\" value=\"",label,name);
+    escape(b,value);
+    buf(b,"\" %s></label>",attrs);
+}
+
+static void check(Buffer *b, const char *key, const char *label, Json *p, bool initial)
+{
+    bool on = item(p,key) ? flag(p,key) : initial;
+    buf(b,"<label class=\"preference-check\"><input name=\"%s\" type=\"checkbox\"%s><span>%s</span></label>",
+        key,on ? " checked" : "",label);
+}
+
+static void choices(Buffer *b, const char *name, const char *label, const char *value,
+                    const char *const *items)
+{
+    buf(b,"<label>%s<select name=\"%s\">",label,name);
+    for (size_t i=0;items[i];i+=2)
+        view_option(b,items[i],items[i+1], *value ? !strcmp(value,items[i]) : i==0);
+    buf(b,"</select></label>");
+}
+
+static void status_editor(Buffer *b, Json *p)
+{
+    buf(b,"<section class=\"preference-card\"><h3>Status and availability</h3><form class=\"form-stack\" data-account=\"status\"><div class=\"status-fields\">");
+    field(b,"Emoji","emoji",str(p,"status_emoji"),"maxlength=\"16\" placeholder=\"☕\"");
+    field(b,"Status","status",str(p,"status_text"),"maxlength=\"120\" placeholder=\"What are you up to?\"");
+    buf(b,"</div>");
+    Id until = val(p,"status_until");
+    if (until > (Id)time(NULL))
+        buf(b,"<p>Current status clears <time data-local-time=\"%lld\" data-clock></time>.</p>",until);
+    choices(b,"expiry","Clear after","", (const char *const[]){"0","Never","1800","30 minutes","3600","1 hour",
+        "14400","4 hours","86400","Tomorrow","custom","Custom date and time",NULL});
+    field(b,"Custom expiration","expires","","type=\"datetime-local\" disabled");
+    buf(b,"<div class=\"preference-actions\"><button class=\"secondary\" type=\"button\" data-clear-status>Clear status</button>"
+        "<button class=\"primary\">Save status</button></div></form><form class=\"form-stack preference-subform\" data-account=\"presence\">");
+    choices(b,"presence","Availability",str(p,"presence"),(const char *const[]){"automatic","Automatic",
+        "online","Online","away","Away","busy","Busy","offline","Appear offline",NULL});
+    buf(b,"<button class=\"secondary\">Update availability</button></form></section>");
+}
+
+bare_response *preferences_view(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
+    const char *tab = param(r,"tab");
+    size_t selected = 0;
+    for (size_t i=0;i<sizeof(tabs)/sizeof(*tabs);i++)
+        if (!strcmp(tab,tabs[i].id)) selected=i;
+    tab=tabs[selected].id;
+    Json *p=account_profile(c.db,c.actor->id);
+    sqlite3_close(c.db);
+    Buffer b={0};
+    buf(&b,"<section class=\"wide-page preferences-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Preferences</h1>"
+        "</header><div class=\"preferences-layout\"><nav class=\"preference-tabs\" aria-label=\"Preferences sections\">");
+    for (size_t i=0;i<sizeof(tabs)/sizeof(*tabs);i++)
+        buf(&b,"<button type=\"button\" data-preference-tab=\"%s\"%s>%s</button>",tabs[i].id,
+            i==selected?" aria-current=\"page\"":"",tabs[i].label);
+    buf(&b,"</nav><div class=\"preference-content\"><h2>%s</h2><p>%s</p>",tabs[selected].label,tabs[selected].intro);
+    if (!strcmp(tab,"profile")) {
+        buf(&b,"<section class=\"preference-card\"><div class=\"profile-photo\">");
+        view_avatar(&b,p,person_presence(p,"seen"));
+        buf(&b,"<div><b>Profile photo</b><p>PNG, JPEG or WebP · up to 4 MiB</p></div>"
+            "<label class=\"secondary photo-upload\">Upload photo<input data-avatar-upload type=\"file\" accept=\"image/png,image/jpeg,image/webp\"></label>");
+        if (val(p,"avatar_version")) buf(&b,"<button type=\"button\" class=\"secondary\" data-avatar-remove>Remove</button>");
+        buf(&b,"</div><form class=\"form-stack\" data-account=\"profile\"><div class=\"profile-name-fields\">");
+        field(&b,"First name","first_name",*str(p,"first_name") ? str(p,"first_name") : str(p,"name"),"required maxlength=\"80\"");
+        field(&b,"Last name","last_name",str(p,"last_name"),"maxlength=\"80\"");
+        buf(&b,"</div>");
+        field(&b,"Display name","display_name",str(p,"display_name"),"maxlength=\"80\"");
+        field(&b,"Job title","job_title",str(p,"job_title"),"maxlength=\"100\"");
+        buf(&b,"<div class=\"preference-actions\"><button class=\"primary\">Save profile</button></div></form></section>");
+        status_editor(&b,p);
+    } else {
+        buf(&b,"<section class=\"preference-card\"><form class=\"form-stack\" data-account=\"%s\">",tab);
+        if (!strcmp(tab,"notifications")) {
+            choices(&b,"notify","Notify me about",str(p,"notify"),(const char *const[]){"mentions",
+                "Direct messages, mentions, and followed threads","all","All messages in conversations I’ve joined","nothing","Nothing",NULL});
+            check(&b,"push","Send push notifications to subscribed devices",p,true);
+            check(&b,"show_preview","Include message previews in push notifications",p,false);
+            check(&b,"email_digest","Send a daily email digest of unread activity",p,true);
+            field(&b,"Digest delivery time","digest_time",*str(p,"digest_time") ? str(p,"digest_time") : "09:00","type=\"time\" required");
+            field(&b,"Digest timezone (IANA)","timezone",*str(p,"timezone") ? str(p,"timezone") : "UTC","required maxlength=\"96\"");
+            buf(&b,"<label>Pause delivery until<input name=\"pause\" type=\"datetime-local\" data-date-value=\"%lld\"></label>",val(p,"paused_until"));
+        } else if (!strcmp(tab,"appearance")) {
+            choices(&b,"theme","Color scheme",str(p,"theme"),(const char *const[]){"system","Match system","light","Light","dark","Dark",NULL});
+            choices(&b,"font","Font",str(p,"font"),(const char *const[]){"default","Inter and Manrope","geist","Geist and Geist Mono",NULL});
+        } else if (!strcmp(tab,"messages")) {
+            check(&b,"show_display","Prefer display names for message authors",p,false);
+            check(&b,"compact","Use compact spacing between messages",p,false);
+            check(&b,"previews","Show image previews in conversations",p,true);
+        } else if (!strcmp(tab,"home")) {
+            check(&b,"unread_only","Show only unread conversations and the current conversation",p,false);
+        } else if (!strcmp(tab,"navigation")) {
+            check(&b,"rail_labels","Show labels in the workspace navigation rail",p,true);
+        } else if (!strcmp(tab,"region")) {
+            field(&b,"Time zone (IANA)","timezone",*str(p,"timezone") ? str(p,"timezone") : "UTC","required maxlength=\"96\"");
+            buf(&b,"<label class=\"preference-check\"><input name=\"auto_timezone\" type=\"checkbox\"%s><span>Detect time zone automatically</span></label>",
+                flag(p,"timezone_manual")?"":" checked");
+            choices(&b,"clock","Time format",str(p,"clock"),(const char *const[]){"locale","Browser default","12","12-hour","24","24-hour",NULL});
+        } else if (!strcmp(tab,"accessibility")) {
+            check(&b,"reduced_motion","Reduce animation",p,false);
+            check(&b,"high_contrast","Strengthen interface borders and secondary text",p,false);
+        } else if (!strcmp(tab,"reading")) {
+            check(&b,"mark_read","Mark conversations as read when I open them",p,true);
+        } else if (!strcmp(tab,"calls")) {
+            choices(&b,"call_mode","Default call type",str(p,"call_mode"),(const char *const[]){"video","Video","voice","Voice",NULL});
+        } else {
+            check(&b,"send_enter","Press Enter to send messages",p,true);
+            check(&b,"format_toolbar","Show the formatting toolbar above message fields",p,true);
+            check(&b,"timezone_warning","Warn when it’s outside a direct-message recipient’s local working hours",p,true);
+        }
+        buf(&b,"<div class=\"preference-actions\"><button class=\"primary\">Save preferences</button></div></form></section>");
+        if (!strcmp(tab,"notifications"))
+            buf(&b,"<section class=\"preference-card\"><h3>This device</h3><p>On iPhone or iPad, install Chat on your Home Screen first.</p>"
+                "<div class=\"preference-actions\"><button class=\"secondary\" data-push=\"off\">Disable push here</button>"
+                "<button class=\"primary\" data-push=\"on\">Enable push here</button></div></section>");
+        if (!strcmp(tab,"advanced")) buf(&b,"<div data-outbox></div>");
+    }
+    buf(&b,"</div></div></section>");
+    json_object_put(p);
+    return html(r,&b,200);
+}
+#endif

@@ -1,6 +1,6 @@
 FROM alpine:3.23 AS build
 RUN apk add --no-cache build-base binutils cmake patch pkgconf python3 nodejs npm git ca-certificates \
-    sqlite-dev openssl-dev openssl-libs-static json-c-dev curl-dev curl zlib-dev zlib-static
+    sqlite-dev openssl-dev openssl-libs-static json-c-dev curl-dev curl zlib-dev zlib-static tzdata
 RUN git init /bare && git -C /bare fetch --depth 1 https://github.com/mattmezza/bare.git e19a30915ee937e39eaf66e78021f151d43d9514 && \
     git -C /bare checkout --detach FETCH_HEAD && \
     test "$(git -C /bare rev-parse HEAD)" = e19a30915ee937e39eaf66e78021f151d43d9514
@@ -28,6 +28,7 @@ COPY --from=build /out/chat /chat
 COPY --from=build /src/LICENSE /licenses/Chat.txt
 COPY --from=build /src/licenses /licenses
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=build --chown=65532:65532 /data /data
 ENV BARE_DB=/data/chat.db CHAT_UPLOAD_DIR=/data/uploads \
     BARE_STANDALONE=1 BARE_LISTEN=0.0.0.0:8080 BARE_HOST=localhost:8080 BARE_ORIGIN=http://localhost:8080

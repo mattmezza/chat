@@ -146,7 +146,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
     bool move_storage = argc == 2 && !strcmp(argv[1], "storage-migrate");
     bool doctor = argc == 2 && !strcmp(argv[1], "doctor");
     if (!doctor && !start && !move_storage && argc != 1 && (argc != 2 || strcmp(argv[1], "serve"))) {
-        fputs("Usage: chat start | serve | check | openapi | version --json | doctor"
+        fputs("Usage: chat start | serve | check | openapi | version --json | doctor | push-keygen"
 #ifdef APP_DATABASE
               " | migrate status|plan|apply | backup FILE | seed | storage-migrate"
 #endif
@@ -230,6 +230,7 @@ int main(int argc, char **argv)
         print_version();
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "push-keygen")) return push_keygen() ? 0 : 1;
     if (argc >= 2 && (!strcmp(argv[1], "openapi") || !strcmp(argv[1], "explain")))
         return print_schema(&app, argc, argv);
     bare_status status = bare_app_check(&app);
