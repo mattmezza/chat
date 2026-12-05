@@ -9,99 +9,99 @@
   },
   "memory_kib": {
     "after_owner_setup": {
-      "VmRSS": 18240,
-      "VmHWM": 18240
+      "VmRSS": 18400,
+      "VmHWM": 18400
     }
   },
   "latencies": {
     "workspace_state": {
-      "p50_ms": 89.05,
-      "p95_ms": 137.13,
+      "p50_ms": 82.88,
+      "p95_ms": 122.81,
       "max_response_bytes": 1766
     },
     "workspace_changes": {
-      "p50_ms": 50.68,
-      "p95_ms": 56.15,
+      "p50_ms": 49.73,
+      "p95_ms": 52.33,
       "max_response_bytes": 138
     },
     "workspace_changes_idle": {
-      "p50_ms": 52.41,
-      "p95_ms": 61.86,
+      "p50_ms": 50.12,
+      "p95_ms": 53.3,
       "max_response_bytes": 0
     },
     "people_first_page": {
-      "p50_ms": 55.75,
-      "p95_ms": 61.98,
+      "p50_ms": 54.56,
+      "p95_ms": 59.47,
       "max_response_bytes": 11055
     },
     "people_search": {
-      "p50_ms": 222.67,
-      "p95_ms": 236.51,
+      "p50_ms": 216.32,
+      "p95_ms": 229.77,
       "max_response_bytes": 301
     },
     "channel_members": {
-      "p50_ms": 54.18,
-      "p95_ms": 59.26,
+      "p50_ms": 53.6,
+      "p95_ms": 58.38,
       "max_response_bytes": 11064
     },
     "group_members": {
-      "p50_ms": 55.07,
-      "p95_ms": 61.27,
+      "p50_ms": 54.56,
+      "p95_ms": 59.52,
       "max_response_bytes": 11064
     },
     "permissions": {
-      "p50_ms": 55.99,
-      "p95_ms": 61.75,
+      "p50_ms": 54.25,
+      "p95_ms": 57.51,
       "max_response_bytes": 11969
     },
     "seat_storage": {
-      "p50_ms": 58.02,
-      "p95_ms": 63.02,
+      "p50_ms": 57.05,
+      "p95_ms": 64.9,
       "max_response_bytes": 12744
     },
     "people_fragment": {
-      "p50_ms": 54.37,
-      "p95_ms": 59.72,
+      "p50_ms": 53.9,
+      "p95_ms": 58.0,
       "max_response_bytes": 17947
     },
     "people_search_fragment": {
-      "p50_ms": 223.31,
-      "p95_ms": 236.89,
+      "p50_ms": 216.1,
+      "p95_ms": 228.42,
       "max_response_bytes": 496
     },
     "permission_fragment": {
-      "p50_ms": 54.28,
-      "p95_ms": 59.08,
+      "p50_ms": 54.41,
+      "p95_ms": 59.5,
       "max_response_bytes": 17258
     },
     "channel_details": {
-      "p50_ms": 64.76,
-      "p95_ms": 70.83,
+      "p50_ms": 66.21,
+      "p95_ms": 71.1,
       "max_response_bytes": 1357
     },
     "timeline": {
-      "p50_ms": 62.42,
-      "p95_ms": 67.97,
+      "p50_ms": 62.54,
+      "p95_ms": 69.08,
       "max_response_bytes": 98498
     },
     "message_search": {
-      "p50_ms": 57.6,
-      "p95_ms": 63.07,
+      "p50_ms": 56.29,
+      "p95_ms": 61.19,
       "max_response_bytes": 256
     },
     "mention_picker": {
-      "p50_ms": 50.41,
-      "p95_ms": 55.5,
+      "p50_ms": 50.55,
+      "p95_ms": 56.13,
       "max_response_bytes": 97
     },
     "activity": {
-      "p50_ms": 59.37,
-      "p95_ms": 65.43,
+      "p50_ms": 59.96,
+      "p95_ms": 66.17,
       "max_response_bytes": 741
     }
   },
   "memory_after_workload_kib": {
-    "VmRSS": 23060,
-    "VmHWM": 36076
+    "VmRSS": 23128,
+    "VmHWM": 35912
   }
 }
