@@ -20,17 +20,28 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 
 </details>
 
+<details>
+<summary>Profiles, contact cards, and scheduled messages</summary>
+
+![Demo profile with a bio, pronouns, location, and the teammate’s local time](docs/media/profile.webp)
+
+<img src="docs/media/contact.webp" alt="Contact card with the teammate’s display name, availability, profile details, and Message button" width="456">
+
+![Scheduled message showing bold text, inline code, a code block, and rescheduling controls](docs/media/scheduled.webp)
+
+</details>
+
 ## Install on Linux
 
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.3.0/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.4.0/install.sh | sudo sh
 ```
 
 The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, and attachment storage. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
 
-For automation pass `--non-interactive`. Use `--version v0.3.0` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
+For automation pass `--non-interactive`. Use `--version v0.4.0` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
 
 <details>
 <summary>Run with Docker</summary>
@@ -43,7 +54,7 @@ docker run -d --name chat --restart unless-stopped --read-only \
   -p 127.0.0.1:8080:8080 \
   -v chat-data:/data \
   -e CHAT_BLOB_DIR=/data/objects \
-  ghcr.io/mattmezza/chat:v0.3.0
+  ghcr.io/mattmezza/chat:v0.4.0
 ```
 
 Open [http://localhost:8080](http://localhost:8080). If you use a bind mount, give UID/GID 65532 write access to the data directory. For production, pass the S3 settings with `--env-file`. Set `BARE_HOST=chat.example.com` and `BARE_ORIGIN=https://chat.example.com` when using a public reverse proxy. Keep the backend port private.
@@ -96,7 +107,7 @@ The example [Caddyfile](deploy/Caddyfile) connects Chat to an OIDC provider thro
 
 | Area | Chat includes | Current gaps and differences |
 | --- | --- | --- |
-| Messaging | Public and private channels, one-to-one and group DMs, private-channel conversion, scheduled sends, channel archiving, thread following, full-text search with modifiers, quotes, reactions, saved messages, custom sidebar sections, and an offline text queue | A group DM supports up to 9 people including you. Chat keeps channels and history without plan limits. Slack Connect, canvases, lists, and native desktop and mobile clients are outside current coverage. |
+| Messaging | Public and private channels, one-to-one and group DMs, private-channel conversion, scheduled sends, live Markdown styling, channel archiving, thread following, full-text search with modifiers, quotes, customizable quick reactions, saved messages, custom sidebar sections, and an offline text queue | A group DM supports up to 9 people including you. Chat keeps channels and history without plan limits. Slack Connect, canvases, lists, and native desktop and mobile clients are outside current coverage. |
 | Voice and video | Audio and video messages, one-to-one and group calls, screen sharing, live annotations, and recordings posted to the conversation | Calls use WebRTC mesh with up to 12 simultaneous connections. Uploads and recordings default to 32 MiB and share the configured upload ceiling. Transcription, AI notes, dial-in, and large-room conferencing are outside current coverage. |
 | Migration | Slack JSON ZIP import for messages, authors, timestamps, threads, and file links. Workspace and channel ZIP export includes Chat attachment bytes. | Slack export file links keep their original access rules. Imported DMs require matching workspace accounts for all participants. Slack apps, workflows, and every Slack-specific metadata field are outside ZIP migration coverage. |
 | Administration | Workspace roles, guests, user groups, channel managers, OIDC through a broker, configurable retention, and an audit log | SCIM, custom roles, organization-wide policy enforcement, legal holds, eDiscovery, DLP, and compliance integrations are outside current coverage. |
@@ -108,12 +119,12 @@ The example [Caddyfile](deploy/Caddyfile) connects Chat to an OIDC provider thro
 
 ### Sending, searching, and activity
 
-- Use the clock beside **Send** to schedule a text message or thread reply up to one year ahead through bare’s durable job queue. Pick a suggested time such as tomorrow at 9 a.m. or enter a date and time. Your scheduled messages appear above the composer and in **Profile → Scheduled messages**. Edit, reschedule, or cancel them from either place. Attachments, audio, and video send immediately when uploaded. Chat rechecks conversation access at delivery time. A removed parent message or archived channel can make the scheduled message fail.
+- Use the clock beside **Send** to schedule a text message or thread reply up to one year ahead through bare’s durable job queue. Pick a suggested time such as tomorrow at 9 a.m. or enter a date and time. Formatted previews appear above the composer and in **Profile → Scheduled messages**. Edit, reschedule, or cancel them from either place. Attachments, audio, and video send immediately when uploaded. Chat rechecks conversation access at delivery time. A removed parent message or archived channel can make the scheduled message fail.
 - **Search** or **Ctrl / ⌘ + K** opens workspace search. Combine words and quoted phrases with `from:`, `in:`, `before:`, `after:`, `on:`, `has:file`, `is:saved`, `is:thread`, and `is:dm`. For example, search for `"launch notes" from:olivia in:general after:2026-01-01`. Dates use UTC boundaries. Search covers text in conversations you can access.
-- Use **People** to find a teammate and see their profile, including any pronouns, location, or bio they’ve shared. **Channels** searches channel names and topics, with filters for joined, public, or private channels. Copy the address bar to share a link such as `/app/4502b2ca2a/profile/maya` or `/app/4502b2ca2a/preferences/appearance`. Older bookmarks still open. Workspace and conversation permissions apply to shared links.
-- Click a sidebar section’s name to sort it alphabetically or by recent activity, with an option to keep unread conversations at the top. Use the chevron to collapse or expand the section. The main composer and thread replies grow as you type and share the formatting toolbar preference.
-- Use **Preferences** to set your font, identity, availability, message display, and time zone. Chat warns before sending DMs outside a recipient’s local hours, defined as 08:00 through 18:59. You can still send immediately.
-- Type `@` followed by a full name, display name, or group handle. Chat resolves unique names when you send. Use suggestions to distinguish teammates with the same name. Click a person’s mention to view their profile and start a DM. Workspace members can share contacts in any conversation. Mention notifications respect access to the original conversation. `@all` targets conversation members, and `@here` targets members who are online. Guests can mention people they share a conversation with. Use the bell on a parent message to follow that thread and the bell in the top bar to open Activity.
+- Use **People** to find teammates and their profiles. Open **User groups** from People to browse mention handles. Workspace admins can create, rename, and manage group membership there. **Channels** searches channel names and topics and filters joined, public, and private channels. Share a bookmark such as `/app/4502b2ca2a/profile/maya`, `/app/4502b2ca2a/groups`, or `/app/4502b2ca2a/preferences/appearance`. Workspace permissions apply to shared links.
+- Click a sidebar section’s name to sort it alphabetically or by recent activity, with an option to keep unread conversations at the top. Use the chevron to collapse or expand the section. The main composer and thread replies grow as you type and share the formatting toolbar preference. Bold, italic, strikethrough, links, inline code, and fenced code are styled as you type. Markdown delimiters stay visible in the draft so you can edit them.
+- In **Preferences → Messages & media**, choose a message size, clock or relative timestamps, and three quick reactions. Enable **Prefer display names throughout Chat** to use aliases in conversations, headers, directories, member lists, and calls. Where there’s room, Chat shows the other name in parentheses. Exact times appear when you hover over relative timestamps. Chat warns before sending DMs outside a recipient’s local hours, defined as 08:00 through 18:59.
+- Type `@` followed by a full name, display name, or group handle. Chat resolves unique names when you send. Use suggestions to distinguish teammates with the same name. Click a mention, message author, or a member in conversation details to open their contact card. Use **Message** there to start a DM. Workspace members can share contacts in any conversation. Mention notifications respect access to the original conversation. `@all` targets conversation members, and `@here` targets members who are online. Guests can mention people they share a conversation with. Use the bell on a parent message to follow that thread and the bell in the top bar to open Activity.
 - Use **Conversation details** to archive a channel or close a DM. Archived channels keep their history and pause new messages and calls. Workspace admins can delete an archived channel and its history. Closing a one-to-one or group DM hides it from your sidebar. Reopen it from **Profile → Archived conversations** or start a DM with the same recipients to resume its history. A new message from someone else reopens it automatically.
 - **Preferences → Appearance** offers eight palettes, light and dark modes, and an optional gradient for the workspace header and sidebar. Keep the administrator’s palette by selecting **Workspace default**. Appearance settings follow your account across devices.
 - The emoji picker is available for messages, thread replies, reactions, and your profile status. Search by name or aliases such as `:thumbsup:`, browse by category, or press ↓ to move from search into the results. Recent emoji and the selected skin tone are remembered in the browser.
@@ -173,7 +184,7 @@ Chat uses one server process with eight request workers and one maintenance work
 
 Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles media, browser interaction, and the offline send queue. The WebRTC module loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.3.0 server used 17.3 MiB RSS after initial owner setup and peaked at 34.5 MiB. Directory and permissions HTML pages took 47 and 48 ms at p95. A directory substring search took 221 ms at p95, and the indexed mention picker and selective message search took 47 and 51 ms. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.4.0 server used 17.9 MiB RSS after initial owner setup and peaked at 34.8 MiB. Directory and permissions HTML pages took 82 and 69 ms at p95. A directory substring search took 268 ms, the timeline took 81 ms, and the indexed mention picker and selective message search took 68 and 78 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -188,7 +199,9 @@ make -j4 test
 make demo
 ```
 
-The demo runs at [http://127.0.0.1:8080](http://127.0.0.1:8080) in a separate seeded database. Stop it and run `make run` for a fresh workspace. For hot reload with `bare dev`, apply migrations first and set `CHAT_BLOB_DIR` to an available local directory.
+The demo runs in a separate seeded database. Open [the local demo](http://127.0.0.1:8080/) as Maya Chen, the workspace owner. To try the member view, open [local sign-in](http://127.0.0.1:8080/login) in a private window and select **Try the demo as a workspace member**. This signs you in as Olivia Rhye without a password. The shortcut is available only in local demo mode. To test member access in your own workspace, send an invitation with the **Member** role from **Workspace settings → Permissions**.
+
+Stop the demo and run `make run` for a fresh workspace. For hot reload with `bare dev`, apply migrations first and set `CHAT_BLOB_DIR` to an available local directory.
 
 ```sh
 python3 tests/http_flows.py
@@ -205,6 +218,6 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. To ve
 
 ## Release
 
-With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.3.0`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
+With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.4.0`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)
