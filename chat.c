@@ -64,12 +64,32 @@ static void link_markup(Buffer *b, const char *href, size_t len, const char *lab
     buf(b, "</a>");
 }
 
-static void multiline(Buffer *b, const char *text)
+void message_markup(Buffer *b, const char *text)
 {
     /* Only the composer's inline formats and HTTP(S) links are interpreted. */
     static const char *const formats[][2] = {{"**", "strong"}, {"~~", "s"}, {"_", "em"}, {"`", "code"}};
     const char *p = text;
     while (*p) {
+        if (!strncmp(p, "```", 3) && (p == text || p[-1] == '\n')) {
+            const char *first = strchr(p + 3, '\n');
+            const char *end = first ? strstr(first, "\n```") : NULL;
+            if (end && (!end[4] || end[4] == '\n')) {
+                size_t language = (size_t)(first - p - 3);
+                buf(b, "<div class=\"message-code\">");
+                if (language && language <= 24 && strspn(p+3,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+#-") == language) {
+                    buf(b, "<small>");
+                    escape_slice(b, p+3, language);
+                    buf(b, "</small>");
+                }
+                buf(b, "<pre><code>");
+                if (end > first)
+                    escape_slice(b,first+1,(size_t)(end-first-1));
+                buf(b, "</code></pre></div>");
+                p = end+4;
+                if (*p == '\n') p++;
+                continue;
+            }
+        }
         if (*p == '[') {
             const char *label_end = strstr(p, "](");
             const char *url = label_end ? label_end + 2 : "";
@@ -79,7 +99,7 @@ static void multiline(Buffer *b, const char *text)
                 p = url + len + 1;
                 continue;
             }
-        } else if (*p == 'h') {
+        } else if (!strncmp(p,"http://",7) || !strncmp(p,"https://",8)) {
             size_t len = strcspn(p, " \t\r\n<>\"]");
             while (len && strchr(".,;!?)}", p[len - 1]))
                 len--;
@@ -283,11 +303,13 @@ bare_response *state_view(bare_request *r)
 
 static const char *const projection =
     "SELECT "
-    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,coalesce(m.original_author,"
+    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,coalesce(m.original_author,"
     "CASE WHEN ?1 THEN nullif(u.display_name,'') END,u.name,'Former "
     "teammate') name,"
     "coalesce(u.initials,'?') initials,coalesce(u.color,'lavender') color,u.id avatar_user,u.avatar_version,"
     "u.status_emoji,u.status_text,u.status_until,EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,"
+    "EXISTS(SELECT 1 FROM members wm WHERE wm.user_id=u.id AND wm.workspace_id="
+    "(SELECT workspace_id FROM channels WHERE id=m.channel_id)) workspace_member,"
     "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
     "CASE WHEN q.channel_id=m.channel_id THEN substr(q.body,1,512) ELSE '' END quote_body,"
     "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author,qu.name,'Former teammate') ELSE '' "
@@ -297,39 +319,56 @@ static const char *const projection =
     "FROM messages m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN messages q ON q.id=m.quote_id "
     "LEFT JOIN users qu ON qu.id=q.user_id ";
 
-static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
+static void reaction_button(Buffer *b, const char *emoji, const char *css, bool mine, Id total)
+{
+    buf(b, "<button type=\"button\" class=\"%s%s\" data-action=\"reaction\" aria-pressed=\"%s\" data-emoji=\"",
+        css,mine?" mine":"",mine?"true":"false");
+    escape(b,emoji);
+    buf(b,"\"><span>");
+    escape(b,emoji);
+    buf(b,"</span>");
+    if (total) buf(b," %lld",total);
+    buf(b,"</button>");
+}
+
+static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json *prefs)
 {
     Id id = val(m, "id");
     const char *who = str(m, "name"), *body = str(m, "body");
     Buffer resolved = {0};
     if (flag(m,"legacy_body") && resolve_mentions(db,c->workspace,val(m,"user_id"),body,&resolved) && resolved.data)
         body=resolved.data;
-    buf(b, "<article class=\"message group\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"", id, id);
+    bool system = !strcmp(str(m,"system_event"),"dm_converted");
+    buf(b, "<article class=\"message group%s\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"",system?" system-message":"",id,id);
     escape(b, who);
     buf(b, "\" data-mine=\"%d\">", val(m, "user_id") == c->actor->id);
     Id author = val(m, "user_id");
-    bool dm_link = author && author != c->actor->id &&
-                   number(db, "SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role<>'guest'",
-                          "ii", c->workspace, author) && strcmp(c->role, "guest");
-    if (dm_link) {
-        buf(b, "<button type=\"button\" class=\"author-avatar\" data-do=\"message-author\" data-user=\"%lld\" aria-label=\"Message ", author);
+    bool contact = author && flag(m,"workspace_member");
+    if (contact) {
+        buf(b, "<button type=\"button\" class=\"author-avatar\" data-do=\"mention-profile\" aria-haspopup=\"dialog\" data-user=\"%lld\" aria-label=\"View profile for ", author);
         escape(b, who);
         buf(b, "\">");
     }
+    if (system) {
+        buf(b,"<span class=\"system-message-icon\" aria-hidden=\"true\">");
+        icon(b,"lock");
+        buf(b,"</span>");
+    } else {
 #ifdef APP_HTML
-    view_avatar(b,m,NULL);
+        view_avatar(b,m,NULL);
 #else
-    avatar(b, str(m, "initials"), str(m, "color"), who);
+        avatar(b, str(m, "initials"), str(m, "color"), who);
 #endif
-    if (dm_link)
+    }
+    if (contact)
         buf(b, "</button>");
     buf(b, "<div class=\"message-content\"><div class=\"message-byline\">");
-    if (dm_link)
-        buf(b, "<button type=\"button\" class=\"author-name\" data-do=\"message-author\" data-user=\"%lld\">", author);
+    if (contact)
+        buf(b, "<button type=\"button\" class=\"author-name\" data-do=\"mention-profile\" aria-haspopup=\"dialog\" data-user=\"%lld\">", author);
     else
         buf(b, "<b>");
-    escape(b, who);
-    buf(b, "%s<time data-time=\"%lld\"></time>", dm_link ? "</button>" : "</b>", val(m, "created"));
+    escape(b, system ? "Converted to a private channel" : who);
+    buf(b, "%s<time data-time=\"%lld\"></time>", contact ? "</button>" : "</b>", val(m, "created"));
     if (flag(m,"bot")) buf(b, "<small class=\"author-bot\">Bot</small>");
     if (*str(m,"status_emoji") && (!val(m,"status_until") || val(m,"status_until")>time(NULL))) {
         buf(b,"<span class=\"author-status\" title=\"");
@@ -352,7 +391,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
     buf(b, "<div class=\"message-body\" data-source=\"");
     escape(b, body);
     buf(b, "\">");
-    multiline(b, body);
+    message_markup(b, system ? "New members can see the conversation’s history." : body);
     clear(&resolved);
     buf(b, "</div>");
     Json *files = rows(db, "SELECT id,name,mime,size FROM files WHERE message_id=? ORDER BY id", "i", id);
@@ -392,16 +431,10 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
         buf(b, "<div class=\"reactions\">");
         for (size_t i = 0; i < json_object_array_length(react); i++) {
             Json *rx = json_object_array_get_idx(react, i);
-            buf(b, "<button type=\"button\" class=\"reaction%s\" data-action=\"reaction\" data-emoji=\"",
-                val(rx, "mine") ? " mine" : "");
-            escape(b, str(rx, "emoji"));
-            buf(b, "\"><span>");
-            escape(b, str(rx, "emoji"));
-            buf(b, "</span> %lld</button>", val(rx, "total"));
+            reaction_button(b,str(rx,"emoji"),"reaction",flag(rx,"mine"),val(rx,"total"));
         }
         buf(b, "</div>");
     }
-    json_object_put(react);
     Id replies = val(m, "replies");
     if (replies) {
         buf(b, "<button class=\"replies\" data-action=\"thread\" type=\"button\">");
@@ -409,6 +442,23 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c)
         buf(b, "%lld %s</button>", replies, replies == 1 ? "reply" : "replies");
     }
     buf(b, "</div><div class=\"message-actions\">");
+    if (!system && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"))) {
+        const char *keys[] = {"reaction_1", "reaction_2", "reaction_3"};
+        const char *defaults[] = {"👍", "✅", "👀"};
+        buf(b,"<div class=\"quick-reactions\" role=\"group\" aria-label=\"Quick reactions\">");
+        for (size_t i = 0; i < 3; i++) {
+            const char *emoji = str(prefs,keys[i]);
+            if (!*emoji) emoji = defaults[i];
+            bool mine = false;
+            for (size_t j = 0; j < json_object_array_length(react); j++) {
+                Json *rx = json_object_array_get_idx(react,j);
+                if (!strcmp(emoji,str(rx,"emoji"))) mine = flag(rx,"mine");
+            }
+            reaction_button(b,emoji,"icon-button quick-reaction",mine,0);
+        }
+        buf(b,"</div>");
+    }
+    json_object_put(react);
     static const char *const actions[][3] = {
         {"react", "smile", "Add reaction"},  {"thread", "chat", "Reply in thread"},
         {"quote", "quote", "Quote message"}, {"save", "bookmark", "Save message"},
@@ -463,7 +513,8 @@ bare_response *timeline(bare_request *r)
     else
         buf(&statement, "m.thread_id IS NULL ");
     buf(&statement, "AND (m.created,m.id)<(?,?) ORDER BY m.created DESC,m.id DESC LIMIT 41");
-    Id display_names = number(c.db,"SELECT show_display FROM user_preferences WHERE user_id=?","i",c.actor->id);
+    Json *prefs = account_profile(c.db,c.actor->id);
+    Id display_names = flag(prefs,"show_display");
     Json *messages = thread ? rows(c.db, statement.data, "iiiiiii", display_names,c.actor->id, c.channel, thread, thread,
                                    date_bound, id_bound)
                             : rows(c.db, statement.data, "iiiii", display_names,c.actor->id, c.channel, date_bound, id_bound);
@@ -479,7 +530,7 @@ bare_response *timeline(bare_request *r)
     size_t count = 0, payload = 0;
     bool more = total > 40;
     for (; count < total && count < 40; count++) {
-        message_card(&cards[count], c.db, json_object_array_get_idx(messages, count), &c);
+        message_card(&cards[count], c.db, json_object_array_get_idx(messages, count), &c,prefs);
         if (cards[count].failed || payload + cards[count].len > 740000) {
             more = true;
             break;
@@ -512,6 +563,7 @@ bare_response *timeline(bare_request *r)
     }
     for (size_t i = 0; i < 40; i++)
         clear(&cards[i]);
+    json_object_put(prefs);
     buf(&b, "</div>");
     run_sql(c.db, "COMMIT", "");
     if (!thread && latest && !before && !around && strcmp(query(r,"read"),"0") &&

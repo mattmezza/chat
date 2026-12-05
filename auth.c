@@ -16,6 +16,23 @@ static const char *get(const char *name)
     return s ? s : "";
 }
 static bool enabled(const char *name) { return !strcmp(get(name), "1"); }
+
+static bool local_demo(bare_request *r)
+{
+    bare_str peer=bare_request_peer(r), host=bare_request_header(r,"Host");
+    const char *name=request_string(r,host);
+    size_t len=name[0]=='[' && !strncmp(name,"[::1]",5) ? 5 : strcspn(name,":");
+    if (name[len] && (name[len]!=':' || !name[len+1] || name[len+1+strspn(name+len+1,"0123456789")])) return false;
+    bool loopback=(peer.len==9 && !memcmp(peer.data,"127.0.0.1",9)) || (peer.len==3 && !memcmp(peer.data,"::1",3));
+    return enabled("CHAT_DEMO") && loopback && ((len==9 && !memcmp(name,"127.0.0.1",9)) ||
+        (len==9 && !memcmp(name,"localhost",9)) || (len==5 && !memcmp(name,"[::1]",5)));
+}
+
+static Id demo_member(sqlite3 *db)
+{
+    return number(db,"SELECT u.id FROM users u JOIN members m ON m.user_id=u.id JOIN workspaces w ON w.id=m.workspace_id "
+        "WHERE u.email='olivia@studio.example' AND u.password IS NULL AND w.slug='studio-north' AND m.role='member'","");
+}
 static bool secure(const bare_request *r)
 {
     const app_state *app = bare_request_app_context(r);
@@ -178,6 +195,7 @@ bare_response *login_page(bare_request *r)
 #ifdef APP_HTML
     sqlite3 *db = chat_db(bare_request_app_context(r));
     bool first = !number(db, "SELECT count(*) FROM members", "");
+    bool member_preview = local_demo(r) && demo_member(db);
     sqlite3_close(db);
     const char *invite = query(r, "invite");
     bool create = *invite || first || enabled("CHAT_OPEN_SIGNUP");
@@ -197,6 +215,8 @@ bare_response *login_page(bare_request *r)
                                 {.name = "invite", .value = {invite, strlen(invite)}},
                                 {.name = "name_field", .value = {name, strlen(name)}, .trusted_html = true},
                                 {.name = "sso", .value = {sso_html, strlen(sso_html)}, .trusted_html = true},
+                                {.name = "demo_member", .value = member_preview ? BARE_STR("<button type=\"button\" class=\"login-sso\" "
+                                    "data-demo-member>Try the demo as a workspace member</button>") : BARE_STR(""), .trusted_html = true},
                                 {.name = "reload", .trusted_html = true}};
     return render_page(r, "login", fields, sizeof(fields) / sizeof(*fields));
 #else
@@ -313,6 +333,15 @@ static bool count_attempt(sqlite3 *db, bare_request *r, const char *email)
 
 bare_response *auth_write(bare_request *r)
 {
+    if (!strcmp(param(r,"intent"),"demo-member")) {
+        if (!local_demo(r) || !bare_request_header(r,"Origin").len)
+            return problem(r,404,"This sign-in action is unavailable.");
+        sqlite3 *db=chat_db(bare_request_app_context(r));
+        Id id=demo_member(db);
+        bare_response *out=id ? session(r,db,id,NULL) : problem(r,404,"The demo member is unavailable.");
+        sqlite3_close(db);
+        return out;
+    }
     Json *j = read_json(bare_request_body(r));
     const char *email = str(j, "email"), *password = str(j, "password"), *name = str(j, "name"),
                *invite = str(j, "invite");

@@ -49,11 +49,14 @@ void view_conversation_url(Buffer *b, const char *key, const char *kind, Id id, 
 static void nav_row(Buffer *b, const char *ws, Json *channel)
 {
     Id id = val(channel, "id"), unread = val(channel, "unread");
+    bool dm = !strcmp(str(channel, "kind"), "dm"), group = flag(channel, "group_dm");
+    Id contact = dm && !group ? val(channel,"avatar_user") : 0;
+    if (contact) buf(b,"<div class=\"side-contact-row\">");
     buf(b, "<a href=\"");
     view_conversation_url(b, ws, str(channel,"kind"), id, str(channel,"slug"));
     buf(b, "\" class=\"side-row%s\" data-channel=\"%lld\">", unread ? " unread" : "", id);
-    bool dm = !strcmp(str(channel, "kind"), "dm"), group = flag(channel, "group_dm");
-    if (dm) conversation_badge(b, channel);
+    if (contact) buf(b,"<span class=\"side-contact-space\" aria-hidden=\"true\"></span>");
+    else if (dm) conversation_badge(b, channel);
     else view_icon(b, channel_icon(channel));
     buf(b, "<span class=\"side-label\">");
     escape(b, str(channel, "name"));
@@ -70,6 +73,14 @@ static void nav_row(Buffer *b, const char *ws, Json *channel)
     if (unread > 99) buf(b, "<span class=\"count\">99+</span>");
     else if (unread) buf(b, "<span class=\"count\">%lld</span>", unread);
     buf(b, "</a>");
+    if (contact) {
+        buf(b,"<button type=\"button\" class=\"side-contact\" data-do=\"mention-profile\" aria-haspopup=\"dialog\" "
+            "data-user=\"%lld\" aria-label=\"View profile for ",contact);
+        escape(b,str(channel,"name"));
+        buf(b,"\">");
+        conversation_badge(b,channel);
+        buf(b,"</button></div>");
+    }
 }
 
 static int compare_number(Id a, Id b) { return (a > b) - (a < b); }
@@ -301,11 +312,27 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     Json *people = item(details, "members"), *recordings = item(details, "recordings");
     Id members = val(details, "member_count");
     buf(&b, "<template data-slot=\"channel-badge\">");
+    Id recipient=val(channel,"avatar_user");
+    if (dm && recipient) {
+        buf(&b,"<button type=\"button\" class=\"header-contact\" data-do=\"mention-profile\" data-user=\"%lld\" "
+            "aria-haspopup=\"dialog\" aria-label=\"View profile for ",recipient);
+        escape(&b,str(channel,"name"));
+        buf(&b,"\">");
+    }
     conversation_badge(&b, channel);
+    if (dm && recipient) buf(&b,"</button>");
     buf(&b, "</template><template data-slot=\"face-stack\">");
-    for (size_t i = 0; i < view_count(people) && i < 3; i++)
-        view_avatar(&b, view_row(people, i), NULL);
-    if (members) buf(&b, "<span class=\"face-count\">%lld</span>", members);
+    for (size_t i = 0; i < view_count(people) && i < 3; i++) {
+        Json *p = view_row(people,i);
+        buf(&b,"<button type=\"button\" class=\"header-contact\" data-do=\"mention-profile\" data-user=\"%lld\" "
+            "aria-haspopup=\"dialog\" aria-label=\"View profile for ",val(p,"id"));
+        escape(&b,str(p,"name"));
+        buf(&b,"\">");
+        view_avatar(&b,p,NULL);
+        buf(&b,"</button>");
+    }
+    if (members) buf(&b, "<button type=\"button\" class=\"face-count\" data-do=\"details\" title=\"Channel members\" "
+        "aria-label=\"Channel members\">%lld</button>", members);
     buf(&b, "</template><template data-slot=\"drawer-title\">%s</template>"
            "<template data-slot=\"drawer-body\"%s><div class=\"drawer-cover\"><span class=\"channel-badge\">",
         dm ? "Conversation details" : "Channel details", manage ? " data-can-manage" : "");
@@ -321,7 +348,7 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     for (size_t i = 0; i < view_count(people); i++) {
         Json *p = view_row(people, i);
         Id user = val(p,"id");
-        buf(&b, "<a class=\"drawer-user\" href=\"/app/%s/profile/%s\" data-do=\"profile\" data-user=\"%lld\">",
+        buf(&b, "<a class=\"drawer-user\" href=\"/app/%s/profile/%s\" data-do=\"mention-profile\" aria-haspopup=\"dialog\" data-user=\"%lld\">",
             c->workspace_key,str(p,"profile_key"),user);
         view_avatar(&b, p, person_presence(p,"seen"));
         buf(&b, "<b>");

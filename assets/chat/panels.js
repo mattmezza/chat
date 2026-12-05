@@ -4,7 +4,7 @@ export function createPanels(ui) {
   const {
     $, api, fragment, template, toast, popup, openDialog, bindForm, confirmAction,
     showPanel, selectChannel, switchWorkspace, refresh, loadDetails,
-    workspacePath, path, getState, getChannel, viewVersion, local, queued, queueKey, applyPreferences, setViewUrl, jumpToActivity, modalForm,
+    workspacePath, path, getState, getChannel, viewVersion, local, queued, queueKey, applyPreferences, setViewUrl, jumpToActivity, modalForm, fillProfileTime,
   } = ui;
   const panel = $("#panel-page");
   const dialog = $("#dialog");
@@ -186,14 +186,7 @@ export function createPanels(ui) {
   async function profile(user, options) {
     if (dialog.open) dialog.close();
     if (!await page("profile", url(workspacePath() + "/profiles/" + encodeURIComponent(user), { screen: "1" }), options)) return;
-    const clock = $("[data-profile-zone]",panel);
-    if (clock) {
-      try {
-        clock.textContent = new Intl.DateTimeFormat(undefined, {
-          timeZone: clock.dataset.profileZone, hour: "numeric", minute: "2-digit", timeZoneName: "short",
-        }).format();
-      } catch { /* Keep the profile's zone if this browser cannot format it. */ }
-    }
+    fillProfileTime(panel);
   }
 
   function followResults(root, type, fetchMore) {
@@ -433,7 +426,8 @@ export function createPanels(ui) {
     const version = viewVersion();
     const send = async (which, payload) => {
       const profile = await api("/account/" + which, payload);
-      if (getState().data.me.show_display !== profile.show_display || getState().data.me.clock !== profile.clock)
+      if (["show_display", "clock", "quick_reactions", "reaction_1", "reaction_2", "reaction_3"].some(
+        (key) => getState().data.me[key] !== profile[key]))
         getState().timelineVersion = null;
       getState().data.me = profile;
       applyPreferences(profile);
@@ -513,24 +507,23 @@ export function createPanels(ui) {
     const base = workspacePath() + "/bots";
     if (!await page("bots", url(base, { bot: selected, after }), { ...options, params: { bot: selected, after } })) return;
     async function change(action, data) {
+      const version = viewVersion();
       const result = await api(base, { action, ...data });
-      await bots(result.id, after);
-      if (result.token) {
-        const content = template("secret");
-        $("p", content).textContent = "Copy this token now. Chat only stores its hash.";
-        $("span", content).textContent = "Bot bearer token";
-        $("input", content).value = result.token;
-        $("[data-copy-secret]", content).onclick = () => navigator.clipboard.writeText(result.token).then(() => toast("Copied."), error);
-        popup("Bot token", content);
-      }
+      if (version === viewVersion()) await bots(result.id, after, { history: action === "create" });
+      if (result.token) secret("Bot token", "Copy this token now. Chat only stores its hash.", "Bot bearer token", result.token);
     }
     panel.onclick = async (event) => {
       const btn = event.target.closest("[data-bot-select],[data-bot-action],[data-bot-after]");
       if (!btn) return;
       const data = btn.dataset;
       try {
-        if (data.botSelect) await bots(+data.botSelect, after);
+        if ("botSelect" in data) {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          await bots(+data.botSelect, after);
+        }
         else if ("botAfter" in data) await bots(0, +data.botAfter);
+        else if (data.botAction === "new") await dialogView("new-bot", {}, (data) => change("create", { name: data.get("name") }));
         else if (data.botAction === "revoke") await change("revoke", { id: +data.botId, channel: +data.botChannel });
         else {
           const rotate = data.botAction === "rotate";
@@ -544,31 +537,75 @@ export function createPanels(ui) {
       if (!form.dataset.botForm) return;
       event.preventDefault();
       const data = new FormData(form);
+      const button = $("button[type=submit],button:not([type])",form);
+      button.disabled = true;
       try {
-        await change(form.dataset.botForm, { name: data.get("name"), id: +form.dataset.botId || 0, channel: +data.get("channel") });
+        await change("grant", { id: +form.dataset.botId, channel: +data.get("channel") });
+      } catch (reason) { error(reason); }
+      finally { button.disabled = false; }
+    };
+  }
+
+  function secret(title, message, label, value) {
+    const content = template("secret"), button = $("[data-copy-secret]",content);
+    const field = $("input",content), feedback = $(".form-error",content);
+    $("p", content).textContent = message;
+    $("span", content).textContent = label;
+    field.value = value;
+    button.onclick = async () => {
+      feedback.hidden = true;
+      try {
+        await navigator.clipboard.writeText(value);
+        $("span",button).textContent = "Copied!";
+        $(".icon",button).classList.replace("i-link","i-check");
+      } catch {
+        field.select();
+        feedback.textContent = "Copy the selected text with your keyboard or device menu.";
+        feedback.hidden = false;
+      }
+    };
+    popup(title,content);
+  }
+
+  async function groups(after = 0, options) {
+    const base = workspacePath();
+    const write = (action, data) => wsAction(action, data, base);
+    if (!await page("groups", url(base + "/panels/groups", { after }), { ...options, params: { after } })) return;
+    const reload = () => groups(after, { history: false });
+    const groupForm = (id = 0) => dialogView("group-form", { target: id }, async (fields) => {
+      await write("group", { id, name: fields.get("name") });
+      await reload();
+    });
+    const actions = {
+      "group-new": () => groupForm(),
+      "group-rename": (id) => groupForm(id),
+      "group-members": (id) => manageMembers("group-members", { target: id }, async (action, user) => {
+        await write("group-member", { id, user, remove: action === "remove" });
+        await reload();
+      }),
+      "group-delete": (id) => confirmAction("Delete user group", "This removes the group and its member list.", "Delete group", async () => {
+        await write("group-delete", { id });
+        await refresh();
+        await reload();
+      }),
+    };
+    panel.onclick = async (event) => {
+      const target = event.target.closest("[data-setting],[data-group-page]");
+      if (!target) return;
+      try {
+        if ("groupPage" in target.dataset) await groups(+target.dataset.groupPage);
+        else await actions[target.dataset.setting]?.(+target.dataset.id);
       } catch (reason) { error(reason); }
     };
   }
 
   async function settings(tab = "general", options) {
+    if (tab === "groups") return groups(0, { ...options, history: false });
     const base = workspacePath();
     const write = (action, data) => wsAction(action, data, base);
     if (!await page("settings", insights("settings", { tab }, base), { ...options, params: { tab } })) return;
     const browsers = [...panel.querySelectorAll("[data-browser]")].map((el) => memberBrowser(el));
     const permissions = browsers[0];
-    const secret = (title, message, label, value) => {
-      const content = template("secret");
-      $("p", content).textContent = message;
-      $("span", content).textContent = label;
-      $("input", content).value = value;
-      $("[data-copy-secret]", content).onclick = () => navigator.clipboard.writeText(value)
-        .then(() => toast("Copied."), error);
-      popup(title, content);
-    };
-    const groupForm = (id = 0) => dialogView("group-form", { target: id }, async (fields) => {
-      await write("group", { id, name: fields.get("name") });
-      await settings("groups");
-    });
     const actions = {
       invite: () => dialogView("invite", {}, async (fields) => {
         const result = await write("invite", {
@@ -578,17 +615,6 @@ export function createPanels(ui) {
         secret("Invitation ready", "Send this link to the teammate you invited. It expires in seven days.",
           "Invitation link", new URL(result.url, location.href).href);
         return false;
-      }),
-      "group-new": () => groupForm(),
-      "group-rename": (id) => groupForm(id),
-      "group-members": (id) => manageMembers("group-members", { target: id }, async (action, user) => {
-        await write("group-member", { id, user, remove: action === "remove" });
-        await settings("groups");
-      }),
-      "group-delete": (id) => confirmAction("Delete user group", "This removes the group and its member list.", "Delete group", async () => {
-        await write("group-delete", { id });
-        await refresh();
-        await settings("groups");
       }),
       integration: () => dialogView("integration", {}, async (fields) => {
         const kind = fields.get("kind");
@@ -674,10 +700,11 @@ export function createPanels(ui) {
   }
 
   return {
-    composeDM, search, preferences, activity, archived, scheduled, directory, profile, resultPage, analytics, settings, bots,
+    composeDM, search, preferences, activity, archived, scheduled, directory, groups, profile, resultPage, analytics, settings, bots,
     actions: {
       search: () => search(), activity: () => activity(), archived: () => archived(), scheduled: () => scheduled(),
       people: () => directory("people"),
+      groups: () => groups(),
       channels: () => directory("channels"),
       profile: (target) => profile(+target.dataset.user),
       dms: () => composeDM(),

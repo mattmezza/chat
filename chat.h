@@ -90,6 +90,7 @@ void chat_jobs(const app_state *);
 const char *mention_end(const char *, const char **);
 bool resolve_mentions(sqlite3 *, Id, Id, const char *, Buffer *);
 void mention_text_preview(Json *, const char *);
+void message_markup(Buffer *, const char *);
 bool activity_message(sqlite3 *, Id, Id, bool);
 Id activity_count(sqlite3 *, Id);
 Json *activity_rows(sqlite3 *, Id, Id, Id, bool, Id);

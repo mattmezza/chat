@@ -470,6 +470,20 @@ static void profile_detail(Buffer *b, const char *icon, const char *label, const
     escape(b,value); buf(b,"</dd></div>");
 }
 
+static void profile_details(Buffer *b, Json *person)
+{
+    profile_detail(b,"users","Pronouns",str(person,"pronouns"));
+    profile_detail(b,"globe","Location",str(person,"location"));
+    const char *zone=str(person,"timezone");
+    if (*zone) {
+        buf(b,"<div><dt>"); view_icon(b,"clock"); buf(b,"Local time</dt><dd><time data-profile-zone=\"");
+        escape(b,zone); buf(b,"\">"); escape(b,zone); buf(b,"</time></dd></div>");
+    }
+    const char *role=str(person,"role");
+    profile_detail(b,"users","Workspace role",!strcmp(role,"owner")?"Owner":!strcmp(role,"admin")?"Admin":
+        !strcmp(role,"guest")?"Guest":"Member");
+}
+
 bare_response *contact_profile(bare_request *r)
 {
     Context c;
@@ -536,21 +550,13 @@ bare_response *contact_profile(bare_request *r)
             escape(&b,bio); buf(&b,"</p></section>");
         }
         buf(&b,"<section class=\"profile-detail-card\"><h2>Details</h2><dl>");
-        profile_detail(&b,"users","Pronouns",str(person,"pronouns"));
-        profile_detail(&b,"globe","Location",str(person,"location"));
-        const char *zone=str(person,"timezone");
-        if (*zone) {
-            buf(&b,"<div><dt>"); view_icon(&b,"clock"); buf(&b,"Local time</dt><dd><time data-profile-zone=\"");
-            escape(&b,zone); buf(&b,"\">"); escape(&b,zone); buf(&b,"</time></dd></div>");
-        }
-        const char *role=str(person,"role");
-        profile_detail(&b,"users","Workspace role",!strcmp(role,"owner")?"Owner":!strcmp(role,"admin")?"Admin":
-            !strcmp(role,"guest")?"Guest":"Member");
+        profile_details(&b,person);
         buf(&b,"</dl></section></div></div>");
         json_object_put(list);
         return html(r,&b,200);
     }
-    buf(&b,"<section class=\"contact-card\"><div class=\"contact-identity\">");
+    buf(&b,"<section class=\"contact-card\"><div class=\"contact-cover\" aria-hidden=\"true\"></div>"
+        "<div class=\"contact-identity\">");
     view_avatar(&b,person,presence);
     buf(&b,"<div><h3>");
     escape(&b,*display ? display : name);
@@ -561,12 +567,19 @@ bare_response *contact_profile(bare_request *r)
     if (*str(person,"job_title")) {
         buf(&b,"<p>"); escape(&b,str(person,"job_title")); buf(&b,"</p>");
     }
-    buf(&b,"<small class=\"contact-presence\">%s</small></div></div>",availability);
+    buf(&b,"<span class=\"profile-presence %s\">%s</span></div></div>",presence,availability);
     if (custom) {
         buf(&b,"<p class=\"contact-status\">");
-        escape(&b,emoji); buf(&b," "); escape(&b,status); buf(&b,"</p>");
+        escape(&b,emoji); if (*emoji && *status) buf(&b," "); escape(&b,status); buf(&b,"</p>");
     }
-    buf(&b,"<div class=\"preference-actions\"><a class=\"secondary\" href=\"/app/%s/profile/%s\" "
+    if (*str(person,"bio")) {
+        buf(&b,"<p class=\"contact-about\">");
+        escape(&b,str(person,"bio"));
+        buf(&b,"</p>");
+    }
+    buf(&b,"<dl class=\"contact-details\">");
+    profile_details(&b,person);
+    buf(&b,"</dl><div class=\"preference-actions\"><a class=\"secondary\" href=\"/app/%s/profile/%s\" "
            "data-do=\"profile\" data-user=\"%lld\">View profile</a>",c.workspace_key,str(person,"profile_key"),id);
     profile_actions(&b,self,direct,id);
     buf(&b,"</div></section>");

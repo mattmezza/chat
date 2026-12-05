@@ -463,7 +463,8 @@ bare_response *channel_action(bare_request *r)
                               "WHERE id=?", "sii", name, actor, ch) &&
                       run_sql(c.db, "UPDATE channel_members SET manager=1 WHERE channel_id=? AND user_id=?",
                               "ii", ch, actor) &&
-                      run_sql(c.db, "INSERT INTO messages(channel_id,body,original_author) VALUES(?,?,'Chat')",
+                      run_sql(c.db, "INSERT INTO messages(channel_id,body,original_author,system_event) "
+                                    "VALUES(?,?,'Chat','dm_converted')",
                               "is", ch, notice);
     } else if (!strcmp(action, "join") && regular && !is_guest(&c)) {
         success = run_sql(c.db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)", "ii",

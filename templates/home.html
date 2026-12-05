@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=7"></script>
+<script type="module" src="/assets/chat/app.js?v=8"></script>
 {{{reload}}}
 </head>
 <body>
@@ -89,11 +89,11 @@
     <section class="content" id="content">
         <section class="conversation" id="conversation" aria-label="Conversation">
             <header class="channel-header">
-                <div class="channel-heading"><span id="channel-badge" class="channel-badge" aria-hidden="true"><i class="icon i-hash" aria-hidden="true"></i></span>
+                <div class="channel-heading"><span id="channel-badge" class="channel-badge"><i class="icon i-hash" aria-hidden="true"></i></span>
                     <div><h1><button id="channel-title" type="button" data-do="details" aria-controls="drawer" aria-expanded="false"><span id="channel-name">Loading…</span><i class="icon i-chevron-down" aria-hidden="true"></i></button></h1><p id="channel-topic"></p></div>
                 </div>
                 <div class="channel-tools">
-                    <button class="face-stack" id="face-stack" data-do="details" title="Channel members" aria-label="Channel members"></button>
+                    <div class="face-stack" id="face-stack" aria-label="Channel members"></div>
                     <span class="header-divider"></span>
                     <button class="call-button" type="button" data-do="call" id="call-button" aria-label="Start call"><i class="icon i-video" aria-hidden="true"></i><span>Start call</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
                     <button class="icon-button details-button selected" data-do="details" aria-label="Toggle channel details" title="Channel details">{{>panel_icon}}</button>
@@ -108,7 +108,7 @@
                 <form id="composer" class="composer">
                     <div id="composer-context" class="composer-context" hidden><span></span><button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel"><i class="icon i-x" aria-hidden="true"></i></button></div>
                     {{>composer_format}}
-                    <textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea>
+                    <div class="composer-input"><div class="live-markup" aria-hidden="true"></div><textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea></div>
                     <div class="composer-actions">
                         <div class="composer-options">
                             <button type="button" class="icon-button formatting-toggle" data-do="toggle-format" aria-label="Toggle formatting toolbar" title="Toggle formatting toolbar"><i class="icon i-bold" aria-hidden="true"></i></button>
@@ -211,7 +211,7 @@
     <section class="scheduled-inline" id="thread-scheduled" aria-label="Scheduled replies" hidden></section>
     <form class="composer thread-compose" id="thread-form">
         {{>composer_format}}
-        <textarea name="body" rows="2" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"></textarea>
+        <div class="composer-input"><div class="live-markup" aria-hidden="true"></div><textarea name="body" rows="2" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"></textarea></div>
         <div class="composer-actions">
             <div class="composer-options">
                 <button type="button" class="icon-button formatting-toggle" data-do="toggle-format" aria-label="Toggle formatting toolbar" title="Toggle formatting toolbar"><i class="icon i-bold" aria-hidden="true"></i></button>
@@ -234,7 +234,8 @@
 </template>
 <template id="template-secret">
     <p></p><label><span></span><input readonly data-focus></label>
-    <div class="dialog-buttons"><button type="button" class="primary" data-copy-secret><i class="icon i-link" aria-hidden="true"></i> Copy</button></div>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="dialog-buttons"><button type="button" class="primary" data-copy-secret><i class="icon i-link" aria-hidden="true"></i><span aria-live="polite">Copy</span></button></div>
 </template>
 <script type="module" src="/assets/chat/register.js"></script>
 </body>

@@ -118,22 +118,31 @@ static void scheduled_card(Buffer *b, Json *row, bool inline_view)
 {
     Id id=val(row,"id"), generation=val(row,"generation");
     bool failed=!strcmp(str(row,"state"),"failed");
-    buf(b,"<article class=\"scheduled-card%s\"><div><strong>",failed?" schedule-failed":"");
+    buf(b,"<article class=\"scheduled-card%s\"><div class=\"scheduled-card-head\"><span class=\"scheduled-icon\" aria-hidden=\"true\">",
+        failed?" schedule-failed":"");
+    view_icon(b,failed?"circle-dot":"clock");
+    buf(b,"</span><div><strong>");
     if (inline_view) {
-        view_icon(b,"clock");
-        buf(b,failed?" Failed to send":" Scheduled");
+        buf(b,failed?"Failed to send":"Scheduled message");
     } else {
         escape(b,str(row,"channel"));
         if (val(row,"thread_id")) buf(b," · Thread reply");
     }
     buf(b,"</strong>");
     if (failed) buf(b,"<small>Could not send. Check that the conversation and parent message are still available.</small>");
-    else buf(b,"<small>%s<time data-local-time=\"%lld\" data-clock></time></small>",
-        inline_view ? "Sends " : "",val(row,"due"));
-    mention_text_preview(row,"body");
-    buf(b,"<p>");
-    escape(b,str(row,"body"));
-    buf(b,"</p></div><div class=\"scheduled-actions\">"
+    else buf(b,"<small>Sends <time data-local-time=\"%lld\" data-clock></time></small>",val(row,"due"));
+    buf(b,"</div></div><div class=\"message-body scheduled-body\">");
+    Buffer preview={0};
+    message_markup(&preview,str(row,"body"));
+    if (!preview.failed && preview.len<=3200 && !flag(row,"preview_cut")) {
+        buf(b,"%s",preview.data ? preview.data : "");
+    } else {
+        mention_text_preview(row,"snippet");
+        escape(b,str(row,"snippet"));
+        buf(b,"…");
+    }
+    clear(&preview);
+    buf(b,"</div><div class=\"scheduled-actions\">"
         "<button type=\"button\" class=\"secondary\" data-do=\"edit-scheduled\" data-schedule-id=\"%lld\">Edit or reschedule</button>"
         "<button type=\"button\" class=\"secondary\" data-do=\"cancel-scheduled\" data-schedule-id=\"%lld\" data-generation=\"%lld\">Cancel</button></div></article>",
         id,id,generation);
@@ -146,17 +155,22 @@ bare_response *scheduled_list(bare_request *r)
     if (!context_open(&c, r, false))
         return problem(r, 403, "Workspace access is required.");
     Id thread=integer(query(r,"thread"));
-    Json *list = rows(c.db, "SELECT s.id,s.channel_id,s.thread_id,s.due,s.state,s.generation,substr(s.body,1,400) body,"
+    bool fragment=!strcmp(query(r,"fragment"),"1");
+    Buffer statement={0};
+    buf(&statement,"SELECT s.id,s.channel_id,s.thread_id,s.due,s.state,s.generation,%s,"
         "CASE WHEN ch.kind='dm' THEN coalesce((SELECT group_concat(name,', ') FROM (SELECT u.name FROM channel_members cm "
         "JOIN users u ON u.id=cm.user_id WHERE cm.channel_id=ch.id AND cm.user_id<>s.user_id ORDER BY u.id LIMIT 8)),"
         "'Direct message') ELSE '#'||ch.name END channel "
         "FROM scheduled_messages s JOIN channels ch ON ch.id=s.channel_id "
         "WHERE ch.workspace_id=?1 AND s.user_id=?2 AND s.state<>'sent' AND "
         "(?3=0 OR (s.channel_id=?3 AND coalesce(s.thread_id,0)=?4)) ORDER BY s.state='failed',s.due,s.id LIMIT 200",
-        "iiii", c.workspace, c.actor->id, c.channel, thread);
+        fragment ? "substr(s.body,1,4000) body,length(s.body)>4000 preview_cut,substr(s.body,1,300) snippet" :
+                   "substr(s.body,1,400) body");
+    Json *list=rows(c.db,statement.data,"iiii",c.workspace,c.actor->id,c.channel,thread);
+    clear(&statement);
     sqlite3_close(c.db);
 #ifdef APP_HTML
-    if (strcmp(query(r, "fragment"), "1"))
+    if (!fragment)
         return reply(r, list, 200);
     Buffer b = {0};
     if (!c.channel)
@@ -193,10 +207,11 @@ bare_response *scheduled_edit_fields(bare_request *r)
     Buffer b={0};
     buf(&b,"<div class=\"form-stack\" data-schedule-edit data-channel=\"%lld\" data-generation=\"%lld\" data-due=\"%lld\">"
         "<label for=\"scheduled-body\">Message</label>"
+        "<div class=\"composer-input\"><div class=\"live-markup\" aria-hidden=\"true\"></div>"
         "<textarea id=\"scheduled-body\" name=\"body\" rows=\"4\" maxlength=\"32000\" required data-focus>\n",
         val(row,"channel_id"),val(row,"generation"),val(row,"due"));
     escape(&b,str(row,"body"));
-    buf(&b,"</textarea></div>");
+    buf(&b,"</textarea></div></div>");
     json_object_put(list);
     return html(r,&b,200);
 }

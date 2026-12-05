@@ -238,7 +238,7 @@ def run(base, database):
     guest.call(group_url+"/timeline",code=404)
     sso.call(group_url+"/details/convert",{"name":"planning-group"})
     assert b"Private group fixture" in member.call(group_url+"/timeline")
-    assert b"converted to a private channel" in member.call(group_url+"/timeline")
+    assert b"Converted to a private channel" in member.call(group_url+"/timeline")
     assert owner.settings(ws,"dm",{"users":[mid,sso_id]})["id"]!=group_dm
     browser_dm=next(c for c in member.call(endpoint+"/state")["channels"] if c["id"]==group_dm)
     assert browser_dm["kind"]=="private" and browser_dm["name"]=="planning-group"

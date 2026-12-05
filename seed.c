@@ -65,7 +65,9 @@ bare_status chat_seed(const app_state *app)
         "North'),(1,1,'channel.created','design-team'),(1,1,'group.created','design');";
     const char profiles[] =
         "UPDATE users SET profile_key='maya' WHERE id=1;"
-        "UPDATE users SET job_title=CASE id WHEN 1 THEN 'Founder' WHEN 2 THEN 'Design Lead' WHEN 3 THEN 'Product Designer' "
+        "UPDATE users SET display_name=CASE id WHEN 1 THEN 'maya' WHEN 2 THEN 'liv' WHEN 3 THEN 'phoenix' "
+        " WHEN 4 THEN 'lana' WHEN 5 THEN 'demi' ELSE '' END,"
+        "job_title=CASE id WHEN 1 THEN 'Founder' WHEN 2 THEN 'Design Lead' WHEN 3 THEN 'Product Designer' "
         " WHEN 4 THEN 'Design Engineer' WHEN 5 THEN 'Product Manager' ELSE 'Software Engineer' END,"
         "pronouns=CASE WHEN id IN (1,2,4,5) THEN 'she/her' WHEN id=3 THEN 'they/them' ELSE 'he/him' END,"
         "location=CASE id WHEN 1 THEN 'Zurich, Switzerland' WHEN 2 THEN 'London, UK' WHEN 3 THEN 'Brooklyn, NY' "

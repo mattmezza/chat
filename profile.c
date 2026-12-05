@@ -31,6 +31,7 @@ Json *account_profile(sqlite3 *db, Id user)
         "p.theme,p.font,coalesce(p.accent,'workspace') accent,p.show_display,p.format_toolbar,p.compact,p.previews,"
         "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
+        "p.message_size,p.message_time,p.quick_reactions,p.reaction_1,p.reaction_2,p.reaction_3,"
         "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview,"
         "max(coalesce(p.paused_until,0),CASE WHEN u.status_snooze THEN coalesce(u.status_until,0) ELSE 0 END) snoozed_until "
         "FROM users u LEFT JOIN user_preferences p ON p.user_id=u.id WHERE u.id=?", "i", user);
@@ -82,9 +83,25 @@ static bool update_settings(Context *c, Json *p, const char *tab)
                            "gradient=coalesce(nullif(?,-1),gradient) WHERE user_id=?",
                 "sssii", theme, font, accent, item(p, "gradient") ? (Id)flag(p, "gradient") : (Id)-1, me);
     }
-    if (!strcmp(tab, "messages"))
-        return run_sql(c->db, "UPDATE user_preferences SET show_display=?,compact=?,previews=? WHERE user_id=?",
-            "iiii", (Id)flag(p,"show_display"), (Id)flag(p,"compact"), (Id)flag(p,"previews"), me);
+    if (!strcmp(tab, "messages")) {
+        const char *size=str(p,"message_size"), *format=str(p,"message_time");
+        const char *keys[]={"reaction_1","reaction_2","reaction_3"};
+        const char *emoji[3];
+        for (size_t i=0;i<3;i++) {
+            emoji[i]=str(p,keys[i]);
+            if (item(p,keys[i]) && (!name_ok(emoji[i],64) || strpbrk(emoji[i]," \t\r\n"))) return false;
+            for (size_t j=0;j<i;j++)
+                if (*emoji[i] && !strcmp(emoji[i],emoji[j])) return false;
+        }
+        return (!item(p,"message_size") || one_of(size,(const char *const[]){"small","standard","large","extra-large",NULL})) &&
+            (!item(p,"message_time") || one_of(format,(const char *const[]){"clock","relative",NULL})) &&
+            run_sql(c->db,"UPDATE user_preferences SET show_display=?,compact=?,previews=?,"
+                "message_size=coalesce(nullif(?,''),message_size),message_time=coalesce(nullif(?,''),message_time),"
+                "quick_reactions=coalesce(nullif(?,-1),quick_reactions),reaction_1=coalesce(nullif(?,''),reaction_1),"
+                "reaction_2=coalesce(nullif(?,''),reaction_2),reaction_3=coalesce(nullif(?,''),reaction_3) WHERE user_id=?",
+                "iiississsi",(Id)flag(p,"show_display"),(Id)flag(p,"compact"),(Id)flag(p,"previews"),size,format,
+                item(p,"quick_reactions")?(Id)flag(p,"quick_reactions"):(Id)-1,emoji[0],emoji[1],emoji[2],me);
+    }
     if (!strcmp(tab, "home"))
         return run_sql(c->db, "UPDATE user_preferences SET unread_only=? WHERE user_id=?",
             "ii", (Id)flag(p,"unread_only"), me);
@@ -398,9 +415,28 @@ bare_response *preferences_view(bare_request *r)
             check(&b,"gradient","Add a subtle gradient to the workspace header and sidebar",p,false);
             choices(&b,"font","Font",str(p,"font"),(const char *const[]){"default","Inter and Manrope","geist","Geist and Geist Mono",NULL});
         } else if (!strcmp(tab,"messages")) {
+            choices(&b,"message_size","Message text size",str(p,"message_size"),(const char *const[]){
+                "standard","Standard","small","Small","large","Large","extra-large","Extra large",NULL});
+            choices(&b,"message_time","Message timestamps",str(p,"message_time"),(const char *const[]){
+                "clock","Clock time","relative","Relative time",NULL});
             check(&b,"show_display","Prefer display names for message authors",p,false);
             check(&b,"compact","Use compact spacing between messages",p,false);
             check(&b,"previews","Show image previews in conversations",p,true);
+            buf(&b,"<fieldset class=\"reaction-preferences\"><legend>Quick reactions</legend>");
+            check(&b,"quick_reactions","Show three favorite emoji on message actions",p,true);
+            buf(&b,"<div class=\"reaction-preference-options\">");
+            const char *keys[]={"reaction_1","reaction_2","reaction_3"}, *defaults[]={"👍","✅","👀"};
+            for (size_t i=0;i<3;i++) {
+                const char *emoji=str(p,keys[i]);
+                if (!*emoji) emoji=defaults[i];
+                buf(&b,"<input type=\"hidden\" name=\"%s\" value=\"",keys[i]);
+                escape(&b,emoji);
+                buf(&b,"\"><button class=\"secondary\" type=\"button\" data-do=\"preference-emoji\" data-preference-emoji=\"%s\" "
+                    "aria-label=\"Choose quick reaction %zu\" aria-haspopup=\"dialog\"><span>",keys[i],i+1);
+                escape(&b,emoji);
+                buf(&b,"</span><small>Emoji %zu</small></button>",i+1);
+            }
+            buf(&b,"</div></fieldset>");
         } else if (!strcmp(tab,"home")) {
             check(&b,"unread_only","Show only unread conversations and the current conversation",p,false);
         } else if (!strcmp(tab,"navigation")) {

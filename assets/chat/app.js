@@ -1,8 +1,9 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=6";
+import { createPanels } from "/assets/chat/panels.js?v=7";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js";
 import { resizePanels } from "/assets/chat/layout.js";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
+import { bindMarkup, syncMarkup } from "/assets/chat/markup.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -178,12 +179,43 @@ function clockOptions() {
   return clock === "12" || clock === "24" ? { hour12: clock === "12" } : {};
 }
 
+function fillProfileTime(target) {
+  const clock = $("[data-profile-zone]",target);
+  if (!clock) return;
+  try {
+    clock.textContent = new Intl.DateTimeFormat(undefined, {
+      timeZone: clock.dataset.profileZone, hour: "numeric", minute: "2-digit", timeZoneName: "short",
+      ...clockOptions(),
+    }).format();
+  } catch { /* Leave the named timezone visible. */ }
+}
+
+const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "long" });
+function messageTimes(target) {
+  const now = Math.floor(Date.now() / 1000);
+  const relative = state.data?.me?.message_time === "relative";
+  const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", ...clockOptions() });
+  for (const el of target.querySelectorAll("[data-time]")) {
+    const timestamp = +el.dataset.time;
+    if (!timestamp) continue;
+    const date = new Date(timestamp * 1000), exact = clock.format(date);
+    const seconds = timestamp - now, age = Math.abs(seconds);
+    const [unit, span] = age >= 86400 ? ["day",86400] : age >= 3600 ? ["hour",3600] : ["minute",60];
+    const label = !relative ? exact : age < 60 ? relativeTime.format(0,"second") :
+      relativeTime.format(Math.trunc(seconds / span),unit);
+    if (el.textContent !== label) el.textContent = label;
+    el.dateTime = date.toISOString();
+    el.title = date.toLocaleDateString(undefined, { dateStyle: "medium" }) + " · " + exact;
+  }
+}
+
 function applyPreferences(me = {}) {
   const root = document.documentElement;
   setTheme(me.theme && me.theme !== "device" ? me.theme : "light");
   root.dataset.accent = me.accent && me.accent !== "workspace" ? me.accent : workspace()?.color || "violet";
   local.set("chat-accent", root.dataset.accent);
   root.dataset.font = me.font || "default";
+  root.dataset.messageSize = me.message_size || "standard";
   local.set("chat-font", root.dataset.font);
   for (const [attr, key, fallback] of [
     ["gradient", "gradient", false],
@@ -196,7 +228,12 @@ function applyPreferences(me = {}) {
   for (const toggle of document.querySelectorAll("[data-do=toggle-format]"))
     toggle.setAttribute("aria-pressed", root.dataset.format);
   $(".composer-hint").hidden = me.send_enter === 0;
+  if (["clock", "message_time"].some((key) => lastClock[key] !== me[key])) {
+    lastClock = { clock: me.clock, message_time: me.message_time };
+    messageTimes(document);
+  }
 }
+let lastClock = {};
 
 function updateActivity(count = 0, snoozing = false) {
   const button = $("#activity-button"), badge = $("[data-activity-count]", button);
@@ -211,15 +248,7 @@ function updateActivity(count = 0, snoozing = false) {
 }
 
 function prepareTimeline(target) {
-  for (const el of target.querySelectorAll("[data-time]:empty")) {
-    const date = new Date(+el.dataset.time * 1000);
-    el.textContent = date.toLocaleTimeString(undefined, {
-      hour: "numeric",
-      minute: "2-digit",
-      ...clockOptions(),
-    });
-    el.dateTime = date.toISOString();
-  }
+  messageTimes(target);
   const now = new Date(),
     yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
@@ -814,7 +843,8 @@ async function refreshWorkspace(ws, full) {
     } catch (reason) { if (reason.status !== 404) throw reason; }
   }
   if (ws !== state.workspace) return;
-  if (state.data.me.show_display !== fresh.me.show_display) state.timelineVersion = null;
+  if (["show_display","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
+    (key) => state.data.me[key] !== fresh.me[key])) state.timelineVersion = null;
   state.data = fresh;
   await syncSidebar();
   if (ws !== state.workspace) return;
@@ -860,6 +890,7 @@ async function openThread(id, jump = 0) {
   const reply = threadForm.elements.body;
   $("[data-do=toggle-format]",threadForm).setAttribute("aria-pressed", document.documentElement.dataset.format);
   bindMentions(reply, threadForm, fragment, path);
+  bindMarkup(reply);
   reply.addEventListener("input", () => growComposer(reply));
   reply.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.defaultPrevented && state.data.me.send_enter !== 0) {
@@ -1034,7 +1065,9 @@ $("#composer").addEventListener("submit", async (event) => {
   }
 });
 bindMentions(composer, $("#composer"), fragment, path);
+bindMarkup(composer);
 function growComposer(field) {
+  syncMarkup(field);
   if (CSS.supports("field-sizing: content") || !field.clientWidth) return;
   field.style.height = "auto";
   field.style.height = `${field.scrollHeight}px`;
@@ -1114,7 +1147,7 @@ function format(type, field = composer) {
   const [left, right, fallback] = wraps[type];
   insertText(left + (text || fallback) + right, field.selectionStart, field.selectionEnd, field);
 }
-async function emojiPicker({ id, field = composer, status = false } = {}) {
+async function emojiPicker({ id, field = composer, status = false, onPick } = {}) {
   const channelPath = path();
   const box = popup(id ? "Add reaction" : status ? "Choose status emoji" : "Insert emoji", template("emoji"));
   const root = $(".emoji-picker", box);
@@ -1122,7 +1155,8 @@ async function emojiPicker({ id, field = composer, status = false } = {}) {
   await mountEmojiPicker(root, local, async (emoji) => {
     dialog.close();
     try {
-      if (id) {
+      if (onPick) onPick(emoji);
+      else if (id) {
         await api(channelPath + "/messages/reaction", { id, emoji });
         await afterWrite();
       } else if (status) field.value = emoji;
@@ -1267,6 +1301,7 @@ const panels = createPanels({
   viewVersion: () => viewEpoch,
   setViewUrl: setUrl,
   modalForm,
+  fillProfileTime,
   applyPreferences,
   jumpToActivity,
   local,
@@ -1384,6 +1419,7 @@ async function editScheduled(target) {
     toast("Scheduled message updated.");
   });
   bindMentions(field, $("form", box), fragment, () => route);
+  bindMarkup(field);
 }
 
 function cancelScheduled(target) {
@@ -1425,7 +1461,10 @@ const operations = {
   "mention-profile": async (target) => {
     const at = viewEpoch, ws = state.workspace;
     const content = await fragment(`/w/${ws}/profiles/${Number(target.dataset.user)}`);
-    if (ws === state.workspace && at === viewEpoch) popup("Profile", content);
+    if (ws === state.workspace && at === viewEpoch) {
+      fillProfileTime(content);
+      popup("Profile", content);
+    }
   },
   "edit-own-profile": () => {
     dialog.close();
@@ -1476,6 +1515,13 @@ const operations = {
   attach: () => $("#attachment").click(),
   emoji: (target) => emojiPicker({ field: target.closest("form").elements.body }),
   "status-emoji": (target) => emojiPicker({ field: target.form.elements.emoji, status: true }),
+  "preference-emoji": (target) => emojiPicker({ onPick: (emoji) => {
+    const name = target.dataset.preferenceEmoji, fields = target.form.elements;
+    if (["reaction_1","reaction_2","reaction_3"].some((key) => key !== name && fields[key].value === emoji))
+      throw Error("Each quick reaction needs a different emoji.");
+    fields[name].value = emoji;
+    $("span",target).textContent = emoji;
+  } }),
   "record-voice": () => recordMessage("voice"),
   "record-video": () => recordMessage("video"),
   call: () => {
@@ -1648,6 +1694,7 @@ async function openLocation(params) {
   else if (view === "people" || view === "channels") await panels.directory(view, {
     q: params.get("q") || "", filter: params.get("filter") || "", after: +params.get("after") || 0,
   }, options);
+  else if (view === "groups") await panels.groups(+params.get("after") || 0, options);
   else if (view === "profile") await panels.profile(params.get("profile") || +params.get("user"), options);
   else if (view === "saved" || view === "threads") await panels.resultPage(view, options);
   else if (view === "settings") await panels.settings(params.get("tab") || "general", options);
@@ -1687,6 +1734,9 @@ async function boot() {
   await openLocation(openAt);
   initialized = true;
   connectivity();
+  setInterval(() => {
+    if (!document.hidden && state.data?.me?.message_time === "relative") messageTimes(document);
+  }, 15000);
   setInterval(() => {
     if (!document.hidden) {
       refreshState(false).catch(() => {});
