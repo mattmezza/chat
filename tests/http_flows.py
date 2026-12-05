@@ -383,6 +383,9 @@ def run(base, database):
     assert activity(guest,active)["reason"]==4 and not activity(member,active)
     all_msg=send("Morning @all!")
     assert activity(member,all_msg)["reason"]==4 and activity(guest,all_msg)["reason"]==4
+    example=send('```json\n{"notice": "literal ` @all @Atlas"}\n```')
+    assert not activity(member,example) and not activity(guest,example)
+    assert b'literal ` @all @Atlas' in owner.call(chat+f"/timeline?around={example}")
     root_message=send("Subscribe to this discussion")
     member.call(chat+"/messages/follow",{"id":root_message})
     reply=send("This is a followed reply",thread=root_message)

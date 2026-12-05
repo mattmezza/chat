@@ -109,6 +109,28 @@ static bool mention_start(const char *text, const char *p)
     return *p=='@' && (p==text || isspace((unsigned char)p[-1]) || strchr("([{",p[-1]));
 }
 
+typedef struct { bool fenced, inline_code; } MentionCode;
+
+static bool in_code(MentionCode *code, const char *text, const char **at)
+{
+    const char *p = *at;
+    if (*p == '\n') code->inline_code = false;
+    if (*p == '`') {
+        if ((p == text || p[-1] == '\n') && !strncmp(p,"```",3)) {
+            const char *end = p + strcspn(p,"\n");
+            size_t language;
+            if (markup_fence(p,end,&language) && (!code->fenced || !language)) {
+                code->fenced = !code->fenced;
+                code->inline_code = false;
+                *at = end-1;
+                return true;
+            }
+        }
+        if (!code->fenced) code->inline_code = !code->inline_code;
+    }
+    return code->fenced || code->inline_code;
+}
+
 static bool broadcast(const char *name, size_t len)
 {
     return (len==3 && !strncasecmp(name,"all",3)) || (len==4 && !strncasecmp(name,"here",4));
@@ -153,12 +175,11 @@ bool resolve_mentions(sqlite3 *db, Id ws, Id actor, const char *text, Buffer *ou
     if (!strchr(text,'@')) return true;
     bool guest=actor && number(db,"SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role='guest'",
         "ii",ws,actor);
-    bool code=false;
+    MentionCode code={0};
     const char *copy=text;
     unsigned handled=0;
     for (const char *p=text; *p && handled<64; p++) {
-        if (*p=='`') code=!code;
-        if (code || !mention_start(text,p)) continue;
+        if (in_code(&code,text,&p) || !mention_start(text,p)) continue;
         ++handled;
         const char *name=p+1, *label_end=NULL, *end=mention_end(p,&label_end);
         if (end) {
@@ -215,11 +236,10 @@ static bool mention_text(sqlite3 *db, Id ws, Id channel, Id actor, Id message, c
     if (!strchr(body,'@')) return true;
     bool guest=actor && number(db,"SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role='guest'",
         "ii",ws,actor);
-    bool code=false;
+    MentionCode code={0};
     unsigned handled=0;
     for (const char *p=body; *p && handled<64; p++) {
-        if (*p=='`') code=!code;
-        if (code || !mention_start(body,p)) continue;
+        if (in_code(&code,body,&p) || !mention_start(body,p)) continue;
         ++handled;
         const char *label_end=NULL, *end=mention_end(p,&label_end);
         if (end) {

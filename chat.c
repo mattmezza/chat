@@ -65,43 +65,24 @@ static void link_markup(Buffer *b, const char *href, size_t len, const char *lab
     buf(b, "</a>");
 }
 
-void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
+static void inline_markup(Buffer *b, const char *p, const char *limit, const Context *c, bool prefer, unsigned depth)
 {
-    /* Only the composer's inline formats and HTTP(S) links are interpreted. */
-    static const char *const formats[][2] = {{"**", "strong"}, {"~~", "s"}, {"_", "em"}, {"`", "code"}};
-    const char *p = text;
-    while (*p) {
-        if (!strncmp(p, "```", 3) && (p == text || p[-1] == '\n')) {
-            const char *first = strchr(p + 3, '\n');
-            const char *end = first ? strstr(first, "\n```") : NULL;
-            if (end && (!end[4] || end[4] == '\n')) {
-                size_t language = (size_t)(first - p - 3);
-                buf(b, "<div class=\"message-code\">");
-                if (language && language <= 24 && strspn(p+3,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+#-") == language) {
-                    buf(b, "<small>");
-                    escape_slice(b, p+3, language);
-                    buf(b, "</small>");
-                }
-                buf(b, "<pre><code>");
-                if (end > first)
-                    escape_slice(b,first+1,(size_t)(end-first-1));
-                buf(b, "</code></pre></div>");
-                p = end+4;
-                if (*p == '\n') p++;
-                continue;
-            }
-        }
+    static const char *const formats[][2] = {
+        {"**", "strong"}, {"__", "strong"}, {"~~", "s"}, {"_", "em"}, {"*", "em"}, {"`", "code"}
+    };
+    while (p < limit) {
         if (*p == '[') {
-            const char *label_end = strstr(p, "](");
+            const char *label_end = memmem(p, (size_t)(limit - p), "](", 2);
             const char *url = label_end ? label_end + 2 : "";
             size_t len = strcspn(url, ") \t\r\n<>\"");
-            if (label_end && label_end > p + 1 && url[len] == ')' && web_link(url, len)) {
+            if (label_end && label_end > p + 1 && url + len < limit && url[len] == ')' && web_link(url, len)) {
                 link_markup(b, url, len, p + 1, (size_t)(label_end - p - 1));
                 p = url + len + 1;
                 continue;
             }
         } else if (!strncmp(p,"http://",7) || !strncmp(p,"https://",8)) {
             size_t len = strcspn(p, " \t\r\n<>\"]");
+            if (len > (size_t)(limit - p)) len = (size_t)(limit - p);
             while (len && strchr(".,;!?)}", p[len - 1]))
                 len--;
             if (web_link(p, len)) {
@@ -111,7 +92,7 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
             }
         }
         const char *mention_label=NULL, *mention_stop=mention_end(p,&mention_label);
-        if (mention_stop) {
+        if (mention_stop && mention_stop <= limit) {
             Id user=!strncmp(mention_label+2,"user:",5)?strtoll(mention_label+7,NULL,10):0;
             sqlite3_stmt *contact=user ? mention_contact(c,user,prefer) : NULL;
             bool visible=contact && sqlite3_step(contact)==SQLITE_ROW;
@@ -129,23 +110,24 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
         }
         if (!strncasecmp(p,"@all",4) || !strncasecmp(p,"@here",5)) {
             size_t n=!strncasecmp(p,"@all",4) ? 4 : 5;
-            if (!p[n] || strchr(" \t\r\n,.!?;:)]}",p[n])) {
+            if ((size_t)(limit-p) >= n && (p+n==limit || strchr(" \t\r\n,.!?;:)]}",p[n]))) {
                 buf(b,"<span class=\"mention\">%.*s</span>",(int)n,p);
                 p+=n;
                 continue;
             }
         }
         bool markup = false;
-        for (size_t i = 0; i < sizeof(formats) / sizeof(*formats); i++) {
+        for (size_t i = 0; depth < 8 && i < sizeof(formats) / sizeof(*formats); i++) {
             const char *mark = formats[i][0], *tag = formats[i][1];
             size_t n = strlen(mark);
-            if (strncmp(p, mark, n))
+            if ((size_t)(limit-p) <= 2*n || strncmp(p, mark, n) || isspace((unsigned char)p[n]))
                 continue;
-            const char *end = strstr(p + n, mark), *line = strchr(p + n, '\n');
-            if (!end || end == p + n || (line && line < end))
+            const char *end = memmem(p+n, (size_t)(limit-p-n), mark, n);
+            if (!end || end == p + n || isspace((unsigned char)end[-1]))
                 continue;
             buf(b, "<%s>", tag);
-            escape_slice(b, p + n, (size_t)(end - p - n));
+            if (*mark == '`') escape_slice(b, p + n, (size_t)(end - p - n));
+            else inline_markup(b, p+n, end, c, prefer, depth+1);
             buf(b, "</%s>", tag);
             p = end + n;
             markup = true;
@@ -153,9 +135,103 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
         }
         if (markup)
             continue;
-        const char *next = p + strcspn(p + 1, "@[h*~_`") + 1;
+        const char *next = p + 1;
+        while (next < limit && !strchr("@[h*~_`", *next)) next++;
         escape_slice(b, p, (size_t)(next - p));
         p = next;
+    }
+}
+
+static const char *line_end(const char *line)
+{
+    const char *end = strchr(line, '\n');
+    return end ? end : line + strlen(line);
+}
+
+static const char *list_item(const char *line, const char *end, Id *number)
+{
+    const char *p = line;
+    while (p < end && *p == ' ' && p - line < 3) p++;
+    if (p == end) return NULL;
+    if (strchr("-+*", *p)) {
+        *number = -1;
+        p++;
+    } else {
+        const char *digits = p;
+        *number = 0;
+        while (p < end && p - digits < 9 && isdigit((unsigned char)*p))
+            *number = *number * 10 + *p++ - '0';
+        if (p == digits || p == end || !strchr(".)", *p)) return NULL;
+        p++;
+    }
+    if (p == end || !strchr(" \t", *p)) return NULL;
+    while (p < end && strchr(" \t", *p)) p++;
+    return p < end ? p : NULL;
+}
+
+bool markup_fence(const char *line, const char *end, size_t *language)
+{
+    if (end - line < 3 || strncmp(line, "```", 3)) return false;
+    const char *name = line + 3;
+    *language = strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+#-");
+    const char *rest = name + *language;
+    while (rest < end && strchr(" \t\r", *rest)) rest++;
+    return rest == end && *language <= 24;
+}
+
+static const char *code_block(Buffer *b, const char *line, const char *end)
+{
+    size_t language, closing;
+    if (!*end || !markup_fence(line, end, &language)) return NULL;
+    const char *name = line + 3;
+    const char *close = end + 1;
+    while (*close) {
+        const char *next = line_end(close);
+        if (markup_fence(close, next, &closing) && !closing) {
+            buf(b, "<div class=\"message-code\">");
+            if (language) {
+                buf(b, "<small>");
+                escape_slice(b, name, language);
+                buf(b, "</small><pre><code data-language=\"%.*s\">", (int)language, name);
+            } else buf(b, "<pre><code>");
+            if (close > end + 1) escape_slice(b, end + 1, (size_t)(close - end - 2));
+            buf(b, "</code></pre></div>");
+            return *next ? next + 1 : next;
+        }
+        close = *next ? next + 1 : next;
+    }
+    return NULL;
+}
+
+void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
+{
+    const char *line = text;
+    while (*line) {
+        const char *end = line_end(line), *after = code_block(b, line, end);
+        if (after) {
+            line = after;
+            continue;
+        }
+        Id number;
+        const char *item = list_item(line, end, &number);
+        if (item) {
+            bool ordered = number >= 0;
+            if (ordered) buf(b, "<ol start=\"%lld\">", (long long)number);
+            else buf(b, "<ul>");
+            do {
+                buf(b, "<li>");
+                inline_markup(b, item, end, c, prefer, 0);
+                buf(b, "</li>");
+                line = *end ? end + 1 : end;
+                end = line_end(line);
+                item = list_item(line, end, &number);
+            } while (item && (number >= 0) == ordered);
+            buf(b, ordered ? "</ol>" : "</ul>");
+        } else {
+            inline_markup(b, line, end, c, prefer, 0);
+            if (*end) buf(b, "\n");
+            line = *end ? end + 1 : end;
+        }
     }
 }
 

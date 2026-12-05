@@ -2792,47 +2792,60 @@ button.mention:hover { text-decoration: underline; }
 .composer textarea { font-size: calc(13px + var(--message-scale)); }
 .profile-photo ~ form textarea { resize: vertical; }
 
-.composer-input { position: relative; min-width: 0; }
-.composer-input > textarea, .composer-input > .live-markup {
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
-  scrollbar-gutter: stable;
-}
-.composer-input > textarea { position: relative; }
-.live-markup { display: none; }
-.has-live-markup > .live-markup {
-  display: block;
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-.composer .live-markup { font-size: calc(13px + var(--message-scale)); line-height: 1.5; padding: 11px 11px 5px; }
-[data-schedule-edit] textarea, [data-schedule-edit] .live-markup {
+.composer-input { min-width: 0; }
+.composer-input > textarea[hidden] { display: none; }
+.composer-input .cm-editor {
   font-size: calc(13px + var(--message-scale));
-  line-height: 1.5;
-  padding: 7px 9px;
+  max-height: 170px;
+  min-height: 58px;
+  outline: none;
+}
+.composer-input .cm-scroller { font: inherit; line-height: 1.5; }
+.composer-input .cm-content { padding: 11px 11px 5px; caret-color: var(--text); }
+.composer-input .cm-line { padding-inline: 0; }
+.composer-input .cm-placeholder { color: var(--muted-2); }
+.composer-input .cm-content ::selection, .composer-input .cm-content::selection {
+  background: color-mix(in srgb, var(--brand) 37%, transparent);
+}
+[data-schedule-edit] .composer-input .cm-editor {
+  min-height: 94px;
   border: 1px solid var(--line-strong);
   border-radius: 8px;
 }
-[data-schedule-edit] textarea { display: block; resize: vertical; }
-[data-schedule-edit] .live-markup { background: var(--canvas); }
-.has-live-markup > textarea:not(:placeholder-shown) {
-  background: transparent;
-  color: transparent;
-  caret-color: var(--text);
-}
-.has-live-markup > textarea::selection { background: color-mix(in srgb, var(--brand) 42%, transparent); color: transparent; }
-.markup-delimiter { color: var(--muted-2); opacity: .74; }
-.markup-bold { text-shadow: .38px 0 currentColor, -.38px 0 currentColor; }
+[data-schedule-edit] .composer-input .cm-content { padding: 7px 9px; }
+.markup-bold { font-weight: 760; }
 .markup-italic { font-style: italic; }
 .markup-strike { text-decoration: line-through; }
-.markup-code { color: var(--brand-ink); background: var(--brand-soft); border-radius: 3px; }
+.markup-code { font-family: ui-monospace, monospace; background: var(--brand-soft); border-radius: 3px; }
+:root[data-font="geist"] .markup-code, :root[data-font="geist"] .markup-language { font-family: "Geist Mono", ui-monospace, monospace; }
+.cm-line.markup-code { background: var(--soft); }
+.markup-language, .markup-list-marker { color: var(--muted); }
+.markup-language { font: 0.85em ui-monospace, monospace; }
 .markup-link { color: var(--brand-ink); text-decoration: underline; }
-@media (forced-colors: active) {
-  .has-live-markup > .live-markup { display: none; }
-  .has-live-markup > textarea:not(:placeholder-shown) { color: CanvasText; caret-color: CanvasText; }
+.ordered-list-icon {
+  display: inline-block;
+  position: relative;
+  width: 15px;
+  height: 14px;
+  font: 700 8px/7px ui-monospace, monospace;
+  text-align: left;
 }
+.ordered-list-icon::before { content: "1\a 2"; white-space: pre; }
+.ordered-list-icon::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  right: 0;
+  top: 3px;
+  height: 1px;
+  background: currentColor;
+  box-shadow: 0 7px currentColor;
+}
+.composer-format i.code-block-icon { border: 1px solid currentColor; border-radius: 3px; padding: 1px; font-size: 12px; }
+.message-body :is(ul, ol) { padding-inline-start: 1.4em; margin-block: 5px; }
+.message-body ul { list-style: disc; }
+.message-body ol { list-style: decimal; }
+.message-body li + li { margin-top: 2px; }
 
 .message-code {
   margin: 7px 0;
@@ -2849,6 +2862,12 @@ button.mention:hover { text-decoration: underline; }
 }
 .message-code pre { margin: 0; padding: 9px 11px; overflow: auto; white-space: pre; }
 .message-code pre code { padding: 0; color: var(--text); background: none; }
+.hljs-keyword, .hljs-literal, .hljs-type, .hljs-selector-tag { color: var(--brand-ink); font-weight: 700; }
+.hljs-string, .hljs-regexp, .hljs-addition { color: var(--code-string, #176641); }
+.hljs-number, .hljs-variable, .hljs-attr, .hljs-attribute { color: var(--code-value, #87431e); }
+.hljs-comment, .hljs-quote { color: var(--muted); font-style: italic; }
+.hljs-title, .hljs-built_in, .hljs-property { color: var(--code-name, #265994); }
+:root[data-theme="dark"] { --code-string: #9bd9a7; --code-value: #ffc293; --code-name: #a9caff; }
 .system-message.message {
   margin: 11px clamp(9px, 2vw, 22px);
   padding: 12px 14px;

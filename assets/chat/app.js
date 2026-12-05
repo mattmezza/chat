@@ -3,7 +3,10 @@ import { createPanels } from "/assets/chat/panels.js?v=7";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js";
 import { resizePanels } from "/assets/chat/layout.js";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
-import { bindMarkup, syncMarkup } from "/assets/chat/markup.js";
+import {
+  bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
+  markupSelection, replaceMarkup, syncMarkup,
+} from "/assets/chat/markup.js?v=12";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -256,6 +259,7 @@ function updateActivity(count = 0, snoozing = false) {
 
 function prepareTimeline(target) {
   messageTimes(target);
+  highlightBlocks(target);
   const now = new Date(),
     yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
@@ -281,6 +285,7 @@ function prepareTimeline(target) {
 function openDialog(content, options = {}) {
   if (!dialog.open) focused = document.activeElement;
   modalOptions = options;
+  destroyMarkup(dialogBody);
   dialogBody.replaceChildren(content);
   const heading = $("h2", dialogBody);
   if (heading) {
@@ -335,6 +340,7 @@ dialog.addEventListener("cancel", (event) => {
 dialog.addEventListener("close", () => {
   modalOptions.close?.();
   modalOptions = {};
+  destroyMarkup(dialogBody);
   focused?.focus?.();
 });
 dialog.addEventListener("click", (event) => {
@@ -376,7 +382,10 @@ function initials(name) {
 function applySlots(content, include = () => true) {
   for (const part of content.querySelectorAll("template[data-slot]")) {
     const id = part.dataset.slot;
-    if (include(id)) document.getElementById(id).replaceChildren(part.content.cloneNode(true));
+    if (!include(id)) continue;
+    const target = document.getElementById(id);
+    if (target === detailsBody) destroyMarkup(target);
+    target.replaceChildren(part.content.cloneNode(true));
   }
 }
 
@@ -680,7 +689,7 @@ function clearContext(reset = false) {
   state.quote = null;
   state.editing = 0;
   if (reset) composer.value = local.get(draftKey());
-  growComposer(composer);
+  syncMarkup(composer);
   forgetMentions(composer);
   updateComposerContext();
 }
@@ -704,6 +713,7 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
   chat.hidden = true;
   const panel = $("#panel-page");
   panel.hidden = false;
+  highlightBlocks(content);
   panel.replaceChildren(content);
   panel.scrollTop = 0;
   sidebarOpen(false);
@@ -772,7 +782,10 @@ async function selectChannel(
     return;
   }
   drawerOpen(revealDetails);
-  if (revealDetails) detailsBody.replaceChildren(template("drawer-loading"));
+  if (revealDetails) {
+    destroyMarkup(detailsBody);
+    detailsBody.replaceChildren(template("drawer-loading"));
+  }
   if (thread) openThread(thread, jump).catch(showError);
   highlightChannel();
   await Promise.all([
@@ -909,31 +922,26 @@ async function openThread(id, jump = 0) {
   state.thread = id;
   drawerOpen(true);
   $("#drawer-title").textContent = "Thread";
+  destroyMarkup(detailsBody);
   detailsBody.replaceChildren(template("thread"));
   const threadForm = $("#thread-form");
   threadForm.hidden = !!selected()?.archived;
   const reply = threadForm.elements.body;
   $("[data-do=toggle-format]",threadForm).setAttribute("aria-pressed", document.documentElement.dataset.format);
-  bindMentions(reply, threadForm, fragment, path);
   bindMarkup(reply);
-  reply.addEventListener("input", () => growComposer(reply));
-  reply.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.defaultPrevented && state.data.me.send_enter !== 0) {
-      event.preventDefault();
-      threadForm.requestSubmit();
-    }
-  });
+  bindMentions(reply, threadForm, fragment, path);
+  markupInput(reply).addEventListener("keydown", (event) => composerKey(event, reply), true);
   threadForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = event.currentTarget.elements.body;
     const body = mentionPayload(input).trim(),
       thread = state.thread;
-    if (!body) return;
+    if (!body || input.disabled) return;
     input.disabled = true;
     try {
       await api(path() + "/messages/send", { body, thread, nonce: nonce() });
       input.value = "";
-      growComposer(input);
+      syncMarkup(input);
       forgetMentions(input);
       await Promise.all([loadTimeline({ section: thread }), loadTimeline()]);
       detailsBody.scrollTop = detailsBody.scrollHeight;
@@ -941,7 +949,7 @@ async function openThread(id, jump = 0) {
       showError(error);
     } finally {
       input.disabled = false;
-      input.focus();
+      markupInput(input).focus();
     }
   });
   await Promise.all([loadTimeline({ section: id, jump }), loadScheduled()]);
@@ -1078,10 +1086,10 @@ $("#composer").addEventListener("submit", async (event) => {
     if (state.channel === current.channel) {
       local.remove(draftKey());
       composer.value = "";
-      growComposer(composer);
+      syncMarkup(composer);
       clearContext();
       await afterWrite(current.channel);
-      composer.focus();
+      markupInput(composer).focus();
     }
   } catch (error) {
     showError(error);
@@ -1089,24 +1097,25 @@ $("#composer").addEventListener("submit", async (event) => {
     button.disabled = false;
   }
 });
-bindMentions(composer, $("#composer"), fragment, path);
 bindMarkup(composer);
-function growComposer(field) {
-  syncMarkup(field);
-  if (CSS.supports("field-sizing: content") || !field.clientWidth) return;
-  field.style.height = "auto";
-  field.style.height = `${field.scrollHeight}px`;
-}
+bindMentions(composer, $("#composer"), fragment, path);
 composer.addEventListener("input", () => {
   if (!state.editing) local.set(draftKey(), composer.value);
-  growComposer(composer);
 });
-composer.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.defaultPrevented && state.data?.me?.send_enter !== 0) {
-    event.preventDefault();
-    $("#composer").requestSubmit();
+function composerKey(event, field) {
+  if (event.key !== "Enter" || event.isComposing || event.defaultPrevented || field.disabled) return;
+  const lineBreak = event.shiftKey || state.data?.me?.send_enter === 0;
+  if (!(event.ctrlKey || event.metaKey)) {
+    if (markupLineBreak(field, lineBreak)) {
+      event.preventDefault();
+      return;
+    }
+    if (lineBreak) return;
   }
-});
+  event.preventDefault();
+  field.form.requestSubmit();
+}
+markupInput(composer).addEventListener("keydown", (event) => composerKey(event, composer), true);
 $("#attachment").addEventListener("change", async (event) => {
   const input = event.target;
   try {
@@ -1117,33 +1126,18 @@ $("#attachment").addEventListener("change", async (event) => {
     input.value = "";
   }
 });
-composer.addEventListener("paste", (event) => {
+markupInput(composer).addEventListener("paste", (event) => {
   const file = event.clipboardData?.files[0];
   if (file) {
     event.preventDefault();
     upload(file).catch(showError);
   }
-});
-function insertText(
-  value,
-  from,
-  to,
-  field,
-) {
-  field.setRangeText(value, from, to, "end");
-  field.dispatchEvent(new Event("input"));
-  field.focus();
-}
+}, true);
 function format(type, field = composer) {
-  const text = field.value.slice(
-    field.selectionStart,
-    field.selectionEnd,
-  );
-  if (type === "link") {
-    const from = field.selectionStart,
-      to = field.selectionEnd;
+  const [from, to] = markupSelection(field);
+  if (type === "link" && from !== to) {
     const fields = template("link-fields");
-    $("[name=label]", fields).value = text;
+    $("[name=label]", fields).value = field.value.slice(from, to);
     modalForm(
       "Insert link",
       fields,
@@ -1152,25 +1146,17 @@ function format(type, field = composer) {
         const url = new URL(data.get("url"));
         if (!["http:", "https:"].includes(url.protocol))
           throw Error("Use an HTTP or HTTPS URL.");
-        insertText(
+        replaceMarkup(
+          field,
           data.get("label") ? `[${data.get("label")}](${url.href})` : url.href,
           from,
           to,
-          field,
         );
       },
     );
     return;
   }
-  const wraps = {
-    bold: ["**", "**", "bold text"],
-    italic: ["_", "_", "italic text"],
-    strike: ["~~", "~~", "text"],
-    code: ["`", "`", "code"],
-    list: ["• ", "", "list item"],
-  };
-  const [left, right, fallback] = wraps[type];
-  insertText(left + (text || fallback) + right, field.selectionStart, field.selectionEnd, field);
+  formatMarkup(field, type);
 }
 async function emojiPicker({ id, field = composer, status = false, onPick } = {}) {
   const channelPath = path();
@@ -1185,7 +1171,7 @@ async function emojiPicker({ id, field = composer, status = false, onPick } = {}
         await api(channelPath + "/messages/reaction", { id, emoji });
         await afterWrite();
       } else if (status) field.value = emoji;
-      else if (field.isConnected) insertText(emoji, field.selectionStart, field.selectionEnd, field);
+      else if (field.isConnected) replaceMarkup(field, emoji, ...markupSelection(field));
     } catch (error) {
       showError(error);
     }
@@ -1353,6 +1339,7 @@ async function loadScheduled() {
     await Promise.all(scopes.filter(([, slot]) => slot).map(async ([thread, slot]) => {
       const content = await fragment(route + "&thread=" + thread, request.signal);
       if (request.signal.aborted || !slot.isConnected) return;
+      highlightBlocks(content);
       slot.hidden = !$(".scheduled-card", content);
       slot.replaceChildren(content);
     }));
@@ -1408,7 +1395,7 @@ function schedule(field, thread = 0) {
     await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
     if (path() === route) {
       field.value = "";
-      growComposer(field);
+      syncMarkup(field);
       forgetMentions(field);
       if (!thread) {
         local.remove(draftKey());
@@ -1443,8 +1430,8 @@ async function editScheduled(target) {
     await refreshScheduledView();
     toast("Scheduled message updated.");
   });
-  bindMentions(field, $("form", box), fragment, () => route);
   bindMarkup(field);
+  bindMentions(field, $("form", box), fragment, () => route);
 }
 
 function cancelScheduled(target) {
@@ -1593,6 +1580,9 @@ window.addEventListener("beforeinstallprompt", (event) => {
   installPrompt = event;
 });
 window.addEventListener("appinstalled", () => { installPrompt = null; });
+document.addEventListener("mousedown", (event) => {
+  if (event.button === 0 && event.target.closest(".composer-format [data-format]")) event.preventDefault();
+});
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button,a");
   if (!target || event.defaultPrevented || event.button !== 0) return;
@@ -1647,7 +1637,7 @@ document.addEventListener("click", async (event) => {
         state.quote = { id, author: article.dataset.author };
         state.editing = 0;
         updateComposerContext();
-        composer.focus();
+        markupInput(composer).focus();
         return;
       }
       if (data.action === "edit") {
@@ -1655,9 +1645,9 @@ document.addEventListener("click", async (event) => {
         state.editing = id;
         state.quote = null;
         restoreMentionPayload(composer, body.dataset.source ?? body.textContent);
-        growComposer(composer);
+        syncMarkup(composer);
         updateComposerContext();
-        composer.focus();
+        markupInput(composer).focus();
         return;
       }
       if (data.action === "delete")

@@ -1,4 +1,4 @@
-const SHELL = "chat-shell-v11";
+const SHELL = "chat-shell-v12";
 const appPath = /^\/app\/[a-f0-9]{10}(?:\/|$)/;
 const files = [
   "/offline",
@@ -7,10 +7,11 @@ const files = [
   "/assets/htmx.js",
   "/assets/alpine.js",
   "/assets/chat/theme.js",
-  "/assets/chat/app.js?v=11",
+  "/assets/chat/app.js?v=12",
   "/assets/chat/layout.js",
   "/assets/chat/panels.js?v=7",
-  "/assets/chat/markup.js",
+  "/assets/chat/markup.js?v=12",
+  "/assets/chat/code-highlight.js?v=12",
   "/assets/chat/navigation.js",
   "/assets/chat/account.js",
   "/assets/chat/emoji.js",

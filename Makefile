@@ -116,7 +116,13 @@ test: check $(BUILD)/app-test
 
 -include $(OBJECTS:.o=.d) $(BUILD)/main.d $(BUILD)/tests.d
 
-CHAT_ASSETS = $(wildcard assets/chat/*)
+node_modules/.package-lock.json: package.json package-lock.json
+	npm ci --no-audit --no-fund
+
+$(BUILD)/%.js: frontend/%.js node_modules/.package-lock.json | $(BUILD)
+	node_modules/.bin/esbuild $< --bundle --format=esm --target=es2020 --minify '--external:/assets/chat/*' --outfile=$@
+
+CHAT_ASSETS = $(wildcard assets/chat/*) $(BUILD)/markup.js $(BUILD)/code-highlight.js
 $(BUILD)/chat.assets.c: $(CHAT_ASSETS) tools/embed_assets.py | $(BUILD)
 	$(PYTHON) tools/embed_assets.py $@ $(CHAT_ASSETS)
 

@@ -1,0 +1,279 @@
+import { history, historyKeymap, defaultKeymap } from "@codemirror/commands";
+import { EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType, keymap, placeholder } from "@codemirror/view";
+import { parser, Strikethrough } from "@lezer/markdown";
+
+const editors = new WeakMap();
+const markdown = parser.configure(Strikethrough);
+const inline = {
+  StrongEmphasis: "markup-bold",
+  Emphasis: "markup-italic",
+  Strikethrough: "markup-strike",
+  InlineCode: "markup-code",
+};
+const fence = /^`{3}[\w+#-]{0,24}[ \t]*$/;
+const listPrefix = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)/;
+
+const syntaxReady = StateEffect.define();
+let syntax, loadingSyntax;
+function loadSyntax() {
+  return loadingSyntax ||= import("/assets/chat/code-highlight.js?v=12").then(module => syntax = module);
+}
+
+export function highlightBlocks(root) {
+  const blocks = root.querySelectorAll("pre code[data-language]");
+  if (blocks.length) loadSyntax().then(module => blocks.forEach(module.highlightBlock)).catch(() => {});
+}
+
+class Bullet extends WidgetType {
+  toDOM() {
+    const bullet = document.createElement("span");
+    bullet.className = "markup-list-marker";
+    bullet.textContent = "•";
+    bullet.setAttribute("aria-hidden", "true");
+    return bullet;
+  }
+}
+
+function presentation(doc) {
+  const source = doc.toString(), tree = markdown.parse(source);
+  const styles = [], markers = [];
+  let hasCode = false;
+  function mark(from, to, className) {
+    if (from < to) styles.push(Decoration.mark({ class: className }).range(from, to));
+  }
+  function hide(from, to, widget) {
+    if (from < to) markers.push(Decoration.replace({ widget }).range(from, to));
+  }
+  tree.iterate({ enter(ref) {
+    const node = ref.node, style = inline[node.name];
+    if (style) {
+      const open = node.firstChild, close = node.lastChild;
+      if (node.name === "Strikethrough" && open.to - open.from !== 2) return;
+      if (open.to >= close.from) return;
+      hide(open.from, open.to);
+      mark(open.to, close.from, style);
+      hide(close.from, close.to);
+    } else if (node.name === "Link" && node.firstChild?.name === "LinkMark") {
+      const url = node.getChild("URL"), bracket = node.getChildren("LinkMark")[1];
+      if (url && bracket && /^https?:\/\//.test(source.slice(url.from, url.to))) {
+        hide(node.from, node.from + 1);
+        mark(node.from + 1, bracket.from, "markup-link");
+        hide(bracket.from, node.to);
+      }
+    } else if (node.name === "ListItem" && node.getChild("Paragraph")) {
+      const prefix = node.getChild("ListMark");
+      if (prefix.to - prefix.from === 1) hide(prefix.from, prefix.to, new Bullet());
+      else mark(prefix.from, prefix.to, "markup-list-marker");
+    } else if (node.name === "FencedCode") {
+      const [open, close] = node.getChildren("CodeMark");
+      const line = doc.lineAt(open.from);
+      if (!fence.test(line.text)) return false;
+      const start = Math.min(line.to + 1, node.to);
+      const end = close && doc.lineAt(close.from).from > start ? doc.lineAt(close.from).from - 1 : node.to;
+      const body = close && doc.lineAt(close.from).from <= start ? "" : source.slice(start, end);
+      const info = node.getChild("CodeInfo");
+      if (close && body.trim()) {
+        hide(open.from, open.to);
+        hide(close.from, close.to);
+        if (info) mark(info.from, info.to, "markup-language");
+      }
+      for (let number = line.number + 1; number <= doc.lineAt(end).number; number++) {
+        const row = doc.line(number);
+        if (row.from < end || body) styles.push(Decoration.line({ class: "markup-code" }).range(row.from));
+      }
+      if (info && body) {
+        hasCode = true;
+        syntax?.codeTokens(source.slice(info.from, info.to), body, (offset, text, classes) =>
+          mark(start + offset, start + offset + text.length, classes));
+      }
+      return false;
+    }
+  } });
+  return { tree, hasCode, decorations: Decoration.set([...styles, ...markers], true), markers: Decoration.set(markers, true) };
+}
+
+const formatting = StateField.define({
+  create: state => presentation(state.doc),
+  update: (value, transaction) => transaction.docChanged || transaction.effects.some(effect => effect.is(syntaxReady))
+    ? presentation(transaction.newDoc) : value,
+  provide: field => [
+    EditorView.decorations.from(field, value => value.decorations),
+    EditorView.atomicRanges.of(view => view.state.field(field).markers),
+  ],
+});
+
+export function markupInput(field) {
+  return editors.get(field)?.view.contentDOM || field;
+}
+
+export function markupSelection(field) {
+  const range = editors.get(field)?.view.state.selection.main;
+  return range ? [range.from, range.to] : [field.selectionStart, field.selectionEnd];
+}
+
+export function markupInCode(field, position) {
+  const tree = editors.get(field)?.view.state.field(formatting).tree;
+  for (let node = tree?.resolveInner(position, -1); node; node = node.parent)
+    if (node.name === "FencedCode" || node.name === "InlineCode") return true;
+  return false;
+}
+
+export function mapOutsideCode(source, change) {
+  if (!source.includes("`")) return change(source);
+  const segments = [];
+  let start = 0;
+  markdown.parse(source).iterate({ enter(node) {
+    if (node.name !== "FencedCode" && node.name !== "InlineCode") return;
+    segments.push(change(source.slice(start, node.from)), source.slice(node.from, node.to));
+    start = node.to;
+    return false;
+  } });
+  segments.push(change(source.slice(start)));
+  return segments.join("");
+}
+
+export function replaceMarkup(field, insert, from, to, start = insert.length, end = start) {
+  const view = editors.get(field)?.view;
+  if (view) {
+    if (view.state.doc.length - (to - from) + insert.length > field.maxLength) return;
+    view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + start, head: from + end },
+      scrollIntoView: true, userEvent: "input" });
+  } else {
+    field.setRangeText(insert, from, to, "end");
+    field.setSelectionRange(from + start, from + end);
+    field.dispatchEvent(new Event("input"));
+  }
+  markupInput(field).focus();
+}
+
+const inlineWrap = { bold: "**", italic: "_", strike: "~~", code: "`" };
+
+export function formatMarkup(field, type) {
+  const [from, to] = markupSelection(field), source = field.value, text = source.slice(from, to);
+  const marker = inlineWrap[type];
+  if (marker) {
+    const before = from - marker.length, after = to + marker.length;
+    if (before >= 0 && source.slice(before, from) === marker && source.slice(to, after) === marker)
+      replaceMarkup(field, text, before, after, 0, text.length);
+    else if (text.length >= 2 * marker.length && text.startsWith(marker) && text.endsWith(marker)) {
+      const unwrapped = text.slice(marker.length, -marker.length);
+      replaceMarkup(field, unwrapped, from, to, 0, unwrapped.length);
+    }
+    else if (!text.trim())
+      replaceMarkup(field, marker + text + marker, from, to, marker.length, marker.length + text.length);
+    else {
+      const formatted = text.split("\n").map(line => {
+        const value = line.trim();
+        return value ? line.replace(value, marker + value + marker) : line;
+      }).join("\n");
+      replaceMarkup(field, formatted, from, to, formatted.indexOf(marker) + marker.length, formatted.lastIndexOf(marker));
+    }
+  } else if (type === "link") {
+    replaceMarkup(field, "[]()", from, to, 1);
+  } else if (type === "block") {
+    const prefix = from && source[from - 1] !== "\n" ? "\n" : "";
+    const suffix = to < source.length && source[to] !== "\n" ? "\n" : "";
+    const open = prefix + "```\n";
+    replaceMarkup(field, open + text + "\n```" + suffix, from, to, open.length, open.length + text.length);
+  } else {
+    const start = from ? source.lastIndexOf("\n", from - 1) + 1 : 0;
+    const finish = source.indexOf("\n", to > from && source[to - 1] === "\n" ? to - 1 : to);
+    const stop = finish < 0 ? source.length : finish;
+    const lines = source.slice(start, stop).split("\n");
+    const ordered = type === "ordered";
+    const remove = lines.every(line => {
+      const match = listPrefix.exec(line);
+      return match && /^\d/.test(match[2]) === ordered;
+    });
+    const bullet = (line, index) => {
+      const match = listPrefix.exec(line);
+      const indent = match?.[1] || "";
+      const body = match ? line.slice(match[0].length) : line;
+      const prefix = remove ? "" : ordered ? `${index + 1}. ` : "- ";
+      return indent + prefix + body;
+    };
+    const replacement = lines.map(bullet).join("\n");
+    const offset = Math.max(0, Math.min(replacement.length, from - start + replacement.length - (stop - start)));
+    replaceMarkup(field, replacement, start, stop, from === to ? offset : 0, from === to ? offset : replacement.length);
+  }
+}
+
+export function markupLineBreak(field, continueList) {
+  const view = editors.get(field)?.view;
+  if (!view) return false;
+  const { from, to } = view.state.selection.main, line = view.state.doc.lineAt(from);
+  for (let node = view.state.field(formatting).tree.resolveInner(from, -1); node; node = node.parent) {
+    if (node.name !== "FencedCode") continue;
+    const [open, close] = node.getChildren("CodeMark");
+    const opening = view.state.doc.lineAt(open.from);
+    if (!fence.test(opening.text) || (line.number === opening.number && from < line.to) ||
+        (close && line.number >= view.state.doc.lineAt(close.from).number)) return false;
+    replaceMarkup(field, "\n" + line.text.match(/^[ \t]*/)[0], from, to);
+    return true;
+  }
+  const prefix = continueList && listPrefix.exec(line.text);
+  if (!prefix || from < line.from + prefix[0].length || to > line.to) return false;
+  if (!line.text.slice(prefix[0].length).trim()) {
+    replaceMarkup(field, "", line.from, line.to);
+  } else {
+    const next = /^\d/.test(prefix[2]) ? (parseInt(prefix[2], 10) + 1) + prefix[2].slice(-1) : prefix[2];
+    replaceMarkup(field, "\n" + prefix[1] + next + " ", from, to);
+  }
+  return true;
+}
+
+export function syncMarkup(field) {
+  const editor = editors.get(field);
+  if (editor && field.value !== editor.view.state.doc.toString()) {
+    editor.view.setState(editor.state());
+    editor.checkSyntax(editor.view);
+  }
+}
+
+export function destroyMarkup(root) {
+  for (const field of root.querySelectorAll(".composer-input textarea")) {
+    editors.get(field)?.view.destroy();
+    editors.delete(field);
+  }
+}
+
+export function bindMarkup(field) {
+  if (editors.has(field)) return;
+  let waiting = false;
+  function checkSyntax(view) {
+    if (syntax || waiting || !view.state.field(formatting).hasCode) return;
+    waiting = true;
+    loadSyntax().then(() => {
+      if (editors.get(field)?.view === view) view.dispatch({ effects: syntaxReady.of(null) });
+    }).catch(() => {});
+  }
+  const contentAttrs = { role: "textbox", "aria-multiline": "true", spellcheck: "true" };
+  if (field.labels?.length) contentAttrs["aria-label"] = field.labels[0].textContent;
+  else contentAttrs["aria-label"] = field.getAttribute("aria-label") || "Message";
+  if (field.hasAttribute("data-focus")) contentAttrs["data-focus"] = "";
+  const state = () => EditorState.create({
+    doc: field.value,
+    extensions: [
+      formatting, history(), EditorView.lineWrapping, EditorView.contentAttributes.of(contentAttrs),
+      placeholder(field.placeholder), keymap.of([
+        { key: "Ctrl-b", mac: "Cmd-b", run: () => { formatMarkup(field, "bold"); return true; } },
+        { key: "Mod-i", run: () => { formatMarkup(field, "italic"); return true; } },
+        ...historyKeymap, ...defaultKeymap,
+      ]),
+      EditorState.changeFilter.of(transaction => !field.disabled && transaction.newDoc.length <= field.maxLength),
+      EditorView.updateListener.of(update => {
+        if (!update.docChanged) return;
+        field.value = update.state.doc.toString();
+        field.dispatchEvent(new Event("input"));
+        checkSyntax(update.view);
+      }),
+    ],
+  });
+  const view = new EditorView({ state: state(), parent: field.parentElement });
+  editors.set(field, { view, state, checkSyntax });
+  checkSyntax(view);
+  field.hidden = true;
+  field.required = false;
+  field.removeAttribute("data-focus");
+}

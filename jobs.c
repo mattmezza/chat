@@ -211,7 +211,7 @@ bare_response *scheduled_edit_fields(bare_request *r)
     Buffer b={0};
     buf(&b,"<div class=\"form-stack\" data-schedule-edit data-channel=\"%lld\" data-generation=\"%lld\" data-due=\"%lld\">"
         "<label for=\"scheduled-body\">Message</label>"
-        "<div class=\"composer-input\"><div class=\"live-markup\" aria-hidden=\"true\"></div>"
+        "<div class=\"composer-input\">"
         "<textarea id=\"scheduled-body\" name=\"body\" rows=\"4\" maxlength=\"32000\" required data-focus>\n",
         val(row,"channel_id"),val(row,"generation"),val(row,"due"));
     escape(&b,str(row,"body"));

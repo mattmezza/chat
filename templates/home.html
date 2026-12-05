@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=11"></script>
+<script type="module" src="/assets/chat/app.js?v=12"></script>
 {{{reload}}}
 </head>
 <body>
@@ -108,7 +108,7 @@
                 <form id="composer" class="composer">
                     <div id="composer-context" class="composer-context" hidden><span></span><button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel"><i class="icon i-x" aria-hidden="true"></i></button></div>
                     {{>composer_format}}
-                    <div class="composer-input"><div class="live-markup" aria-hidden="true"></div><textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea></div>
+                    <div class="composer-input"><textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea></div>
                     <div class="composer-actions">
                         <div class="composer-options">
                             <button type="button" class="icon-button formatting-toggle" data-do="toggle-format" aria-label="Toggle formatting toolbar" title="Toggle formatting toolbar"><i class="icon i-bold" aria-hidden="true"></i></button>
@@ -211,7 +211,7 @@
     <section class="scheduled-inline" id="thread-scheduled" aria-label="Scheduled replies" hidden></section>
     <form class="composer thread-compose" id="thread-form">
         {{>composer_format}}
-        <div class="composer-input"><div class="live-markup" aria-hidden="true"></div><textarea name="body" rows="2" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"></textarea></div>
+        <div class="composer-input"><textarea name="body" rows="2" aria-label="Reply in thread" placeholder="Reply…" maxlength="32000"></textarea></div>
         <div class="composer-actions">
             <div class="composer-options">
                 <button type="button" class="icon-button formatting-toggle" data-do="toggle-format" aria-label="Toggle formatting toolbar" title="Toggle formatting toolbar"><i class="icon i-bold" aria-hidden="true"></i></button>

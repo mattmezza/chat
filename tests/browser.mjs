@@ -71,12 +71,18 @@ async function register(page,name,email,url='/login') {
     await page.getByLabel('Email address').fill(email);
     await page.getByLabel('Password').fill('chat-browser-password');
     await page.getByRole('button',{name:'Create account'}).click();
-    await page.locator('#message-body').waitFor(timeout);
+    await page.locator('#composer .cm-content').waitFor(timeout);
     await page.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
 }
 const openRole=(page,name)=>page.getByRole('button',{name,exact:true});
+const editor=page=>page.locator('#composer .cm-content');
+async function writeEditor(field,text) {
+    await field.press('ControlOrMeta+a');
+    if (text) await field.page().keyboard.insertText(text);
+    else await field.press('Backspace');
+}
 const post=async(page,text)=>{
-    await page.locator('#message-body').fill(text);
+    await writeEditor(editor(page),text);
     await openRole(page,'Send message').click();
 };
 async function message(page,value) {
@@ -139,6 +145,56 @@ try {
     assert.equal(await panelWidth(sidebar),beforeSide+38);
     assert.equal(await panelWidth(drawer),beforeDrawer+32);
 
+    const compose=editor(owner), source=owner.locator('#message-body');
+    await writeEditor(compose,'selected text');
+    await compose.press('ControlOrMeta+a');
+    await owner.locator('#composer').getByRole('button',{name:'Bold',exact:true}).click();
+    assert.equal(await source.inputValue(),'**selected text**');
+    assert.equal(await compose.textContent(),'selected text');
+    assert.equal(await compose.locator('.markup-bold').textContent(),'selected text');
+    await compose.press('Control+b');
+    assert.equal(await source.inputValue(),'selected text');
+    await compose.press('Control+b');
+    assert.equal(await compose.textContent(),'selected text');
+    assert.equal(await source.inputValue(),'**selected text**');
+    for (const [button, markers, typed] of [
+        ['Bold','****','**entry**'],
+        ['Italic','__','_entry_'],
+        ['Strikethrough','~~~~','~~entry~~'],
+        ['Add a link','[]()','[entry]()'],
+        ['Bulleted list','- ','- entry'],
+        ['Numbered list','1. ','1. entry'],
+        ['Inline code','``','`entry`'],
+        ['Code block','```\n\n```','```\nentry\n```'],
+    ]) {
+        await writeEditor(compose,'');
+        await owner.locator('#composer').getByRole('button',{name:button,exact:true}).click();
+        assert.equal(await source.inputValue(),markers,button);
+        await owner.keyboard.insertText('entry');
+        assert.equal(await source.inputValue(),typed,button);
+    }
+    await writeEditor(compose,'```json');
+    await compose.press('End');
+    await compose.press('Enter');
+    assert.equal(await source.inputValue(),'```json\n');
+    await owner.keyboard.insertText('{"inline":false}');
+    await compose.press('Enter');
+    await owner.keyboard.insertText('```');
+    assert.equal(await source.inputValue(),'```json\n{"inline":false}\n```');
+    assert.ok(!(await compose.textContent()).includes('```'));
+    await writeEditor(compose,'1. First');
+    await compose.press('End');
+    await compose.press('Shift+Enter');
+    assert.equal(await source.inputValue(),'1. First\n2. ');
+    await writeEditor(compose,'Composer formats\n\n- **Bold item**\n- Second item\n\n3. Third item\n4. Fourth item\n\n```json\n{"ready":true}\n```');
+    assert.ok(!(await compose.textContent()).includes('```'));
+    await compose.locator('.hljs-attr').getByText('"ready"',{exact:true}).waitFor(timeout);
+    await openRole(owner,'Send message').click();
+    const formats=await message(owner,'Composer formats');
+    assert.equal(await formats.locator('ul > li > strong').textContent(),'Bold item');
+    assert.equal(await formats.locator('ol').getAttribute('start'),'3');
+    await formats.locator('pre code[data-language=json] .hljs-literal').getByText('true',{exact:true}).waitFor(timeout);
+
     await post(owner,'Browser message **bold text**');
     const row=await message(owner,'Browser message');
     assert.equal(await row.locator('strong').textContent(),'bold text');
@@ -153,7 +209,7 @@ try {
     await owner.keyboard.press('ArrowDown');
     await owner.keyboard.press('Enter');
     assert.equal(await owner.locator('#message-body').inputValue(),'👍🏽');
-    await owner.locator('#message-body').fill('');
+    await writeEditor(editor(owner),'');
     await row.hover();
     const quick=row.locator('.quick-reactions').getByRole('button',{name:'✅',exact:true});
     await quick.click();
@@ -172,19 +228,25 @@ try {
     await row.hover();
     await row.getByRole('button',{name:'Reply in thread',exact:true}).click();
     const thread=owner.locator('#thread-form');
-    const replyField=thread.locator('textarea');
+    const replyField=thread.locator('.cm-content');
+    const replyEditor=thread.locator('.cm-editor');
     await replyField.waitFor(timeout);
-    const initialHeight=await replyField.evaluate(el=>el.offsetHeight);
-    await replyField.fill('first\nsecond\nthird\nfourth\nfifth\nsixth');
-    assert.ok(await replyField.evaluate(el=>el.offsetHeight)>initialHeight);
-    assert.equal(await thread.locator('.composer-format button').count(),6);
+    const initialHeight=await replyEditor.evaluate(el=>el.offsetHeight);
+    await writeEditor(replyField,'first\nsecond\nthird\nfourth\nfifth\nsixth');
+    assert.ok(await replyEditor.evaluate(el=>el.offsetHeight)>initialHeight);
+    assert.equal(await thread.locator('.composer-format button').count(),8);
     await thread.getByRole('button',{name:'Toggle formatting toolbar'}).click();
     await thread.locator('.composer-format').waitFor({state:'hidden'});
     await owner.locator('#composer .composer-format').waitFor({state:'hidden'});
     await thread.getByRole('button',{name:'Toggle formatting toolbar'}).click();
     await thread.locator('.composer-format').waitFor(timeout);
-    await replyField.fill('');
-    assert.equal(await replyField.evaluate(el=>el.offsetHeight),initialHeight);
+    await writeEditor(replyField,'thread formatting');
+    await replyField.press('ControlOrMeta+a');
+    await replyField.press('Control+b');
+    assert.equal(await replyField.locator('.markup-bold').textContent(),'thread formatting');
+    await replyField.press('Enter');
+    await owner.locator('#thread-timeline .message-body strong').getByText('thread formatting',{exact:true}).waitFor(timeout);
+    assert.equal(await replyEditor.evaluate(el=>el.offsetHeight),initialHeight);
     await openRole(owner,'Close details').click();
     await openRole(owner,'Toggle channel details').click();
     await row.hover();
@@ -580,7 +642,7 @@ try {
     await owner.locator('.dm-card').waitFor(timeout);
     if (process.env.CHAT_SCREENSHOTS) await owner.screenshot({path:'build/chat-dm-v030.png'});
     await openRole(owner,'Cancel').click();
-    await owner.locator('#message-body').waitFor(timeout);
+    await editor(owner).waitFor(timeout);
 
     await openRole(owner,'Profile menu').click();
     await openRole(owner,'Preferences').click();
@@ -656,7 +718,7 @@ try {
     await owner.waitForFunction(()=>window.chatInstallPrompted,{},timeout);
     await owner.locator('.rail [data-do=chat]').click();
     assert.equal(await owner.locator('.composer-format').isVisible(),false);
-    await owner.locator('#message-body').fill('Do not send this now **formatted**\n\n```json\n{"ready":true}\n```');
+    await writeEditor(editor(owner),'Do not send this now **formatted**\n\n```json\n{"ready":true}\n```');
     await owner.locator('#composer .markup-bold').filter({hasText:'formatted'}).waitFor(timeout);
     await owner.locator('#composer .markup-code').filter({hasText:'{"ready":true}'}).waitFor(timeout);
     await openRole(owner,'Schedule send').click();
@@ -670,7 +732,7 @@ try {
     await inline.locator('pre code').filter({hasText:'{"ready":true}'}).waitFor(timeout);
     await inline.getByRole('button',{name:'Edit or reschedule',exact:true}).click();
     const scheduleEdit=owner.getByRole('dialog',{name:'Edit scheduled message'});
-    await scheduleEdit.getByLabel('Message',{exact:true}).fill('Updated scheduled text');
+    await writeEditor(scheduleEdit.getByRole('textbox',{name:'Message',exact:true}),'Updated scheduled text');
     await scheduleEdit.getByRole('button',{name:'Save scheduled message',exact:true}).click();
     await inline.getByText('Updated scheduled text',{exact:true}).waitFor(timeout);
     await openRole(owner,'Profile menu').click();
@@ -684,7 +746,7 @@ try {
     const relativeMessage=await message(owner,'Browser message');
     assert.match(await relativeMessage.locator('time').textContent(),/now|ago/);
     await relativeMessage.locator('.quick-reactions').getByRole('button',{name:'🍎',exact:true}).count().then(count=>assert.equal(count,1));
-    await owner.locator('#message-body').fill('Pipeline update @Browser Member');
+    await writeEditor(editor(owner),'Pipeline update @Browser Member');
     await owner.locator('.mention-menu [data-mention]').first().waitFor(timeout);
     await openRole(owner,'Send message').click();
     const mention=(await message(owner,'Pipeline update')).getByRole('button',{name:'@Browser Member',exact:true});

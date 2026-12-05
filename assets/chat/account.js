@@ -1,3 +1,5 @@
+import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js?v=12";
+
 const dateField = (date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
   return local.toISOString().slice(0, 16);
@@ -41,10 +43,10 @@ const mentionToken = /@\[([^\r\n]+?)\]\((?:user|group):\d+\)/gu;
 
 export function restoreMentionPayload(field, body) {
   const picks = new Map();
-  field.value = body.replace(mentionToken, (token, label) => {
+  field.value = mapOutsideCode(body, prose => prose.replace(mentionToken, (token, label) => {
     picks.set(label, token);
     return "@" + label;
-  });
+  }));
   mentions.set(field, picks);
 }
 
@@ -52,17 +54,17 @@ export function mentionPayload(field, body = field.value) {
   const recorded = mentions.get(field);
   if (!recorded?.size) return body;
   const choices = [...recorded].sort(([left], [right]) => right.length - left.length);
-  return body.replace(/`[^`\r\n]*`|(^|[\s([{])@([^@\r\n]{1,160})/gu, (text, prefix, label) => {
-    if (label === undefined) return text;
+  return mapOutsideCode(body, prose => prose.replace(/(^|[\s([{])@([^@\r\n]{1,160})/gu, (text, prefix, label) => {
     for (const [name, token] of choices) {
       if (label.startsWith(name) && (!label[name.length] || /[\s,.!?;:)\]}]/u.test(label[name.length])))
         return prefix + token + label.slice(name.length);
     }
     return text;
-  });
+  }));
 }
 
 export function bindMentions(field, region, load, current) {
+  const input = markupInput(field);
   const menu = document.createElement("div");
   menu.className = "mention-menu";
   menu.hidden = true;
@@ -82,10 +84,7 @@ export function bindMentions(field, region, load, current) {
       picks.set(label, token);
       mentions.set(field, picks);
     }
-    field.setRangeText((label ? "@" + label : token) + " ", from, field.selectionStart, "end");
-    close();
-    field.focus();
-    field.dispatchEvent(new Event("input"));
+    replaceMarkup(field, (label ? "@" + label : token) + " ", from, markupSelection(field)[0]);
     close();
   };
   menu.addEventListener("mousedown", (event) => event.preventDefault());
@@ -95,7 +94,8 @@ export function bindMentions(field, region, load, current) {
   });
   field.addEventListener("input", () => {
     close();
-    const caret = field.selectionStart;
+    const [caret] = markupSelection(field);
+    if (markupInCode(field, caret)) return;
     const match = field.value.slice(0, caret).match(/(?:^|[\s([{])@([^@\r\n]{0,50})$/u);
     if (!match || /[.,!?;:)\]}]/u.test(match[1])) return;
     from = caret - match[1].length - 1;
@@ -105,7 +105,7 @@ export function bindMentions(field, region, load, current) {
       request = pending;
       try {
         const view = await load(scope + "/mentions?" + new URLSearchParams({ q: match[1] }), pending.signal);
-        if (!pending.signal.aborted && current() === scope && field.isConnected && field === document.activeElement) {
+        if (!pending.signal.aborted && current() === scope && input === document.activeElement) {
           active = -1;
           menu.replaceChildren(view);
           menu.hidden = !menu.firstElementChild;
@@ -113,8 +113,8 @@ export function bindMentions(field, region, load, current) {
       } catch {}
     }, 150);
   });
-  field.addEventListener("blur", () => setTimeout(close, 100));
-  field.addEventListener("keydown", (event) => {
+  input.addEventListener("blur", () => setTimeout(close, 100));
+  input.addEventListener("keydown", (event) => {
     if (menu.hidden) return;
     const buttons = [...menu.querySelectorAll("button")];
     if (event.key === "Escape") close();
