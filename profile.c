@@ -25,12 +25,14 @@ bool valid_palette(const char *name)
 Json *account_profile(sqlite3 *db, Id user)
 {
     Json *list = rows(db, "SELECT u.id,u.name,u.email,u.initials,u.color,u.first_name,u.last_name,u.display_name,"
-        "u.job_title,u.status_text,u.status_emoji,u.status_until,u.presence,u.timezone,u.timezone_manual,u.avatar_version,"
+        "u.job_title,u.profile_key,u.pronouns,u.location,u.bio,u.status_text,u.status_emoji,u.status_until,u.status_snooze,"
+        "u.presence,u.timezone,u.timezone_manual,u.avatar_version,"
         "coalesce((SELECT max(seen) FROM members WHERE user_id=u.id),0) seen,"
         "p.theme,p.font,coalesce(p.accent,'workspace') accent,p.show_display,p.format_toolbar,p.compact,p.previews,"
         "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
-        "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview "
+        "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview,"
+        "max(coalesce(p.paused_until,0),CASE WHEN u.status_snooze THEN coalesce(u.status_until,0) ELSE 0 END) snoozed_until "
         "FROM users u LEFT JOIN user_preferences p ON p.user_id=u.id WHERE u.id=?", "i", user);
     Json *profile = json_object_get(json_object_array_get_idx(list, 0));
     json_object_put(list);
@@ -136,24 +138,41 @@ bare_response *account_write(bare_request *r)
     bool success = false;
     if (!strcmp(tab, "profile")) {
         const char *first = str(p,"first_name"), *last = str(p,"last_name"),
-            *display = str(p,"display_name"), *title = str(p,"job_title");
+            *display = str(p,"display_name"), *title = str(p,"job_title"),
+            *pronouns = str(p,"pronouns"), *location = str(p,"location"), *bio = str(p,"bio");
         if (name_ok(first,80) && optional_text(first,80) && optional_text(last,80) &&
-            optional_text(display,80) && optional_text(title,100)) {
+            optional_text(display,80) && optional_text(title,100) && optional_text(pronouns,48) &&
+            optional_text(location,100) && strlen(bio)<=600 && !strchr(bio,'\r')) {
             char initials[3] = {'?', 0, 0};
             if (isalpha((unsigned char)*first)) initials[0] = (char)toupper((unsigned char)*first);
             if (isalpha((unsigned char)*last)) initials[1] = (char)toupper((unsigned char)*last);
             success = run_sql(c.db,
                 "UPDATE users SET first_name=trim(?1),last_name=trim(?2),name=trim(trim(?1)||' '||trim(?2)),"
-                "display_name=trim(?3),job_title=trim(?4),initials=?5 WHERE id=?6",
-                "sssssi", first,last,display,title,initials,me);
+                "display_name=trim(?3),job_title=trim(?4),initials=?5,"
+                "pronouns=CASE WHEN ?6 THEN trim(?7) ELSE pronouns END,"
+                "location=CASE WHEN ?8 THEN trim(?9) ELSE location END,"
+                "bio=CASE WHEN ?10 THEN trim(?11) ELSE bio END WHERE id=?12",
+                "sssssisisisi", first,last,display,title,initials,(Id)(item(p,"pronouns")!=NULL),pronouns,
+                (Id)(item(p,"location")!=NULL),location,(Id)(item(p,"bio")!=NULL),bio,me);
         }
     } else if (!strcmp(tab, "status")) {
         const char *emoji = str(p,"emoji"), *status = str(p,"status");
         Id now = time(NULL), until = val(p,"until");
+        bool has_status = strspn(status," ") != strlen(status) || strspn(emoji," ") != strlen(emoji);
+        bool snooze = flag(p,"snooze");
         success = optional_text(emoji,64) && optional_text(status,120) &&
             (!until || (until>now && until<=now+366*86400LL)) &&
-            run_sql(c.db, "UPDATE users SET status_emoji=?,status_text=?,status_until=nullif(?,0) WHERE id=?",
-                "ssii", emoji,status,until,me);
+            (!snooze || (has_status && until>now)) &&
+            run_sql(c.db, "UPDATE users SET status_emoji=trim(?),status_text=trim(?),status_until=nullif(?,0),"
+                "status_snooze=CASE WHEN ?=0 THEN 0 WHEN ?<0 THEN status_snooze ELSE ? END WHERE id=?",
+                "ssiiiii", emoji,status,has_status?until:0,has_status?until:0,item(p,"snooze")?(Id)snooze:-1,(Id)snooze,me);
+    } else if (!strcmp(tab,"snooze")) {
+        Id now=time(NULL), until=val(p,"until");
+        success=item(p,"until") && json_object_is_type(item(p,"until"),json_type_int) &&
+            (!until || (until>now && until<=now+366*86400LL)) &&
+            run_sql(c.db,"INSERT INTO user_preferences(user_id,paused_until) VALUES(?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET paused_until=excluded.paused_until","ii",me,until) &&
+            (until || run_sql(c.db,"UPDATE users SET status_snooze=0 WHERE id=?","i",me));
     } else if (!strcmp(tab, "presence")) {
         const char *presence = str(p,"presence");
         success = one_of(presence,(const char *const[]){"automatic","online","away","busy","offline",NULL}) &&
@@ -168,7 +187,8 @@ bare_response *account_write(bare_request *r)
     } else {
         success = update_settings(&c, p, tab);
     }
-    if (success && (!strcmp(tab,"notifications") || !strcmp(tab,"region") || !strcmp(tab,"detect-zone")))
+    if (success && (!strcmp(tab,"notifications") || !strcmp(tab,"region") || !strcmp(tab,"detect-zone") ||
+                    !strcmp(tab,"status") || !strcmp(tab,"snooze")))
         success=run_sql(c.db,"INSERT INTO digest_due(user_id,due) "
             "SELECT ?,unixepoch() WHERE EXISTS(SELECT 1 FROM activity WHERE user_id=? AND read_at IS NULL) "
             "ON CONFLICT(user_id) DO UPDATE SET due=excluded.due,failures=0","ii",me,me);
@@ -247,6 +267,7 @@ typedef struct {
 
 static const PreferenceTab tabs[] = {
     {"profile","Profile","Choose how teammates see you across Chat."},
+    {"status","Status & availability","Share what you’re doing and set when you’re available."},
     {"notifications","Notifications","Choose which conversations can interrupt you and when."},
     {"home","Home","Choose which conversations appear in your sidebar."},
     {"navigation","Navigation","Adjust the workspace navigation rail."},
@@ -284,9 +305,11 @@ static void choices(Buffer *b, const char *name, const char *label, const char *
 
 static void status_editor(Buffer *b, Json *p)
 {
-    buf(b,"<section class=\"preference-card\"><h3>Status and availability</h3><form class=\"form-stack\" data-account=\"status\"><div class=\"status-fields\">");
-    field(b,"Emoji","emoji",str(p,"status_emoji"),"maxlength=\"32\" placeholder=\"☕\"");
-    field(b,"Status","status",str(p,"status_text"),"maxlength=\"120\" placeholder=\"What are you up to?\"");
+    Id now=(Id)time(NULL), until=val(p,"status_until");
+    bool current=until>now, active=!until || current;
+    buf(b,"<section class=\"preference-card\"><h3>Custom status</h3><form class=\"form-stack\" data-account=\"status\"><div class=\"status-fields\">");
+    field(b,"Emoji","emoji",active?str(p,"status_emoji"):"","maxlength=\"32\" placeholder=\"☕\"");
+    field(b,"Status","status",active?str(p,"status_text"):"","maxlength=\"120\" placeholder=\"What are you up to?\"");
     buf(b,"</div><div class=\"status-suggestions\" aria-label=\"Suggested status emoji\">");
     const char *emoji[]={"💬","📅","☕","🎧","🌴","🏠","🤒"};
     const char *labels[]={"Available","In a meeting","On a break","Focusing","On vacation","Working remotely","Out sick"};
@@ -295,14 +318,17 @@ static void status_editor(Buffer *b, Json *p)
             labels[i],emoji[i],emoji[i]);
     view_button(b,"data-do","status-emoji","secondary","smile","Browse emoji");
     buf(b,"</div>");
-    Id until = val(p,"status_until");
-    if (until > (Id)time(NULL))
-        buf(b,"<p>Current status clears <time data-local-time=\"%lld\" data-clock></time>.</p>",until);
-    choices(b,"expiry","Clear after","", (const char *const[]){"0","Never","1800","30 minutes","3600","1 hour",
-        "14400","4 hours","86400","Tomorrow","custom","Custom date and time",NULL});
-    field(b,"Custom expiration","expires","","type=\"datetime-local\" disabled");
+    choices(b,"expiry","Clear after",current?"custom":"0", (const char *const[]){"0","Never","1800","30 minutes","3600","1 hour",
+        "14400","4 hours","86400","Tomorrow","604800","One week","custom","Custom date and time",NULL});
+    buf(b,"<label data-status-expiration%s>Custom expiration<input name=\"expires\" type=\"datetime-local\" data-date-value=\"%lld\" %s></label>",
+        current?"":" hidden",current?until:0,current?"required":"disabled");
+    buf(b,"<label class=\"preference-check\"><input name=\"snooze\" type=\"checkbox\"%s%s>"
+        "<span>Snooze notifications until my status clears</span></label>"
+        "<p class=\"setting-note\">Choose when your status clears to pause push notifications and email digests. Activity stays visible.</p>",
+        current && flag(p,"status_snooze")?" checked":"",current?"":" disabled");
     buf(b,"<div class=\"preference-actions\"><button class=\"secondary\" type=\"button\" data-clear-status>Clear status</button>"
-        "<button class=\"primary\">Save status</button></div></form><form class=\"form-stack preference-subform\" data-account=\"presence\">");
+        "<button class=\"primary\">Save status</button></div></form></section>"
+        "<section class=\"preference-card\"><h3>Availability</h3><form class=\"form-stack\" data-account=\"presence\">");
     choices(b,"presence","Availability",str(p,"presence"),(const char *const[]){"automatic","Automatic",
         "online","Online","away","Away","busy","Busy","offline","Appear offline",NULL});
     buf(b,"<button class=\"secondary\">Update availability</button></form></section>");
@@ -338,7 +364,13 @@ bare_response *preferences_view(bare_request *r)
         buf(&b,"</div>");
         field(&b,"Display name","display_name",str(p,"display_name"),"maxlength=\"80\"");
         field(&b,"Job title","job_title",str(p,"job_title"),"maxlength=\"100\"");
+        buf(&b,"<div class=\"profile-name-fields\">");
+        field(&b,"Pronouns","pronouns",str(p,"pronouns"),"maxlength=\"48\" placeholder=\"Optional\"");
+        field(&b,"Location","location",str(p,"location"),"maxlength=\"100\" placeholder=\"Optional\"");
+        buf(&b,"</div><label>About me<textarea name=\"bio\" rows=\"4\" maxlength=\"600\" placeholder=\"Tell your teammates a little about yourself\">");
+        escape(&b,str(p,"bio")); buf(&b,"</textarea></label>");
         buf(&b,"<div class=\"preference-actions\"><button class=\"primary\">Save profile</button></div></form></section>");
+    } else if (!strcmp(tab,"status")) {
         status_editor(&b,p);
     } else {
         buf(&b,"<section class=\"preference-card\"><form class=\"form-stack\" data-account=\"%s\">",tab);

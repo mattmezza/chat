@@ -7,10 +7,12 @@ from pathlib import Path
 from queue import Queue
 import socket
 import socketserver
+import sqlite3
 import ssl
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
+import time
 from urllib.parse import parse_qs, urlsplit
 
 from http_flows import Client, app
@@ -103,13 +105,26 @@ def run(temp):
             member.call("/notifications/push", {"remove": True, "endpoint": record["endpoint"]})
             member.call("/account/notifications", {"notify":"mentions","email_digest":True,"push":True,
                 "digest_time":"00:00","timezone":"UTC","paused_until":0})
-            owner.call(route+"/messages/send",{"body":f"Hello @[Tess](user:{mid})"})
+            until = int(time.time()) + 120
+            member.call("/account/status", {"emoji":"🌴","status":"On vacation","until":until,"snooze":True})
+            message = owner.call(route+"/messages/send",{"body":f"Hello @[Tess](user:{mid})"})["id"]
+            assert any(row["message_id"] == message for row in member.call("/activity"))
+            with sqlite3.connect(directory/"chat.db") as db:
+                deadline = time.monotonic() + 35
+                while time.monotonic() < deadline:
+                    if db.execute("SELECT due FROM digest_due WHERE user_id=?", (mid,)).fetchone() == (until,):
+                        break
+                    time.sleep(0.25)
+                else:
+                    raise AssertionError("Digest worker did not defer delivery to the status expiry")
+            assert smtp.captured.empty()
+            member.call("/account/status", {"emoji":"","status":"","until":0})
             mail = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=40))
             assert mail["To"] == "member@example.test"
             assert mail["Subject"] == "Your Chat activity digest"
             assert mail.get_content_type() == "multipart/alternative"
             assert "Hi Tess" in mail.get_body(preferencelist=("plain",)).get_content()
-            assert base+"/?view=activity" in mail.get_body(preferencelist=("html",)).get_content()
+            assert base+f"/app/{root['workspaces'][0]['url_key']}/activity" in mail.get_body(preferencelist=("html",)).get_content()
             print("Configured upload limit, Web Push registration and TLS multipart digest passed")
         finally:
             proc.terminate()

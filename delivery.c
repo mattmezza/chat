@@ -13,7 +13,7 @@ static const char *env(const char *key)
 
 static bare_str bytes(const char *s) { return (bare_str){s,strlen(s)}; }
 
-static bool digest_render_send(const app_state *app, Json *profile, Id count)
+static bool digest_render_send(const app_state *app, Json *profile, Id count, const char *workspace)
 {
     const char *from=env("CHAT_MAIL_FROM"), *to=str(profile,"email");
     const bare_curl_endpoint connection={.endpoint=env("CHAT_SMTP_URL"),.username=env("CHAT_SMTP_USER"),
@@ -24,7 +24,7 @@ static bool digest_render_send(const app_state *app, Json *profile, Id count)
     char total[24], url[512];
     if (count>=101) snprintf(total,sizeof(total),"100+");
     else snprintf(total,sizeof(total),"%lld",count);
-    int length=snprintf(url,sizeof(url),"%s/?view=activity",app->origin && *app->origin ? app->origin : "http://127.0.0.1:8080");
+    int length=snprintf(url,sizeof(url),"%s/app/%s/activity",app->origin && *app->origin ? app->origin : "http://127.0.0.1:8080",workspace);
     if (length<0 || (size_t)length>=sizeof(url)) return false;
     const bare_mail_template template={
         .subject=BARE_STR("Your Chat activity digest"),
@@ -88,9 +88,14 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
         Json *p=account_profile(db,user);
         Json *unread=activity_rows(db,user,0,0,true,101);
         Id count=0;
+        char workspace[11]="";
         bool all=!strcmp(str(p,"notify"),"all");
-        for (size_t j=0;j<json_object_array_length(unread);j++)
-            if (all || val(json_object_array_get_idx(unread,j),"reason")>1) count++;
+        for (size_t j=0;j<json_object_array_length(unread);j++) {
+            Json *activity=json_object_array_get_idx(unread,j);
+            if (!all && val(activity,"reason")<=1) continue;
+            if (!count) snprintf(workspace,sizeof(workspace),"%s",str(activity,"workspace_key"));
+            count++;
+        }
         json_object_put(unread);
         if (!p || (item(p,"email_digest") && !flag(p,"email_digest")) || !strcmp(str(p,"notify"),"nothing")) {
             run_sql(db,"DELETE FROM digest_due WHERE user_id=?","i",user);
@@ -106,10 +111,10 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
             char today[16]="";
             bool elapsed=false;
             Id next=digest_slot(zone,now,minute,today,&elapsed);
-            Id paused=val(p,"paused_until");
+            Id paused=val(p,"snoozed_until");
             bool due=elapsed && paused<=now && !number(db,
                 "SELECT 1 FROM user_preferences WHERE user_id=? AND digest_day=?","is",user,today);
-            if (due && digest_render_send(app,p,count)) {
+            if (due && digest_render_send(app,p,count,workspace)) {
                 run_sql(db,"INSERT INTO user_preferences(user_id,digest_day) VALUES(?,?) "
                     "ON CONFLICT(user_id) DO UPDATE SET digest_day=excluded.digest_day","is",user,today);
                 failures=0;
@@ -132,9 +137,10 @@ static void dispatch_push(sqlite3 *db, Id now)
 {
     if (!push_configured() || !run_sql(db,"BEGIN IMMEDIATE","")) return;
     Json *targets=rows(db,"SELECT s.*,coalesce(p.show_preview,0) preview,coalesce(p.notify,'mentions') notify "
-        "FROM push_subscriptions s LEFT JOIN user_preferences p ON p.user_id=s.user_id "
+        "FROM push_subscriptions s JOIN users u ON u.id=s.user_id LEFT JOIN user_preferences p ON p.user_id=s.user_id "
         "WHERE s.next_attempt<=?1 AND coalesce(p.push,1)=1 AND coalesce(p.notify,'mentions')<>'nothing' "
-        "AND coalesce(p.paused_until,0)<=?1 AND EXISTS(SELECT 1 FROM activity a WHERE a.user_id=s.user_id "
+        "AND coalesce(p.paused_until,0)<=?1 AND (u.status_snooze=0 OR coalesce(u.status_until,0)<=?1) "
+        "AND EXISTS(SELECT 1 FROM activity a WHERE a.user_id=s.user_id "
         "AND a.read_at IS NULL AND a.id>s.last_activity AND a.created<=?1-15 AND a.created>?1-86400) "
         "ORDER BY s.next_attempt,s.id LIMIT 6","i",now);
     for (size_t i=0;i<json_object_array_length(targets);i++)
@@ -161,6 +167,7 @@ static void dispatch_push(sqlite3 *db, Id now)
             if (count==1) snprintf(summary,sizeof(summary),"You have new activity in Chat");
             else snprintf(summary,sizeof(summary),"You have %lld%s new updates",count,count==101?"+":"");
             add_text(payload,"title","Chat");
+            add_text(payload,"workspace",str(recent,"workspace_key"));
             add_text(payload,"body",count==1 && flag(target,"preview") && *str(recent,"preview") ? str(recent,"preview") : summary);
             add_int(payload,"count",activity_count(db,user));
             const char *text=json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN);

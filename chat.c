@@ -140,6 +140,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
     return rows(
             c->db,
             "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.name AS slug,"
+            "coalesce((SELECT max(x.created) FROM messages x WHERE x.channel_id=c.id),c.created) activity_at,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
             "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT u2.name person FROM channel_members x "
             "JOIN users u2 ON u2.id=x.user_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
@@ -208,7 +209,7 @@ bare_response *state_view(bare_request *r)
         add_int(out, "upload_max", (Id)upload_limit(bare_request_app_context(r)));
         add(out, "workspaces",
             rows(c.db,
-                 "SELECT w.id,w.org_id,w.name,w.color,m.role FROM workspaces w "
+                 "SELECT w.id,w.org_id,w.name,w.color,w.url_key,m.role FROM workspaces w "
                  "JOIN members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY w.id",
                  "i", a));
     }
@@ -247,8 +248,10 @@ bare_response *state_view(bare_request *r)
                 "EXISTS(SELECT 1 FROM channels WHERE id=channel_id AND workspace_id=?) ORDER BY due,id LIMIT 200",
                 "iii",scheduled,a,w));
         add(out, "sections",
-            rows(c.db, "SELECT id,name FROM sections WHERE workspace_id=? AND user_id=? ORDER BY position,id",
+            rows(c.db, "SELECT id,name,sort,unread_first FROM sections WHERE workspace_id=? AND user_id=? ORDER BY position,id",
                  "ii", w, a));
+        add(out, "sidebar_orders", rows(c.db, "SELECT section,sort,unread_first FROM sidebar_orders "
+            "WHERE workspace_id=? AND user_id=? ORDER BY section", "ii", w, a));
         add(out, "placements",
             rows(c.db,
                  "SELECT sc.section_id,sc.channel_id FROM section_channels sc JOIN sections s ON "

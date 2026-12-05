@@ -1,7 +1,8 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=5";
+import { createPanels } from "/assets/chat/panels.js?v=6";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js";
 import { resizePanels } from "/assets/chat/layout.js";
+import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -117,7 +118,7 @@ async function api(url, data, options = {}) {
     result = {};
   }
   if (!response.ok) {
-    if (response.status === 401) location.href = "/login";
+    if (response.status === 401) location.href = "/login?" + new URLSearchParams({ next: location.pathname + location.search });
     const error = Error(result.error || `Request failed (${response.status}).`);
     error.status = response.status;
     throw error;
@@ -151,7 +152,7 @@ async function fragment(url, signal) {
       source: slot, target: slot, swap: "innerHTML",
       ...(signal ? { fetch: (input, request) => fetch(input, { ...request, signal }) } : {}),
     });
-    if (status === 401) location.href = "/login?" + new URLSearchParams({ next: "/" + location.search });
+    if (status === 401) location.href = "/login?" + new URLSearchParams({ next: location.pathname + location.search });
     if (!status || status >= 400) {
       const error = Error(status === 403 ? "This view requires permission." : "The view could not be loaded.");
       error.status = status;
@@ -192,16 +193,20 @@ function applyPreferences(me = {}) {
     ["contrast", "high_contrast", false],
   ]) root.dataset[attr] = String(me[key] == null ? fallback : Boolean(me[key]));
   local.set("chat-gradient", root.dataset.gradient);
-  $("[data-do=toggle-format]").setAttribute("aria-pressed", root.dataset.format);
+  for (const toggle of document.querySelectorAll("[data-do=toggle-format]"))
+    toggle.setAttribute("aria-pressed", root.dataset.format);
   $(".composer-hint").hidden = me.send_enter === 0;
 }
 
-function updateActivity(count = 0) {
+function updateActivity(count = 0, snoozing = false) {
   const button = $("#activity-button"), badge = $("[data-activity-count]", button);
   badge.hidden = !count;
   badge.textContent = count > 99 ? "99+" : String(count);
-  button.setAttribute("aria-label", count ? `Activity, ${count > 99 ? "99+" : count} unread` : "Activity");
-  if (navigator.setAppBadge && count) navigator.setAppBadge(count).catch(() => {});
+  const label = count ? `Activity, ${badge.textContent} unread` : "Activity";
+  button.classList.toggle("snoozed", snoozing);
+  button.setAttribute("aria-label", snoozing ? `${label}, notifications snoozed` : label);
+  button.title = snoozing ? "Activity · Notifications snoozed" : "Activity";
+  if (navigator.setAppBadge && count && !snoozing) navigator.setAppBadge(count).catch(() => {});
   else if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
 }
 
@@ -365,8 +370,10 @@ async function syncSidebar() {
   const data = state.data;
   const ws = state.workspace;
   const work = workspace();
+  const now = Date.now() / 1000;
+  const snoozing = data.me.snoozed_until > now;
   applyPreferences(data.me);
-  updateActivity(data.activity_unread);
+  updateActivity(data.activity_unread, snoozing);
   const name = work?.name || "Chat";
   $(".workspace-title span").textContent = name;
   $("#mobile-workspace-name").textContent = name;
@@ -374,12 +381,12 @@ async function syncSidebar() {
   $("#top-search span").textContent = `Search in ${name}`;
   $("[data-do=analytics].rail-button").hidden = !isAdmin();
   $("[data-do=settings].rail-button").hidden = !isAdmin();
-  const statusActive = !data.me.status_until || data.me.status_until > Date.now() / 1000;
-  const now = Date.now() / 1000;
-  const signature = JSON.stringify([ws, data.me, statusActive, data.workspaces, data.role, data.sections, data.placements,
-    data.channels?.map(({ id, name, kind, initials, color, online, unread, presence, avatar_version, status_emoji, status_text, status_until }) =>
+  const statusActive = !data.me.status_until || data.me.status_until > now;
+  const chronological = [...(data.sections || []), ...(data.sidebar_orders || [])].some(({ sort }) => sort === "recent" || sort === "oldest");
+  const signature = JSON.stringify([ws, data.me, statusActive, snoozing, data.workspaces, data.role, data.sections, data.placements, data.sidebar_orders,
+    data.channels?.map(({ id, name, kind, initials, color, online, unread, presence, avatar_version, status_emoji, status_text, status_until, activity_at }) =>
       [id, name, kind, initials, color, online > now - 180 ? "online" : online > now - 900 ? "away" : "offline",
-        unread, presence, avatar_version, !status_until || status_until > now ? [status_emoji, status_text] : null])]);
+        unread, presence, avatar_version, chronological ? activity_at : 0, !status_until || status_until > now ? [status_emoji, status_text] : null])]);
   if (signature === sidebarSignature) {
     if (sidebarRequest?.signature !== signature) sidebarRequest?.abort();
     return;
@@ -486,13 +493,12 @@ async function loadDetails() {
   }
 }
 
-let startSearch = location.search;
+let startLocation = location.pathname + location.search;
 try {
   const redirect = sessionStorage.getItem("chat-signin-return");
   sessionStorage.removeItem("chat-signin-return");
-  if (!startSearch && redirect?.startsWith("/?")) startSearch = redirect.slice(1);
+  if (startLocation === "/" && redirect) startLocation = returnLocation(redirect);
 } catch {}
-const openAt = new URLSearchParams(startSearch);
 function recentChannels() {
   try {
     const ids = JSON.parse(local.get(recentKey(), "[]"));
@@ -526,17 +532,10 @@ async function showRecent() {
   }
 }
 
-const viewNames = { dms: "dm", preferences: "preferences", search: "search", activity: "activity",
-  scheduled: "scheduled", archived: "archived", people: "people", channels: "channels", profile: "profile",
-  saved: "saved", threads: "threads", settings: "settings", bots: "bots", analytics: "analytics" };
 function setUrl(push = true, extra = {}) {
   if (push === null) return;
-  const params = new URLSearchParams({ w: state.workspace, c: state.channel });
   const dm = state.view === "dms";
-  if (viewNames[state.view]) params.set("view", viewNames[state.view]);
-  for (const [key, value] of Object.entries(extra))
-    if (value) params.set(key, value);
-  const target = `/?${params}`;
+  const target = screenLocation(workspace()?.url_key, state.view, selected(), extra);
   if (target !== location.pathname + location.search)
     history[push ? "pushState" : "replaceState"]({ chat: true, dmFromChat: dm && (push || history.state?.dmFromChat) }, "", target);
 }
@@ -643,6 +642,7 @@ function clearContext(reset = false) {
   state.quote = null;
   state.editing = 0;
   if (reset) composer.value = local.get(draftKey());
+  growComposer(composer);
   forgetMentions(composer);
   updateComposerContext();
 }
@@ -674,7 +674,7 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
     .querySelectorAll(".rail-button.active")
     .forEach((el) => el.classList.remove("active"));
   $(`.rail-button[data-do="${nav === "bots" ? "settings" : nav}"]`)?.classList.add("active");
-  if (viewNames[nav]) setUrl(updateHistory, params);
+  if (nav !== "chat") setUrl(updateHistory, params);
   for (const link of document.querySelectorAll(".side-primary [data-do]")) {
     if (link.dataset.do === nav) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -857,8 +857,11 @@ async function openThread(id, jump = 0) {
   detailsBody.replaceChildren(template("thread"));
   const threadForm = $("#thread-form");
   threadForm.hidden = !!selected()?.archived;
-  bindMentions(threadForm.elements.body, threadForm, fragment, path);
-  threadForm.elements.body.addEventListener("keydown", (event) => {
+  const reply = threadForm.elements.body;
+  $("[data-do=toggle-format]",threadForm).setAttribute("aria-pressed", document.documentElement.dataset.format);
+  bindMentions(reply, threadForm, fragment, path);
+  reply.addEventListener("input", () => growComposer(reply));
+  reply.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.defaultPrevented && state.data.me.send_enter !== 0) {
       event.preventDefault();
       threadForm.requestSubmit();
@@ -874,6 +877,7 @@ async function openThread(id, jump = 0) {
     try {
       await api(path() + "/messages/send", { body, thread, nonce: nonce() });
       input.value = "";
+      growComposer(input);
       forgetMentions(input);
       await Promise.all([loadTimeline({ section: thread }), loadTimeline()]);
       detailsBody.scrollTop = detailsBody.scrollHeight;
@@ -1018,7 +1022,7 @@ $("#composer").addEventListener("submit", async (event) => {
     if (state.channel === current.channel) {
       local.remove(draftKey());
       composer.value = "";
-      composer.style.height = "";
+      growComposer(composer);
       clearContext();
       await afterWrite(current.channel);
       composer.focus();
@@ -1030,11 +1034,14 @@ $("#composer").addEventListener("submit", async (event) => {
   }
 });
 bindMentions(composer, $("#composer"), fragment, path);
+function growComposer(field) {
+  if (CSS.supports("field-sizing: content") || !field.clientWidth) return;
+  field.style.height = "auto";
+  field.style.height = `${field.scrollHeight}px`;
+}
 composer.addEventListener("input", () => {
   if (!state.editing) local.set(draftKey(), composer.value);
-  composer.style.height = "";
-  composer.style.height =
-    Math.min(170, Math.max(58, composer.scrollHeight)) + "px";
+  growComposer(composer);
 });
 composer.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !event.defaultPrevented && state.data?.me?.send_enter !== 0) {
@@ -1061,9 +1068,9 @@ composer.addEventListener("paste", (event) => {
 });
 function insertText(
   value,
-  from = field.selectionStart,
-  to = composer.selectionEnd,
-  field = composer,
+  from,
+  to,
+  field,
 ) {
   field.setRangeText(value, from, to, "end");
   field.dispatchEvent(new Event("input"));
@@ -1258,8 +1265,8 @@ const panels = createPanels({
   getState: () => state,
   getChannel: selected,
   viewVersion: () => viewEpoch,
-  setTheme,
   setViewUrl: setUrl,
+  modalForm,
   applyPreferences,
   jumpToActivity,
   local,
@@ -1341,6 +1348,7 @@ function schedule(field, thread = 0) {
     await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
     if (path() === route) {
       field.value = "";
+      growComposer(field);
       forgetMentions(field);
       if (!thread) {
         local.remove(draftKey());
@@ -1424,13 +1432,6 @@ const operations = {
     return panels.preferences("profile");
   },
   "own-profile": () => panels.profile(state.data.me.id),
-  theme: async () => {
-    const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    setTheme(theme);
-    const me = await api("/account/appearance", { theme, font: state.data.me.font || "default" });
-    state.data.me = me;
-    applyPreferences(me);
-  },
   "toggle-format": async () => {
     const current = state.data.me;
     const me = await api("/account/advanced", {
@@ -1583,6 +1584,7 @@ document.addEventListener("click", async (event) => {
         state.editing = id;
         state.quote = null;
         restoreMentionPayload(composer, body.dataset.source ?? body.textContent);
+        growComposer(composer);
         updateComposerContext();
         composer.focus();
         return;
@@ -1646,7 +1648,7 @@ async function openLocation(params) {
   else if (view === "people" || view === "channels") await panels.directory(view, {
     q: params.get("q") || "", filter: params.get("filter") || "", after: +params.get("after") || 0,
   }, options);
-  else if (view === "profile") await panels.profile(+params.get("user"), options);
+  else if (view === "profile") await panels.profile(params.get("profile") || +params.get("user"), options);
   else if (view === "saved" || view === "threads") await panels.resultPage(view, options);
   else if (view === "settings") await panels.settings(params.get("tab") || "general", options);
   else if (view === "bots") await panels.bots(+params.get("bot") || 0, +params.get("after") || 0, options);
@@ -1654,7 +1656,7 @@ async function openLocation(params) {
   else if (!c && state.channel) await selectChannel(state.channel, { push: false });
 }
 window.addEventListener("popstate", () => {
-  if (initialized) openLocation(new URLSearchParams(location.search)).catch(showError);
+  if (initialized) openLocation(readLocation(location.pathname + location.search, state.data.workspaces)).catch(showError);
 });
 function connectivity() {
   onlineLabel.hidden = navigator.onLine;
@@ -1668,6 +1670,7 @@ window.addEventListener("offline", connectivity);
 async function boot() {
   const root = await api("/state");
   state.data = root;
+  const openAt = readLocation(startLocation, root.workspaces);
   const ws =
     root.workspaces.find((w) => w.id === Number(openAt.get("w"))) ||
     root.workspaces[0];
@@ -1692,7 +1695,10 @@ async function boot() {
   }, 2200);
 }
 navigator.serviceWorker?.addEventListener("message", (event) => {
-  if (event.data?.type === "chat-open-activity")
-    panels.activity().catch(showError);
+  if (event.data?.type === "chat-open-activity") {
+    const work = state.data?.workspaces?.find(({ url_key }) => url_key === event.data.workspace);
+    const ready = work && work.id !== state.workspace ? switchWorkspace(work.id, 0, null) : Promise.resolve();
+    ready.then(() => panels.activity()).catch(showError);
+  }
 });
 boot().catch(showError);

@@ -4,7 +4,7 @@ export function createPanels(ui) {
   const {
     $, api, fragment, template, toast, popup, openDialog, bindForm, confirmAction,
     showPanel, selectChannel, switchWorkspace, refresh, loadDetails,
-    workspacePath, path, getState, getChannel, viewVersion, setTheme, local, queued, queueKey, applyPreferences, setViewUrl, jumpToActivity,
+    workspacePath, path, getState, getChannel, viewVersion, local, queued, queueKey, applyPreferences, setViewUrl, jumpToActivity, modalForm,
   } = ui;
   const panel = $("#panel-page");
   const dialog = $("#dialog");
@@ -25,6 +25,7 @@ export function createPanels(ui) {
     try {
       const content = await fragment(route, current.signal);
       if (current.signal.aborted || version !== viewVersion()) return false;
+      if (nav === "profile") options = { ...options, params: { profile: $("[data-profile-key]",content).dataset.profileKey } };
       showPanel(nav, content, options);
       panel.onclick = panel.onchange = panel.onsubmit = null;
       return true;
@@ -184,8 +185,15 @@ export function createPanels(ui) {
 
   async function profile(user, options) {
     if (dialog.open) dialog.close();
-    return page("profile", url(workspacePath() + "/profiles/" + user, { screen: "1" }),
-      { ...options, params: { user } });
+    if (!await page("profile", url(workspacePath() + "/profiles/" + encodeURIComponent(user), { screen: "1" }), options)) return;
+    const clock = $("[data-profile-zone]",panel);
+    if (clock) {
+      try {
+        clock.textContent = new Intl.DateTimeFormat(undefined, {
+          timeZone: clock.dataset.profileZone, hour: "numeric", minute: "2-digit", timeZoneName: "short",
+        }).format();
+      } catch { /* Keep the profile's zone if this browser cannot format it. */ }
+    }
   }
 
   function followResults(root, type, fetchMore) {
@@ -250,8 +258,14 @@ export function createPanels(ui) {
 
   async function activity(unread = false, options) {
     if (!await page("activity", url("/activity", { unread: +unread }), { ...options, params: { unread: +unread } })) return;
+    const snooze = async (until) => {
+      getState().data.me = await api("/account/snooze", { until });
+      await refresh();
+      await activity(unread, { history: false });
+      toast(until ? "Notifications snoozed." : "Notifications resumed.");
+    };
     panel.onclick = async (event) => {
-      const btn = event.target.closest("[data-activity-filter],[data-activity-read],[data-activity-more],[data-activity-id]");
+      const btn = event.target.closest("[data-activity-filter],[data-activity-read],[data-activity-more],[data-activity-id],[data-activity-snooze]");
       if (!btn || event.metaKey || event.ctrlKey || event.shiftKey) return;
       event.preventDefault();
       try {
@@ -260,6 +274,22 @@ export function createPanels(ui) {
           await jumpToActivity(btn.dataset);
         } else if ("activityFilter" in btn.dataset) {
           await activity(btn.dataset.activityFilter === "1");
+        } else if (btn.hasAttribute("data-activity-snooze")) {
+          if (btn.hasAttribute("data-snoozed")) await snooze(0);
+          else {
+            const fields = template("snooze-fields");
+            const duration = $("select",fields), custom = $("[type=datetime-local]",fields);
+            duration.onchange = () => {
+              custom.disabled = duration.value !== "custom";
+              custom.closest("label").hidden = custom.disabled;
+              custom.required = !custom.disabled;
+            };
+            return modalForm("Snooze notifications", fields, "Snooze", async (data) => {
+              const until = data.get("duration") === "custom" ? new Date(data.get("until")).getTime() / 1000 :
+                Date.now() / 1000 + Number(data.get("duration"));
+              await snooze(Math.round(until));
+            });
+          }
         } else if (btn.dataset.activityMore) {
           btn.replaceWith(await fragment(url("/activity", { unread: +unread, before: btn.dataset.activityMore })));
         } else {
@@ -371,20 +401,20 @@ export function createPanels(ui) {
     });
   }
 
-  const sectionForm = (id) => dialogView("section-form", { target: id }, async (data) => {
-    await wsAction("section", { id, name: data.get("name") });
+  const sectionForm = (id, section = "") => dialogView("section-form", { target: id, section }, async (data) => {
+    await wsAction("section", { id, section, name: data.get("name") || "", sort: data.get("sort"), unread_first: data.has("unread_first") });
     await refresh();
   });
 
   async function sectionMenu(target) {
-    const id = Number(target.dataset.section?.slice("custom-".length));
-    const root = await dialogView("section-menu", { target: id });
+    const key = target.dataset.section;
+    const id = key.startsWith("custom-") ? Number(key.slice("custom-".length)) : 0;
+    const root = await sectionForm(id, id ? "" : key);
     if (!root) return;
-    $(".form-stack", root).onclick = async (event) => {
+    $("form", root).onclick = async (event) => {
       const action = event.target.closest("[data-setting]")?.dataset.setting;
       try {
-        if (action === "rename") await sectionForm(id);
-        else if (action === "up" || action === "down") {
+        if (action === "up" || action === "down") {
           await wsAction("section-order", { id, direction: action === "up" ? -1 : 1 });
           await refresh();
           dialog.close();
@@ -427,8 +457,12 @@ export function createPanels(ui) {
     panel.onchange = async (event) => {
       const field = event.target;
       if (field.name === "expiry") {
-        field.form.elements.expires.disabled = field.value !== "custom";
-        field.form.elements.expires.required = field.value === "custom";
+        const { expires, snooze } = field.form.elements;
+        expires.disabled = field.value !== "custom";
+        expires.required = !expires.disabled;
+        expires.closest("label").hidden = expires.disabled;
+        snooze.disabled = field.value === "0";
+        if (snooze.disabled) snooze.checked = false;
       }
       if ("avatarUpload" in field.dataset && field.files[0]) {
         try {
@@ -444,6 +478,7 @@ export function createPanels(ui) {
       event.preventDefault();
       const which = form.dataset.account;
       const data = Object.fromEntries(new FormData(form));
+      if (data.bio) data.bio = data.bio.replace(/\r\n/g, "\n");
       for (const input of form.querySelectorAll("input[type=checkbox]")) data[input.name] = input.checked;
       if (which === "status")
         data.until = data.expiry === "custom" ? Math.round(new Date(data.expires).getTime() / 1000) :
@@ -677,7 +712,7 @@ export function createPanels(ui) {
       analytics: () => analytics(),
       "channel-analytics": () => analytics("channel"),
       preferences: () => preferences(),
-      status: () => preferences("profile").then(() => $("[data-account=status] input", panel)?.focus()),
+      status: () => preferences("status"),
       settings: () => settings(),
       "workspace-integrations": () => settings("apps"),
       bots: () => bots(),

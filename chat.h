@@ -23,6 +23,7 @@ typedef struct {
     bare_request *req;
     const Actor *actor;
     Id workspace, channel;
+    char workspace_key[11];
     const char *role;
 } Context;
 typedef struct {
@@ -72,6 +73,7 @@ bare_response *reply(bare_request *, Json *, int);
 bare_response *problem(bare_request *, int, const char *);
 bare_response *ok(bare_request *);
 bool context_open(Context *, bare_request *, bool);
+void workspace_url_key(sqlite3 *, Id, char [11]);
 bool channel_access(sqlite3 *, Id, Id, Id *, const char **);
 bool channel_manage(const Context *);
 bool admin(const Context *);

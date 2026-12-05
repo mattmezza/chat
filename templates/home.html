@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=6"></script>
+<script type="module" src="/assets/chat/app.js?v=7"></script>
 {{{reload}}}
 </head>
 <body>
@@ -33,22 +33,26 @@
     <div class="top-right">
         <span class="network" id="network" hidden><i class="icon i-wifi-off" aria-hidden="true"></i> Offline</span>
         <button class="icon-button mobile-search" type="button" data-do="search" aria-label="Search workspace"><i class="icon i-search" aria-hidden="true"></i></button>
-        <button class="icon-button top-button" data-do="theme" title="Toggle light and dark" aria-label="Toggle light and dark"><i class="icon i-moon" aria-hidden="true"></i></button>
         <button class="icon-button top-button" data-do="help" title="Workspace help" aria-label="Workspace help"><i class="icon i-circle-help" aria-hidden="true"></i></button>
         <button id="activity-button" class="icon-button activity-trigger" type="button" data-do="activity" title="Activity" aria-label="Activity"><i class="icon i-bell" aria-hidden="true"></i><span data-activity-count hidden></span></button>
         <div class="profile-wrap">
             <button class="top-profile" type="button" aria-label="Profile menu" @click="profile=!profile" :aria-expanded="profile ? 'true' : 'false'" id="profile-toggle"><span class="avatar lavender">·</span></button>
-            <div class="pop-menu align-right" x-cloak x-show="profile" @click.outside="profile=false" @click="profile=false">
-                <div class="pop-profile" id="profile-label"></div>
-                <button data-do="own-profile"><i class="icon i-users" aria-hidden="true"></i> View my profile</button>
-                <button data-do="status"><i class="icon i-smile" aria-hidden="true"></i> Set status and availability</button>
-                <button data-do="preferences"><i class="icon i-settings" aria-hidden="true"></i> Preferences</button>
-                <button data-do="theme" class="mobile-profile-action"><i class="icon i-moon" aria-hidden="true"></i> Switch appearance</button>
-                <button data-do="help" class="mobile-profile-action"><i class="icon i-circle-help" aria-hidden="true"></i> Help</button>
-                <button data-do="install"><i class="icon i-download" aria-hidden="true"></i> Install Chat</button>
-                <button data-do="scheduled"><i class="icon i-clock" aria-hidden="true"></i> Scheduled messages</button>
-                <button data-do="archived"><i class="icon i-folder-open" aria-hidden="true"></i> Archived conversations</button>
-                <button data-do="signout"><i class="icon i-log-out" aria-hidden="true"></i> Sign out</button>
+            <div class="pop-menu align-right account-menu" aria-label="Account actions" x-cloak x-show="profile" @click.outside="profile=false" @click="profile=false">
+                <div id="profile-label"></div>
+                <div class="account-menu-group">
+                    <button type="button" data-do="own-profile"><i class="icon i-users" aria-hidden="true"></i> View my profile</button>
+                    <button type="button" data-do="status"><i class="icon i-smile" aria-hidden="true"></i> Set status and availability</button>
+                    <button type="button" data-do="preferences"><i class="icon i-settings" aria-hidden="true"></i> Preferences</button>
+                </div>
+                <div class="account-menu-group">
+                    <button type="button" data-do="scheduled"><i class="icon i-clock" aria-hidden="true"></i> Scheduled messages</button>
+                    <button type="button" data-do="archived"><i class="icon i-folder-open" aria-hidden="true"></i> Archived conversations</button>
+                </div>
+                <div class="account-menu-group account-menu-footer">
+                    <button type="button" data-do="install"><i class="icon i-download" aria-hidden="true"></i> Install Chat</button>
+                    <button type="button" data-do="help" class="mobile-profile-action"><i class="icon i-circle-help" aria-hidden="true"></i> Help</button>
+                    <button type="button" data-do="signout"><i class="icon i-log-out" aria-hidden="true"></i> Sign out</button>
+                </div>
             </div>
         </div>
     </div>
@@ -77,7 +81,7 @@
                 <button class="sidebar-recent" type="button" data-do="recent" aria-haspopup="dialog"><i class="icon i-clock" aria-hidden="true"></i> Recent chats</button>
                 <button data-do="threads"><i class="icon i-messages-square" aria-hidden="true"></i> Threads</button>
                 <button data-do="people"><i class="icon i-users" aria-hidden="true"></i> People</button>
-                <button data-do="channels"><i class="icon i-hash" aria-hidden="true"></i> Browse channels</button>
+                <button data-do="channels"><i class="icon i-hash" aria-hidden="true"></i> Channels</button>
             </div>
             <div class="sidebar-groups" id="sidebar-groups"><span class="loading-label">Loading conversations…</span></div>
         </div>
@@ -103,15 +107,7 @@
                 <p class="timezone-notice" id="timezone-notice" aria-live="polite" hidden></p>
                 <form id="composer" class="composer">
                     <div id="composer-context" class="composer-context" hidden><span></span><button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel"><i class="icon i-x" aria-hidden="true"></i></button></div>
-                    <div class="composer-format">
-                        <button type="button" class="icon-button" data-format="bold" title="Bold" aria-label="Bold"><i class="icon i-bold" aria-hidden="true"></i></button>
-                        <button type="button" class="icon-button" data-format="italic" title="Italic" aria-label="Italic"><i class="icon i-italic" aria-hidden="true"></i></button>
-                        <button type="button" class="icon-button" data-format="strike" title="Strikethrough" aria-label="Strikethrough"><i class="icon i-strikethrough" aria-hidden="true"></i></button>
-                        <span></span>
-                        <button type="button" class="icon-button" data-format="link" title="Add a link" aria-label="Add a link"><i class="icon i-link" aria-hidden="true"></i></button>
-                        <button type="button" class="icon-button" data-format="list" title="Bulleted list" aria-label="Bulleted list"><i class="icon i-list" aria-hidden="true"></i></button>
-                        <button type="button" class="icon-button" data-format="code" title="Inline code" aria-label="Inline code"><i class="icon i-code-xml" aria-hidden="true"></i></button>
-                    </div>
+                    {{>composer_format}}
                     <textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea>
                     <div class="composer-actions">
                         <div class="composer-options">
@@ -155,6 +151,15 @@
         <button type="button" class="secondary" data-schedule-preset="monday" aria-pressed="false"></button>
     </div>
     <label>Send at<input type="datetime-local" name="send_at" required data-focus></label>
+</template>
+<template id="template-snooze-fields">
+    <p>Pause push notifications and email digests. You can still read everything in Activity.</p>
+    <label>Snooze for<select name="duration" data-focus>
+        <option value="1800">30 minutes</option><option value="3600">1 hour</option>
+        <option value="14400">4 hours</option><option value="86400">One day</option>
+        <option value="604800">One week</option><option value="custom">Until a custom date and time</option>
+    </select></label>
+    <label hidden>Resume at<input type="datetime-local" name="until" disabled></label>
 </template>
 <template id="template-confirm"><p></p></template>
 <template id="template-link-fields">
@@ -204,17 +209,18 @@
 <template id="template-thread">
     <div id="thread-timeline"></div>
     <section class="scheduled-inline" id="thread-scheduled" aria-label="Scheduled replies" hidden></section>
-    <form class="thread-compose" id="thread-form">
-        <div class="composer-format">
-            <button type="button" class="icon-button" data-format="bold" aria-label="Bold"><i class="icon i-bold" aria-hidden="true"></i></button>
-            <button type="button" class="icon-button" data-format="italic" aria-label="Italic"><i class="icon i-italic" aria-hidden="true"></i></button>
-            <button type="button" class="icon-button" data-format="code" aria-label="Inline code"><i class="icon i-code-xml" aria-hidden="true"></i></button>
-        </div>
+    <form class="composer thread-compose" id="thread-form">
+        {{>composer_format}}
         <textarea name="body" rows="2" aria-label="Reply in thread" placeholder="Reply…" required maxlength="32000"></textarea>
-        <div class="send-options">
-            <button type="button" class="icon-button" data-do="emoji" aria-label="Add emoji to reply" title="Add emoji"><i class="icon i-smile" aria-hidden="true"></i></button>
-            <button class="send-button" type="submit" aria-label="Send reply"><i class="icon i-send" aria-hidden="true"></i></button>
-            <button type="button" class="icon-button" data-do="schedule-reply" aria-label="Schedule reply"><i class="icon i-clock" aria-hidden="true"></i></button>
+        <div class="composer-actions">
+            <div class="composer-options">
+                <button type="button" class="icon-button formatting-toggle" data-do="toggle-format" aria-label="Toggle formatting toolbar" title="Toggle formatting toolbar"><i class="icon i-bold" aria-hidden="true"></i></button>
+                <button type="button" class="icon-button" data-do="emoji" aria-label="Add emoji to reply" title="Add emoji"><i class="icon i-smile" aria-hidden="true"></i></button>
+            </div>
+            <div class="send-options">
+                <button class="send-button" type="submit" aria-label="Send reply"><i class="icon i-send" aria-hidden="true"></i></button>
+                <button type="button" class="icon-button schedule-button" data-do="schedule-reply" aria-label="Schedule reply"><i class="icon i-clock" aria-hidden="true"></i></button>
+            </div>
         </div>
     </form>
 </template>

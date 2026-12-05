@@ -274,6 +274,7 @@ Json *activity_rows(sqlite3 *db, Id user, Id before, Id after, bool unread, Id l
         "coalesce(msg.thread_id,0) thread_id,coalesce(msg.original_author,nullif(u.display_name,''),u.name,'Chat') author,"
         "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE '#'||c.name END conversation,"
         "(SELECT name FROM workspaces WHERE id=c.workspace_id) workspace,"
+        "(SELECT url_key FROM workspaces WHERE id=c.workspace_id) workspace_key,c.kind,c.name slug,"
         "substr(msg.body,1,240) preview,u.id avatar_user,u.avatar_version,u.color,u.initials "
         "%s AND a.id<?2 AND a.id>?3 AND (?4=0 OR a.read_at IS NULL) ORDER BY a.id DESC LIMIT ?5",
         activity_join);
@@ -313,24 +314,44 @@ bare_response *activity_feed(bare_request *r)
     bool unread=!strcmp(query(r,"unread"),"1");
     Id cursor=integer(query(r,"before"));
     Json *list=activity_rows(c.db,c.actor->id,cursor,0,unread,41);
+    bool fragment=!strcmp(query(r,"fragment"),"1");
+    Json *me=fragment && !cursor ? account_profile(c.db,c.actor->id) : NULL;
     sqlite3_close(c.db);
-    if (strcmp(query(r,"fragment"),"1")) return reply(r,list,200);
+    if (!fragment) return reply(r,list,200);
     Buffer b={0};
     size_t count=json_object_array_length(list);
     if (!cursor) {
+        Id until=val(me,"snoozed_until");
+        bool snoozed=until>(Id)time(NULL);
         buf(&b,"<div class=\"wide-page\"><header class=\"panel-heading activity-heading\"><div><h1 tabindex=\"-1\">Activity</h1>"
-            "<p>Mentions, direct messages, and conversations you follow.</p></div>"
-            "<button class=\"secondary\" data-activity-read=\"0\">Mark all as read</button></header>"
-            "<div class=\"feature-filter\"><button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"0\">All activity</button>"
+            "<p>Mentions, direct messages, and conversations you follow.</p></div><div class=\"activity-actions\">"
+            "<button type=\"button\" class=\"secondary\" data-activity-snooze%s>"
+            "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>%s</button>"
+            "<button class=\"secondary\" data-activity-read=\"0\">Mark all as read</button></div></header>",
+            snoozed?" data-snoozed":"",snoozed?"bell":"clock",snoozed?"Resume notifications":"Snooze notifications");
+        if (snoozed) buf(&b,"<div class=\"activity-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i>"
+            "<span>Push and email are snoozed until <time data-local-time=\"%lld\" data-clock></time>.</span></div>",until);
+        buf(&b,"<div class=\"feature-filter\"><button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"0\">All activity</button>"
             "<button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"1\">Unread</button></div><div class=\"feature-list\">",
             unread?"false":"true", unread?"true":"false");
     }
     for (size_t i=0;i<count && i<40;i++) {
         Json *p=json_object_array_get_idx(list,i);
-        buf(&b,"<article class=\"activity-row%s\"><a href=\"/?w=%lld&amp;c=%lld&amp;m=%lld&amp;t=%lld\" "
-            "data-activity-id=\"%lld\" data-workspace=\"%lld\" data-chat=\"%lld\" data-result=\"%lld\" data-thread=\"%lld\">",
-            val(p,"read_at")?"":" unread",val(p,"workspace_id"),val(p,"channel_id"),val(p,"message_id"),
-            val(p,"thread_id"),val(p,"id"),val(p,"workspace_id"),val(p,"channel_id"),val(p,"message_id"),val(p,"thread_id"));
+        buf(&b,"<article class=\"activity-row%s\"><a href=\"",val(p,"read_at")?"":" unread");
+#ifdef APP_HTML
+        view_conversation_url(&b,str(p,"workspace_key"),str(p,"kind"),val(p,"channel_id"),str(p,"slug"));
+#else
+        buf(&b,"/?w=%lld&amp;c=%lld",val(p,"workspace_id"),val(p,"channel_id"));
+#endif
+        buf(&b,"%sm=%lld&amp;t=%lld\" data-activity-id=\"%lld\" data-workspace=\"%lld\" data-chat=\"%lld\" "
+            "data-result=\"%lld\" data-thread=\"%lld\">",
+#ifdef APP_HTML
+            "?",
+#else
+            "&amp;",
+#endif
+            val(p,"message_id"),val(p,"thread_id"),val(p,"id"),val(p,"workspace_id"),val(p,"channel_id"),
+            val(p,"message_id"),val(p,"thread_id"));
 #ifdef APP_HTML
         view_avatar(&b,p,NULL);
 #endif
@@ -349,6 +370,7 @@ bare_response *activity_feed(bare_request *r)
     if (!count && !cursor) buf(&b,"<p class=\"feature-empty\">%s</p>",
         unread?"You’re all caught up.":"New activity will appear here.");
     if (!cursor) buf(&b,"</div></div>");
+    json_object_put(me);
     json_object_put(list);
     return html(r,&b,200);
 }
@@ -431,22 +453,42 @@ bare_response *mention_picker(bare_request *r)
 }
 
 #ifdef APP_HTML
+static void profile_actions(Buffer *b, bool self, bool direct, Id id)
+{
+    if (self) view_button(b,"data-do","edit-own-profile","primary","square-pen","Edit profile");
+    else if (direct) {
+        buf(b,"<button type=\"button\" class=\"primary\" data-do=\"message-author\" data-user=\"%lld\">",id);
+        view_icon(b,"messages-square");
+        buf(b," Message</button>");
+    }
+}
+
+static void profile_detail(Buffer *b, const char *icon, const char *label, const char *value)
+{
+    if (!*value) return;
+    buf(b,"<div><dt>"); view_icon(b,icon); buf(b,"%s</dt><dd>",label);
+    escape(b,value); buf(b,"</dd></div>");
+}
+
 bare_response *contact_profile(bare_request *r)
 {
     Context c;
     if (!context_open(&c,r,false)) return problem(r,404,"Profile unavailable.");
-    Id id=integer(param(r,"user"));
+    const char *subject=param(r,"user");
+    Id id=integer(subject);
     const bool guest=!strcmp(c.role,"guest");
     Json *list=rows(c.db,"SELECT u.id,u.name,u.display_name,u.job_title,u.initials,u.color,u.avatar_version,"
-        "u.presence,u.status_emoji,u.status_text,u.status_until,m.seen,m.role FROM users u "
-        "JOIN members m ON m.user_id=u.id WHERE m.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,
-        "iiii",c.workspace,id,(Id)guest,c.actor->id);
+        "u.profile_key,u.pronouns,u.location,u.bio,u.timezone,u.presence,u.status_emoji,u.status_text,u.status_until,m.seen,m.role FROM users u "
+        "JOIN members m ON m.user_id=u.id WHERE m.workspace_id=?1 AND u.id=CASE WHEN ?2>0 THEN ?2 ELSE "
+        "(SELECT id FROM users WHERE profile_key=?5 AND profile_key<>'') END AND " VISIBLE_CONTACT,
+        "iiiis",c.workspace,id,(Id)guest,c.actor->id,subject);
     Json *person=view_row(list,0);
     if (!person) {
         sqlite3_close(c.db);
         json_object_put(list);
         return problem(r,404,"Profile unavailable.");
     }
+    id=val(person,"id");
     bool self=id==c.actor->id;
     bool restricted=guest || !strcmp(str(person,"role"),"guest");
     bool direct=!restricted || number(c.db,
@@ -458,43 +500,76 @@ bare_response *contact_profile(bare_request *r)
     Buffer b={0};
     bool screen = !strcmp(query(r,"screen"),"1");
     const char *display=str(person,"display_name"), *name=str(person,"name");
+    const char *presence=person_presence(person,"seen");
+    const char *availability=!strcmp(presence,"online")?"Online":!strcmp(presence,"away")?"Away":
+        !strcmp(presence,"busy")?"Busy":"Offline";
+    Id until=val(person,"status_until");
+    const char *emoji=str(person,"status_emoji"), *status=str(person,"status_text");
+    bool custom=(!until || until>(Id)time(NULL)) && (*emoji || *status);
     if (screen) {
-        buf(&b, "<div class=\"wide-page profile-page\"><a href=\"/?w=%lld&amp;view=people\" class=\"profile-directory-link\" "
-                "data-do=\"people\">", c.workspace);
+        buf(&b, "<div class=\"wide-page profile-page\" data-profile-key=\"%s\"><a href=\"/app/%s/people\" "
+                "class=\"profile-directory-link\" data-do=\"people\">", str(person,"profile_key"),c.workspace_key);
         view_icon(&b,"arrow-left");
-        buf(&b, " People</a>");
+        buf(&b," People</a><article class=\"profile-hero\"><div class=\"profile-cover\" aria-hidden=\"true\"></div>"
+            "<div class=\"profile-hero-content\"><div class=\"profile-action-row\">");
+        view_avatar(&b,person,presence);
+        profile_actions(&b,self,direct,id);
+        bool alias=*display && strcmp(display,name);
+        const char *title=str(person,"job_title");
+        buf(&b,"</div><h1 tabindex=\"-1\">"); escape(&b,alias?display:name); buf(&b,"</h1>");
+        if (alias || *title) {
+            buf(&b,"<p class=\"profile-job\">");
+            if (alias) escape(&b,name);
+            if (alias && *title) buf(&b," · ");
+            escape(&b,title); buf(&b,"</p>");
+        }
+        buf(&b,"<div class=\"profile-availability\"><span class=\"profile-presence %s\">%s</span>",presence,availability);
+        if (custom) {
+            buf(&b,"<span class=\"profile-current-status\">"); escape(&b,emoji);
+            if (*emoji && *status) buf(&b," ");
+            escape(&b,status); buf(&b,"</span>");
+        }
+        buf(&b,"</div></div></article><div class=\"profile-details-grid\">");
+        const char *bio=str(person,"bio");
+        if (*bio) {
+            buf(&b,"<section class=\"profile-detail-card profile-about\"><h2>About</h2><p>");
+            escape(&b,bio); buf(&b,"</p></section>");
+        }
+        buf(&b,"<section class=\"profile-detail-card\"><h2>Details</h2><dl>");
+        profile_detail(&b,"users","Pronouns",str(person,"pronouns"));
+        profile_detail(&b,"globe","Location",str(person,"location"));
+        const char *zone=str(person,"timezone");
+        if (*zone) {
+            buf(&b,"<div><dt>"); view_icon(&b,"clock"); buf(&b,"Local time</dt><dd><time data-profile-zone=\"");
+            escape(&b,zone); buf(&b,"\">"); escape(&b,zone); buf(&b,"</time></dd></div>");
+        }
+        const char *role=str(person,"role");
+        profile_detail(&b,"users","Workspace role",!strcmp(role,"owner")?"Owner":!strcmp(role,"admin")?"Admin":
+            !strcmp(role,"guest")?"Guest":"Member");
+        buf(&b,"</dl></section></div></div>");
+        json_object_put(list);
+        return html(r,&b,200);
     }
     buf(&b,"<section class=\"contact-card\"><div class=\"contact-identity\">");
-    const char *presence=person_presence(person,"seen");
     view_avatar(&b,person,presence);
-    buf(&b, screen ? "<div><h1 tabindex=\"-1\">" : "<div><h3>");
+    buf(&b,"<div><h3>");
     escape(&b,*display ? display : name);
-    buf(&b, screen ? "</h1>" : "</h3>");
+    buf(&b,"</h3>");
     if (*display && strcmp(display,name)) {
         buf(&b,"<p>"); escape(&b,name); buf(&b,"</p>");
     }
     if (*str(person,"job_title")) {
         buf(&b,"<p>"); escape(&b,str(person,"job_title")); buf(&b,"</p>");
     }
-    buf(&b,"<small class=\"contact-presence\">%s</small></div></div>",
-        !strcmp(presence,"online")?"Online":!strcmp(presence,"away")?"Away":!strcmp(presence,"busy")?"Busy":"Offline");
-    Id until=val(person,"status_until");
-    const char *emoji=str(person,"status_emoji"), *status=str(person,"status_text");
-    if ((!until || until>(Id)time(NULL)) && (*emoji || *status)) {
+    buf(&b,"<small class=\"contact-presence\">%s</small></div></div>",availability);
+    if (custom) {
         buf(&b,"<p class=\"contact-status\">");
         escape(&b,emoji); buf(&b," "); escape(&b,status); buf(&b,"</p>");
     }
-    if (self || direct || !screen) {
-        buf(&b,"<div class=\"preference-actions\">");
-        if (!screen)
-            buf(&b,"<a class=\"secondary\" href=\"/?w=%lld&amp;view=profile&amp;user=%lld\" "
-                   "data-do=\"profile\" data-user=\"%lld\">View profile</a>",c.workspace,id,id);
-        if (self) view_button(&b,"data-do","edit-own-profile","primary","edit","Edit profile");
-        else if (direct)
-            buf(&b,"<button type=\"button\" class=\"primary\" data-do=\"message-author\" data-user=\"%lld\">Message</button>",id);
-        buf(&b,"</div>");
-    }
-    buf(&b,screen ? "</section></div>" : "</section>");
+    buf(&b,"<div class=\"preference-actions\"><a class=\"secondary\" href=\"/app/%s/profile/%s\" "
+           "data-do=\"profile\" data-user=\"%lld\">View profile</a>",c.workspace_key,str(person,"profile_key"),id);
+    profile_actions(&b,self,direct,id);
+    buf(&b,"</div></section>");
     json_object_put(list);
     return html(r,&b,200);
 }

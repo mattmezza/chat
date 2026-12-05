@@ -8,7 +8,7 @@
 #define MEMBER_PAGE 40
 
 static const char *const member_query =
-    "SELECT u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.display_name,u.job_title,u.status_emoji,u.status_text,u.status_until,m.role,m.seen,"
+    "SELECT u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.display_name,u.job_title,u.profile_key,u.status_emoji,u.status_text,u.status_until,m.role,m.seen,"
     "CASE WHEN ?7='permissions' THEN u.email ELSE '' END email,coalesce(cm.manager,0) manager "
     "FROM members m JOIN users u ON u.id=m.user_id "
     "LEFT JOIN channel_members cm ON cm.channel_id=?5 AND cm.user_id=u.id "

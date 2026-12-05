@@ -110,16 +110,17 @@ static bare_response *render_page(bare_request *r, const char *view, bare_html_f
 }
 #endif
 
-static const char *login_redirect(bare_request *r, bare_str query)
+static const char *login_redirect(bare_request *r, const char *page)
 {
-    if (!query.len) return "/login";
-    static const char prefix[] = "/login?next=%2F%3F", hex[] = "0123456789ABCDEF";
-    char *url = bare_request_alloc(r, sizeof(prefix) + 3 * query.len);
+    if (!strcmp(page, "/")) return "/login";
+    static const char prefix[] = "/login?next=", hex[] = "0123456789ABCDEF";
+    size_t len = strlen(page);
+    char *url = bare_request_alloc(r, sizeof(prefix) + 3 * len);
     if (!url) return "/login";
     memcpy(url, prefix, sizeof(prefix) - 1);
     char *end = url + sizeof(prefix) - 1;
-    for (size_t i = 0; i < query.len; i++) {
-        unsigned char c = (unsigned char)query.data[i];
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)page[i];
         *end++ = '%';
         *end++ = hex[c >> 4];
         *end++ = hex[c & 15];
@@ -130,23 +131,37 @@ static const char *login_redirect(bare_request *r, bare_str query)
 
 bare_response *home(bare_request *r)
 {
+    const char *key = param(r, "key");
+    if (*key && (strlen(key) != 10 || strspn(key, "0123456789abcdef") != 10))
+        return problem(r, 404, "Workspace unavailable.");
     if (chat_authorize(r, BARE_SESSION) != BARE_OK) {
         bare_str query = bare_request_query(r);
         if (query.len > 2048 || (query.len && (memchr(query.data, '\n', query.len) || memchr(query.data, '\r', query.len) ||
             memchr(query.data, '\\', query.len))))
             query.len = 0;
+        bare_str path = bare_request_path(r);
+        char page[2306] = "/";
+        if (path.len <= 256)
+            snprintf(page, sizeof(page), "%.*s%s%.*s", (int)path.len, path.data, query.len ? "?" : "",
+                     (int)query.len, query.data ? query.data : "");
         if (!enabled("CHAT_DEMO"))
-            return bare_redirect(r, login_redirect(r, query));
+            return bare_redirect(r, login_redirect(r, page));
         sqlite3 *db = chat_db(bare_request_app_context(r));
         Id demo = number(db, "SELECT id FROM users WHERE email='maya@studio.example' AND password IS NULL", "");
-        char page[2051] = "/";
-        if (query.len) snprintf(page, sizeof(page), "/?%.*s", (int)query.len, query.data);
-        bare_response *out = demo ? session(r, db, demo, page) : bare_redirect(r, login_redirect(r, query));
+        bare_response *out = demo ? session(r, db, demo, page) : bare_redirect(r, login_redirect(r, page));
         sqlite3_close(db);
         return out;
     }
     const Actor *a = bare_request_actor(r);
 #ifdef APP_HTML
+    if (*key) {
+        sqlite3 *db = chat_db(bare_request_app_context(r));
+        if (!db) return problem(r, 503, "Workspace unavailable.");
+        bool member = number(db, "SELECT 1 FROM workspaces w JOIN members m ON m.workspace_id=w.id "
+            "WHERE w.url_key=? AND w.url_key<>'' AND m.user_id=?", "si", key, a->id);
+        sqlite3_close(db);
+        if (!member) return problem(r, 404, "Workspace unavailable.");
+    }
     bare_html_field fields[] = {
         {.name = "csrf", .value = {a->csrf, 64}},
         {.name = "reload", .trusted_html = true},

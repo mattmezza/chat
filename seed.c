@@ -63,10 +63,26 @@ bare_status chat_seed(const app_state *app)
         "INSERT INTO audit(workspace_id,actor,action,detail) VALUES"
         "(1,1,'workspace.created','Studio "
         "North'),(1,1,'channel.created','design-team'),(1,1,'group.created','design');";
+    const char profiles[] =
+        "UPDATE users SET profile_key='maya' WHERE id=1;"
+        "UPDATE users SET job_title=CASE id WHEN 1 THEN 'Founder' WHEN 2 THEN 'Design Lead' WHEN 3 THEN 'Product Designer' "
+        " WHEN 4 THEN 'Design Engineer' WHEN 5 THEN 'Product Manager' ELSE 'Software Engineer' END,"
+        "pronouns=CASE WHEN id IN (1,2,4,5) THEN 'she/her' WHEN id=3 THEN 'they/them' ELSE 'he/him' END,"
+        "location=CASE id WHEN 1 THEN 'Zurich, Switzerland' WHEN 2 THEN 'London, UK' WHEN 3 THEN 'Brooklyn, NY' "
+        " WHEN 4 THEN 'Berlin, Germany' WHEN 5 THEN 'Toronto, Canada' ELSE 'Portland, OR' END,"
+        "timezone=CASE id WHEN 1 THEN 'Europe/Zurich' WHEN 2 THEN 'Europe/London' WHEN 3 THEN 'America/New_York' "
+        " WHEN 4 THEN 'Europe/Berlin' WHEN 5 THEN 'America/Toronto' ELSE 'America/Los_Angeles' END,"
+        "bio=CASE id WHEN 1 THEN 'I started Studio North to make everyday tools feel a little more human. Talk to me about early ideas and good coffee.'"
+        " WHEN 2 THEN 'I lead the design reviews and keep our component library in good shape. Send me a sketch if you want a second pair of eyes.'"
+        " WHEN 3 THEN 'I work on onboarding and empty states. Outside work I collect old typography books and take long walks.'"
+        " WHEN 4 THEN 'I turn product ideas into prototypes and help make the details work on small screens.'"
+        " WHEN 5 THEN 'I work with design and engineering to decide what we build next. Ask me about the roadmap or customer interviews.'"
+        " ELSE 'I look after builds, previews, and releases. I’m usually happy to pair on a stubborn bug.' END;";
     const char preview[] = "🔭  ONBOARDING EXPLORATIONS\n\n☐ First-run experience\n☐ Mobile empty states\n☐ "
                            "Signup copy\n\nStudio North · Design team\n";
     bool result =
         sqlite3_exec(db, fixture, NULL, NULL, NULL) == SQLITE_OK &&
+        sqlite3_exec(db, profiles, NULL, NULL, NULL) == SQLITE_OK &&
         run_sql(db, "INSERT INTO files(message_id,user_id,name,mime,size,data) VALUES(1,2,?,'text/plain',?,?)",
                 "sib", "Onboarding exploration notes.txt", (Id)(sizeof(preview) - 1),
                 ((bare_str){preview, sizeof(preview) - 1})) &&

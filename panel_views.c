@@ -143,8 +143,8 @@ static void person_button(Buffer *b, const Context *c, Json *p, const char *acti
     const Id id = val(p,"id");
     bool profile = !strcmp(action,"person");
     if (profile)
-        buf(b, "<a class=\"people-row\" href=\"/?w=%lld&amp;view=profile&amp;user=%lld\" data-do=\"profile\" "
-               "data-user=\"%lld\" data-person=\"%lld\" data-name=\"", c->workspace,id,id,id);
+        buf(b, "<a class=\"people-row\" href=\"/app/%s/profile/%s\" data-do=\"profile\" "
+               "data-user=\"%lld\" data-person=\"%lld\" data-name=\"", c->workspace_key,str(p,"profile_key"),id,id);
     else
         buf(b, "<button class=\"people-row\" type=\"button\" data-%s=\"%lld\" data-name=\"", action,id);
     escape(b, str(p, "name"));
@@ -689,8 +689,9 @@ bare_response *view_channel_directory(bare_request *r)
         Json *row = view_row(list,i);
         Id id = val(row,"id");
         bool private = !strcmp(str(row,"kind"),"private");
-        buf(&b,"<a class=\"people-row channel-directory-row\" href=\"/?w=%lld&amp;c=%lld\" data-channel=\"%lld\">"
-            "<span class=\"directory-channel-icon\">",c.workspace,id,id);
+        buf(&b,"<a class=\"people-row channel-directory-row\" href=\"");
+        view_conversation_url(&b,c.workspace_key,str(row,"kind"),id,str(row,"name"));
+        buf(&b,"\" data-channel=\"%lld\"><span class=\"directory-channel-icon\">",id);
         view_icon(&b,private?"lock":"hash");
         buf(&b,"</span><span><b>");
         escape(&b,str(row,"name"));
@@ -716,7 +717,7 @@ bare_response *view_panel(bare_request *r)
     if (!strcmp(view,"people") || !strcmp(view,"channels")) {
         bool channels = !strcmp(view,"channels");
         buf(&b,"<div class=\"wide-page directory-page %s-directory\">",view);
-        view_page(&b,channels ? "Browse channels" : "People",
+        view_page(&b,channels ? "Channels" : "People",
             channels && strcmp(c.role,"guest") ?
             "<button type=\"button\" class=\"primary\" data-do=\"new-channel\"><i class=\"icon i-plus\" aria-hidden=\"true\"></i> Create channel</button>" : NULL);
         buf(&b, "<div class=\"directory-card\">");
@@ -840,7 +841,8 @@ static void channel_options(Buffer *b, Context *c, bool optional)
     json_object_put(channels);
 }
 
-static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, Id channel, Json *section)
+static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, Id channel, Json *section,
+                            const char *builtin)
 {
     if (!strcmp(view, "move-channel")) {
         dialog_form(b, "Move conversation");
@@ -860,23 +862,29 @@ static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, 
         json_object_put(sections);
         buf(b, "</select></label>");
         dialog_submit(b, "Move");
-    } else if (!strcmp(view, "section-menu")) {
-        dialog_head(b, str(section, "name"), NULL);
-        Id pos = val(section, "position");
-        buf(b, "<div class=\"form-stack\">");
-        view_button(b, "data-setting", "rename", "secondary", "square-pen", "Rename section");
-        if (number(c->db, "SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? AND (position,id)<(?,?) LIMIT 1",
-                   "iiii", c->workspace, c->actor->id, pos, target))
-            view_button(b, "data-setting", "up", "secondary", "arrow-up-right", "Move up");
-        if (number(c->db, "SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? AND (position,id)>(?,?) LIMIT 1",
-                   "iiii", c->workspace, c->actor->id, pos, target))
-            view_button(b, "data-setting", "down", "secondary", "arrow-down", "Move down");
-        view_button(b, "data-setting", "delete", "danger-button", "trash", "Delete section");
-        buf(b, "</div>");
     } else {
-        dialog_form(b, target ? "Rename section" : "Create section");
-        field(b, "name", "Section name", str(section, "name"), "required maxlength=\"50\" data-focus");
-        dialog_submit(b, target ? "Save name" : "Create section");
+        dialog_form(b, *builtin ? (!strcmp(builtin,"channels") ? "Channel section options" : "Direct message section options") :
+            target ? "Edit section" : "Create section");
+        if (!*builtin) field(b, "name", "Section name", str(section, "name"), "required maxlength=\"50\" data-focus");
+        buf(b,"<label>Sort conversations<select name=\"sort\">");
+        const char *keys[]={"default","alphabetical","recent","oldest"};
+        const char *labels[]={"Default order","Alphabetical","Most recent activity first","Oldest activity first"};
+        for (size_t i=0;i<4;i++) view_option(b,keys[i],labels[i],!strcmp(str(section,"sort"),keys[i]));
+        buf(b,"</select></label><label class=\"preference-check\"><input type=\"checkbox\" name=\"unread_first\"%s>"
+            "<span>Keep unread conversations at the top</span></label>",flag(section,"unread_first")?" checked":"");
+        if (target) {
+            Id pos = val(section,"position");
+            buf(b,"<div class=\"section-management\">");
+            if (number(c->db,"SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? AND (position,id)<(?,?) LIMIT 1",
+                       "iiii",c->workspace,c->actor->id,pos,target))
+                view_button(b,"data-setting","up","secondary","arrow-up-right","Move up");
+            if (number(c->db,"SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? AND (position,id)>(?,?) LIMIT 1",
+                       "iiii",c->workspace,c->actor->id,pos,target))
+                view_button(b,"data-setting","down","secondary","arrow-down","Move down");
+            view_button(b,"data-setting","delete","danger-button","trash","Delete section");
+            buf(b,"</div>");
+        }
+        dialog_submit(b, target || *builtin ? "Save section" : "Create section");
     }
 }
 
@@ -959,14 +967,22 @@ bare_response *view_dialog(bare_request *r)
             view_browser(&b, &c, "group", target, "Search members");
         } else status = 404;
     } else if (!strcmp(view, "section-form") || !strcmp(view, "section-menu") || !strcmp(view, "move-channel")) {
+        const char *builtin=query(r,"section");
         if (target) {
-            Json *list = rows(c.db, "SELECT name,position FROM sections WHERE id=? AND workspace_id=? AND user_id=?",
+            Json *list = rows(c.db, "SELECT name,position,sort,unread_first FROM sections WHERE id=? AND workspace_id=? AND user_id=?",
                              "iii", target, c.workspace, c.actor->id);
             record = json_object_get(view_row(list, 0));
             json_object_put(list);
+        } else if (!strcmp(builtin,"channels") || !strcmp(builtin,"direct")) {
+            Json *list=rows(c.db,"SELECT sort,unread_first FROM sidebar_orders WHERE workspace_id=? AND user_id=? AND section=?",
+                "iis",c.workspace,c.actor->id,builtin);
+            record=json_object_get(view_row(list,0));
+            json_object_put(list);
+        } else {
+            builtin="";
         }
-        if ((target && !record) || (!target && !strcmp(view, "section-menu"))) status = 404;
-        else dialog_sections(&b, &c, view, target, channel, record);
+        if ((target && !record) || (!target && !*builtin && !strcmp(view, "section-menu"))) status = 404;
+        else dialog_sections(&b, &c, view, target, channel, record, builtin);
     } else if (channel_view || !strcmp(view, "new-channel")) {
         bool create = !strcmp(view, "new-channel"), edit = !strcmp(view, "edit-channel");
         if (!create) record = one(c.db, "SELECT kind,name,topic FROM channels WHERE id=?", channel);

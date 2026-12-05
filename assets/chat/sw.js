@@ -1,4 +1,5 @@
-const SHELL = "chat-shell-v6";
+const SHELL = "chat-shell-v7";
+const appPath = /^\/app\/[a-f0-9]{10}(?:\/|$)/;
 const files = [
   "/offline",
   "/manifest.webmanifest",
@@ -6,9 +7,10 @@ const files = [
   "/assets/htmx.js",
   "/assets/alpine.js",
   "/assets/chat/theme.js",
-  "/assets/chat/app.js?v=6",
+  "/assets/chat/app.js?v=7",
   "/assets/chat/layout.js",
-  "/assets/chat/panels.js?v=5",
+  "/assets/chat/panels.js?v=6",
+  "/assets/chat/navigation.js",
   "/assets/chat/account.js",
   "/assets/chat/emoji.js",
   "/assets/chat/emoji-catalog.json",
@@ -50,7 +52,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   if (
     request.mode === "navigate" &&
-    (url.pathname === "/" || url.pathname === "/login")
+    (url.pathname === "/" || url.pathname === "/login" || appPath.test(url.pathname))
   ) {
     event.respondWith(fetch(request).catch(() => caches.match("/offline")));
   } else if (files.includes(url.pathname + url.search)) {
@@ -78,19 +80,20 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(data.title || "Chat", {
       body: data.body || "You have unread activity.",
       icon: "/assets/chat/icon-192.png", badge: "/assets/chat/icon-192.png",
-      tag: "chat-activity", renotify: false,
+      tag: "chat-activity", renotify: false, data: { workspace: data.workspace },
     }),
     count && self.navigator.setAppBadge ? self.navigator.setAppBadge(count).catch(() => {}) : Promise.resolve(),
   ]));
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = new URL("/?view=activity", self.location.origin).href;
+  const workspace = event.notification.data?.workspace;
+  const url = new URL(/^[a-f0-9]{10}$/.test(workspace) ? `/app/${workspace}/activity` : "/?view=activity", self.location.origin).href;
   event.waitUntil((async () => {
     for (const client of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) {
       const existing = new URL(client.url);
-      if (existing.origin === self.location.origin && existing.pathname === "/") {
-        client.postMessage({ type: "chat-open-activity" });
+      if (existing.origin === self.location.origin && (existing.pathname === "/" || appPath.test(existing.pathname))) {
+        client.postMessage({ type: "chat-open-activity", workspace });
         return client.focus();
       }
     }

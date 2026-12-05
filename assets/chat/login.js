@@ -1,7 +1,9 @@
+import { returnLocation } from "/assets/chat/navigation.js";
+
 const form = document.querySelector("#login-form");
 const error = document.querySelector("#login-error");
 const requested = new URLSearchParams(location.search).get("next");
-const next = requested?.startsWith("/?") ? requested : "/";
+const next = returnLocation(requested);
 document.querySelector("a.login-sso")?.addEventListener("click", () => {
   try { sessionStorage.setItem("chat-signin-return", next); } catch {}
 });

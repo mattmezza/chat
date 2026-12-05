@@ -153,6 +153,24 @@ try {
     await row.locator('.reactions').getByText('👍🏽').waitFor(timeout);
     await message(member,'Browser message');
     await row.hover();
+    await row.getByRole('button',{name:'Reply in thread',exact:true}).click();
+    const thread=owner.locator('#thread-form');
+    const replyField=thread.locator('textarea');
+    await replyField.waitFor(timeout);
+    const initialHeight=await replyField.evaluate(el=>el.offsetHeight);
+    await replyField.fill('first\nsecond\nthird\nfourth\nfifth\nsixth');
+    assert.ok(await replyField.evaluate(el=>el.offsetHeight)>initialHeight);
+    assert.equal(await thread.locator('.composer-format button').count(),6);
+    await thread.getByRole('button',{name:'Toggle formatting toolbar'}).click();
+    await thread.locator('.composer-format').waitFor({state:'hidden'});
+    await owner.locator('#composer .composer-format').waitFor({state:'hidden'});
+    await thread.getByRole('button',{name:'Toggle formatting toolbar'}).click();
+    await thread.locator('.composer-format').waitFor(timeout);
+    await replyField.fill('');
+    assert.equal(await replyField.evaluate(el=>el.offsetHeight),initialHeight);
+    await openRole(owner,'Close details').click();
+    await openRole(owner,'Toggle channel details').click();
+    await row.hover();
     await row.getByRole('button',{name:'Quote message',exact:true}).click();
     await owner.locator('#composer-context').getByText('Quoting Browser Owner').waitFor(timeout);
     await post(owner,'Browser quote');
@@ -171,12 +189,20 @@ try {
     await owner.locator('#panel-page [data-result]').first().waitFor(timeout);
     await owner.keyboard.press('Escape');
     assert.equal(await owner.locator('#dialog').evaluate(dialog=>dialog.open),false);
-    await owner.locator('.top-right > [data-do=theme]').click();
-    assert.equal(await owner.locator('html').getAttribute('data-theme'),'dark');
+    assert.equal(await owner.locator('[data-do=theme]').count(),0);
+    await openRole(owner,'Profile menu').click();
+    await openRole(owner,'Preferences').click();
+    await owner.locator('[data-preference-tab=appearance]').click();
+    await owner.getByLabel('Color scheme').selectOption('dark');
+    await openRole(owner,'Save preferences').click();
+    await owner.waitForFunction(()=>document.documentElement.dataset.theme==='dark',{},timeout);
     await owner.reload();
-    await owner.locator('#message-body').waitFor(timeout);
+    await owner.getByLabel('Color scheme').waitFor(timeout);
     assert.equal(await owner.locator('html').getAttribute('data-theme'),'dark');
-    await owner.locator('.top-right > [data-do=theme]').click();
+    await owner.getByLabel('Color scheme').selectOption('light');
+    await openRole(owner,'Save preferences').click();
+    await owner.waitForFunction(()=>document.documentElement.dataset.theme==='light',{},timeout);
+    await owner.locator('.rail [data-do=chat]').click();
 
     await owner.locator('[data-do=new-channel]').first().click();
     await owner.getByLabel('Channel name').fill('browser-lab');
@@ -192,13 +218,25 @@ try {
     await owner.locator('#dialog').getByRole('button',{name:'Move',exact:true}).click();
     const custom=owner.locator('.side-section').filter({hasText:'Browser projects'});
     await custom.locator('.side-row').getByText('browser-lab',{exact:true}).waitFor(timeout);
+    await custom.getByRole('button',{name:'Toggle Browser projects'}).click();
+    await custom.locator('.side-row').waitFor({state:'hidden'});
+    await openRole(owner,'Browser projects').click();
+    await owner.getByLabel('Sort conversations').selectOption('alphabetical');
+    await owner.getByLabel('Keep unread conversations at the top').check();
+    await openRole(owner,'Save section').click();
+    await owner.getByRole('dialog',{name:'Edit section'}).waitFor({state:'hidden'});
+    await custom.getByRole('button',{name:'Toggle Browser projects'}).click();
+    await custom.locator('.side-row').waitFor(timeout);
+    const savedSection=(await json(owner,`/w/${ws}/state`)).sections.find(section=>section.name==='Browser projects');
+    assert.equal(savedSection.sort,'alphabetical');
+    assert.equal(savedSection.unread_first,1);
 
     await openRole(owner,'Insights').click();
     await owner.getByRole('heading',{name:'Workspace insights'}).waitFor(timeout);
     await openRole(owner,'Organization').click();
     await owner.getByRole('heading',{name:'Organization insights'}).waitFor(timeout);
     await owner.getByLabel('Time range').selectOption('7');
-    await owner.waitForURL(/scope=organization&days=7/);
+    await owner.waitForURL(/analytics\/organization\?days=7/);
     await owner.reload();
     await owner.getByRole('heading',{name:'Organization insights'}).waitFor(timeout);
     assert.equal(await owner.getByLabel('Time range').inputValue(),'7');
@@ -302,7 +340,7 @@ try {
     await owner.locator('#panel-page').getByRole('heading',{name:'New direct message'}).waitFor(timeout);
     assert.equal(await owner.locator('#dialog').evaluate(dialog=>dialog.open),false);
     assert.equal(await owner.locator('#conversation').isVisible(),false);
-    assert.equal(new URL(owner.url()).searchParams.get('view'),'dm');
+    assert.equal(new URL(owner.url()).pathname.split('/').at(-1),'dm');
     await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Member');
     await owner.locator('[data-pick]').getByText('Browser Member').click();
     await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Third');
@@ -311,7 +349,7 @@ try {
     await owner.getByRole('heading',{name:'Browser Member, Browser Third',level:1,exact:true}).waitFor(timeout);
     await post(owner,'Group history follows this conversation.');
     await message(owner,'Group history follows this conversation.');
-    const groupId=new URL(owner.url()).searchParams.get('c');
+    const groupId=new URL(owner.url()).pathname.split('/').at(-1);
     const closeDm=async()=>{
         const close=owner.locator('.drawer [data-do=hide-chat]');
         if(!await close.isVisible()) await owner.locator('#channel-title').click();
@@ -363,6 +401,8 @@ try {
     await owner.getByRole('heading',{name:'Browser Third',exact:true,level:1}).waitFor(timeout);
     if (process.env.CHAT_SCREENSHOTS) await owner.screenshot({path:'build/chat-profile.png'});
     const profileUrl=owner.url();
+    const workspaceKey=new URL(profileUrl).pathname.split('/')[2];
+    assert.match(profileUrl,/\/app\/[a-f0-9]{10}\/profile\/browser-third$/);
     await owner.reload();
     await owner.getByRole('heading',{name:'Browser Third',exact:true,level:1}).waitFor(timeout);
     await owner.goBack();
@@ -375,7 +415,7 @@ try {
     await signedOut.getByLabel('Password').fill('chat-browser-password');
     await openRole(signedOut,'Sign in').click();
     await signedOut.getByRole('heading',{name:'Browser Third',exact:true,level:1}).waitFor(timeout);
-    await openRole(owner,'Browse channels').click();
+    await openRole(owner,'Channels').click();
     await owner.getByLabel('Filter channels').selectOption('private');
     await owner.getByRole('searchbox',{name:'Search by channel name or topic'}).fill('group-browser');
     await owner.locator('#panel-page .channel-directory-row').getByText('group-browser').waitFor(timeout);
@@ -388,6 +428,7 @@ try {
     const second=(await json(owner,endpoint+'/workspace',{name:'Browser Second Workspace'})).id;
     await owner.goto(base+'/?w='+second);
     await owner.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
+    const secondKey=new URL(owner.url()).pathname.split('/')[2];
     const recent=owner.getByRole('dialog',{name:'Recent chats'});
     await openRole(owner,'Recent chats').click();
     await recent.getByRole('link',{name:/group-browser/}).waitFor(timeout);
@@ -405,10 +446,10 @@ try {
     await recent.getByRole('link',{name:/group-browser/}).click();
     await owner.getByRole('heading',{name:'group-browser',level:1}).waitFor(timeout);
     await recent.waitFor({state:'hidden'});
-    assert.equal(new URL(owner.url()).searchParams.get('w'),String(ws));
+    assert.equal(new URL(owner.url()).pathname.split('/')[2],workspaceKey);
     await openRole(owner,'Go back').click();
     await owner.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
-    assert.equal(new URL(owner.url()).searchParams.get('w'),String(second));
+    assert.equal(new URL(owner.url()).pathname.split('/')[2],secondKey);
     await openRole(owner,'Go forward').click();
     await owner.getByRole('heading',{name:'group-browser',level:1}).waitFor(timeout);
 
@@ -515,9 +556,23 @@ try {
             return check.width===16 && text.left-check.right<15 && text.right<=label.getBoundingClientRect().right;
         })
     ),true);
-    await owner.locator('[data-preference-tab=profile]').click();
+    await owner.locator('[data-preference-tab=status]').click();
     await owner.locator('[data-status-emoji="🎧"]').click();
+    await owner.getByLabel('Clear after').selectOption('604800');
+    await owner.getByLabel('Snooze notifications until my status clears').check();
     await openRole(owner,'Save status').click();
+    await owner.locator('#activity-button').click();
+    await openRole(owner,'Resume notifications').waitFor(timeout);
+    await openRole(owner,'Resume notifications').click();
+    await openRole(owner,'Snooze notifications').click();
+    await owner.getByLabel('Snooze for').selectOption('3600');
+    await openRole(owner,'Snooze').click();
+    await owner.locator('.activity-snoozed').waitFor(timeout);
+    await owner.reload();
+    await openRole(owner,'Resume notifications').click();
+    await openRole(owner,'Snooze notifications').waitFor(timeout);
+    await openRole(owner,'Profile menu').click();
+    await openRole(owner,'Set status and availability').click();
     await owner.locator('#profile-toggle .profile-status-badge').getByText('🎧').waitFor(timeout);
     await owner.locator('[data-preference-tab=advanced]').click();
     await owner.getByLabel('Show the formatting toolbar above message fields').uncheck();

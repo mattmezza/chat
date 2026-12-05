@@ -84,6 +84,10 @@ def run(base, database):
     owner.register("owner@example.test", "Owner One")
     root = owner.call("/state")
     ws = root["workspaces"][0]["id"]
+    workspace_key = root["workspaces"][0]["url_key"]
+    assert re.fullmatch(r"[a-f0-9]{10}",workspace_key)
+    assert b'meta name="csrf-token"' in owner.call(f"/app/{workspace_key}/preferences/appearance")
+    owner.call("/app/0000000000/people",code=404)
     endpoint = f"/w/{ws}"
     general = owner.call(endpoint+"/state")["channels"][0]["id"]
     private = owner.settings(ws,"channel",{"name":"private","topic":"Restricted","private":True})["id"]
@@ -101,7 +105,7 @@ def run(base, database):
     assert b"Restricted" in owner.call(endpoint+"/channels?q=Restricted")
     outsider.call(endpoint+"/state",code=401)
     member.settings(ws,"retention",{"days":1},code=403)
-    member.settings(ws,"channel",{"name":"member-lab","topic":""})
+    lab = member.settings(ws,"channel",{"name":"member-lab","topic":""})["id"]
     guest.settings(ws,"channel",{"name":"guest-lab"},code=403)
     owner.call(f"{endpoint}/c/{private}/details/add",{"user":mid})
     owner.call(f"{endpoint}/c/{private}/details/manager",{"user":mid,"manager":True})
@@ -111,6 +115,13 @@ def run(base, database):
     owner.settings(ws,"group-member",{"id":group_id,"user":mid})
     section=owner.settings(ws,"section",{"name":"Projects"})["id"]
     owner.settings(ws,"place",{"id":section,"channel":general})
+    owner.settings(ws,"section",{"section":"channels","sort":"alphabetical","unread_first":True})
+    assert owner.call(endpoint+"/state")["sidebar_orders"]==[
+        {"section":"channels","sort":"alphabetical","unread_first":1}]
+    sidebar = owner.call(endpoint+"/state?fragment=1")
+    assert sidebar.index(f'data-channel="{lab}"'.encode()) < sidebar.index(f'data-channel="{private}"'.encode())
+    assert not member.call(endpoint+"/state")["sidebar_orders"]
+    member.settings(ws,"section",{"id":section,"name":"Other user","sort":"recent"},code=422)
     assert owner.call(endpoint+"/state")["placements"] == [{"section_id":section,"channel_id":general}]
     dm=owner.settings(ws,"dm",{"user":mid})["id"]
     guest.call(f"{endpoint}/c/{dm}/timeline",code=404)
@@ -188,6 +199,8 @@ def run(base, database):
     second=owner.settings(ws,"workspace",{"name":"Second workspace"})["id"]
     assert second != ws
     member.call(f"/w/{second}/state",code=403)
+    second_key = next(work["url_key"] for work in owner.call("/state")["workspaces"] if work["id"] == second)
+    member.call(f"/app/{second_key}/people",code=404)
 
     with sqlite3.connect(database) as conn:
         conn.executemany("INSERT INTO channels(workspace_id,name,kind) VALUES(?,?,'public')",
@@ -291,13 +304,14 @@ def run(base, database):
     guest.call(endpoint+"/dialogs/invite?fragment=1",code=403)
     assert b'data-slot="sidebar-groups"' in owner.call(endpoint+"/state?fragment=1")
     assert b'id="new-dm"' in owner.call(endpoint+"/panels/dm?fragment=1")
-    assert b"Browse channels</h1>" in owner.call(endpoint+"/panels/channels")
+    assert b"Channels</h1>" in owner.call(endpoint+"/panels/channels")
     assert b"People</h1>" in owner.call(endpoint+"/panels/people")
     assert b'data-member-page' in owner.call(endpoint+"/members/permissions?fragment=1")
     assert b'data-slot="drawer-body"' in owner.call(f"{endpoint}/c/{general}/details/details?fragment=1")
     member.call(endpoint+f"/members/group?target={group_id}",code=403)
     # Profile settings, delivery scopes and lifecycle via the same entry points as the PWA.
-    profile=member.call("/account/profile",{"first_name":"Member","last_name":"Two","display_name":"Atlas","job_title":"Engineer"})
+    profile=member.call("/account/profile",{"first_name":"Member","last_name":"Two","display_name":"Atlas","job_title":"Engineer",
+        "pronouns":"they/them","location":"New York","bio":"I build chat tools.\nAsk me about formatting."})
     assert profile["display_name"]=="Atlas" and profile["name"]=="Member Two"
     assert b"Geist and Geist Mono" in member.call("/preferences/appearance")
     assert member.call("/account/appearance",{"theme":"dark","font":"geist","accent":"ocean"})["accent"]=="ocean"
@@ -311,6 +325,13 @@ def run(base, database):
     member.call("/account/presence",{"presence":"away"})
     member.call("/account/status",{"emoji":"☕","status":"Break","until":int(time.time())+600})
     assert member.call("/state")["me"]["status_text"]=="Break"
+    now=int(time.time())
+    member.call("/account/status",{"status":"Vacation","until":0,"snooze":True},code=422)
+    assert member.call("/account/status",{"status":"Vacation","until":now+604800,"snooze":True})["snoozed_until"]==now+604800
+    assert member.call("/account/snooze",{"until":now+600})["snoozed_until"]==now+604800
+    assert member.call("/account/status",{"status":"","until":0})["snoozed_until"]==now+600
+    assert member.call("/account/snooze",{"until":0})["snoozed_until"]==0
+    assert member.call("/account/status",{"emoji":"☕","status":"Break","until":now+600})["snoozed_until"]==0
     member.call("/account/region",{"timezone":"America/New_York","clock":"24","auto_timezone":False})
     member.call("/account/detect-zone",{"timezone":"Europe/Zurich"})
     assert member.call("/state")["me"]["timezone"]=="America/New_York"
@@ -334,7 +355,9 @@ def run(base, database):
     stranger_chat=f"{endpoint}/c/{contact_channel}"
     assert b"Atlas" in owner.call(stranger_chat+"/mentions?q=Atlas")
     assert all(text in owner.call(f"{endpoint}/profiles/{mid}") for text in (b"Atlas",b"Engineer",b"Message"))
-    assert b'<h1 tabindex="-1">Atlas</h1>' in owner.call(f"{endpoint}/profiles/{mid}?screen=1")
+    card=owner.call(f"{endpoint}/profiles/{profile['profile_key']}?screen=1")
+    assert all(fragment in card for fragment in (b'<h1 tabindex="-1">Atlas</h1>',b'they/them',b'New York',b'I build chat tools.',
+        f'/app/{workspace_key}/people'.encode()))
     private_mention=owner.call(stranger_chat+"/messages/send",{"body":"Contact @Atlas."})["id"]
     assert b'data-do="mention-profile"' in owner.call(stranger_chat+f"/timeline?around={private_mention}")
     assert not activity(member,private_mention)

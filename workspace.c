@@ -154,17 +154,26 @@ bare_response *workspace_action(bare_request *r)
     } else if (!strcmp(action, "dm")) {
         success = open_dm(&c, p, &id, &denied);
     } else if (!strcmp(action, "section")) {
-        if (name_ok(name, 50)) {
+        const char *sort = str(p, "sort"), *builtin = str(p, "section");
+        Id unread = flag(p, "unread_first");
+        bool valid_sort = !*sort || !strcmp(sort, "default") || !strcmp(sort, "alphabetical") ||
+            !strcmp(sort, "recent") || !strcmp(sort, "oldest");
+        if (valid_sort && !id && (!strcmp(builtin,"channels") || !strcmp(builtin,"direct"))) {
+            success = run_sql(c.db, "INSERT INTO sidebar_orders VALUES(?,?,?,?,?) "
+                "ON CONFLICT(workspace_id,user_id,section) DO UPDATE SET sort=excluded.sort,unread_first=excluded.unread_first",
+                "iissi", ws, actor, builtin, *sort ? sort : "default", unread);
+        } else if (valid_sort && !*builtin && name_ok(name, 50)) {
             if (id)
                 success =
-                    run_sql(c.db, "UPDATE sections SET name=? WHERE id=? AND workspace_id=? AND user_id=?",
-                            "siii", name, id, ws, actor) &&
+                    run_sql(c.db, "UPDATE sections SET name=?,sort=coalesce(nullif(?,''),sort),"
+                            "unread_first=coalesce(nullif(?,-1),unread_first) WHERE id=? AND workspace_id=? AND user_id=?",
+                            "ssiiii", name, sort, item(p,"unread_first") ? unread : -1, id, ws, actor) &&
                     sqlite3_changes(c.db) > 0;
             else if (run_sql(c.db,
-                             "INSERT INTO sections(workspace_id,user_id,name,position) "
-                             "SELECT ?,?,?,coalesce(max(position),0)+1 FROM sections WHERE workspace_id=? AND "
+                             "INSERT INTO sections(workspace_id,user_id,name,sort,unread_first,position) "
+                             "SELECT ?,?,?,?,?,coalesce(max(position),0)+1 FROM sections WHERE workspace_id=? AND "
                              "user_id=?",
-                             "iisii", ws, actor, name, ws, actor)) {
+                             "iissiii", ws, actor, name, *sort ? sort : "default", unread, ws, actor)) {
                 id = sqlite3_last_insert_rowid(c.db);
                 success = true;
             }
@@ -386,7 +395,7 @@ bare_response *channel_action(bare_request *r)
         Json *out = json_object_new_object();
         add(out, "members",
             rows(c.db,
-                 "SELECT u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,m.role,m.seen,cm.manager FROM channel_members cm JOIN "
+                 "SELECT u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,u.profile_key,m.role,m.seen,cm.manager FROM channel_members cm JOIN "
                  "users u ON u.id=cm.user_id "
                  "JOIN members m ON m.user_id=u.id AND m.workspace_id=? WHERE cm.channel_id=? ORDER BY "
                  "cm.manager DESC,cm.user_id LIMIT 6",
@@ -407,6 +416,7 @@ bare_response *channel_action(bare_request *r)
 #ifdef APP_HTML
         if (fragment_requested(r)) {
             Json *channel = view_channel(&c);
+            workspace_url_key(c.db, c.workspace, c.workspace_key);
             sqlite3_close(c.db);
             return view_details(&c, channel, out);
         }

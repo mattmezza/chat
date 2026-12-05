@@ -409,6 +409,13 @@ bool channel_access(sqlite3 *db, Id channel, Id user, Id *workspace, const char 
     return allowed;
 }
 
+void workspace_url_key(sqlite3 *db, Id id, char out[11])
+{
+    sqlite3_stmt *stmt = sql(db, "SELECT url_key FROM workspaces WHERE id=?", "i", id);
+    if (stmt && sqlite3_step(stmt) == SQLITE_ROW) snprintf(out, 11, "%s", col(stmt, 0));
+    sqlite3_finalize(stmt);
+}
+
 bool context_open(Context *c, bare_request *r, bool write)
 {
     *c = (Context){.req = r, .actor = bare_request_actor(r)};
@@ -428,10 +435,12 @@ bool context_open(Context *c, bare_request *r, bool write)
             goto denied;
         c->workspace = scope;
     } else if (c->workspace) {
-        sqlite3_stmt *stmt = sql(c->db, "SELECT role FROM members WHERE workspace_id=? AND user_id=?", "ii",
+        sqlite3_stmt *stmt = sql(c->db, "SELECT m.role,w.url_key FROM members m JOIN workspaces w ON w.id=m.workspace_id "
+                                 "WHERE m.workspace_id=? AND m.user_id=?", "ii",
                                  c->workspace, c->actor->id);
         if (stmt && sqlite3_step(stmt) == SQLITE_ROW) {
             const char *role = col(stmt, 0);
+            snprintf(c->workspace_key, sizeof(c->workspace_key), "%s", col(stmt, 1));
             c->role = !strcmp(role, "owner")   ? "owner"
                       : !strcmp(role, "admin") ? "admin"
                       : !strcmp(role, "guest") ? "guest"

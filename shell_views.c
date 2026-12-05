@@ -39,11 +39,19 @@ static void conversation_badge(Buffer *b, Json *channel)
     else view_avatar(b, channel, person_presence(channel,"online"));
 }
 
-static void nav_row(Buffer *b, Id ws, Json *channel)
+void view_conversation_url(Buffer *b, const char *key, const char *kind, Id id, const char *slug)
+{
+    bool dm = !strcmp(kind, "dm");
+    buf(b, "/app/%s/%s/%lld", key, dm ? "dm" : "channel", id);
+    if (!dm && slug_ok(slug)) buf(b, "-%s", slug);
+}
+
+static void nav_row(Buffer *b, const char *ws, Json *channel)
 {
     Id id = val(channel, "id"), unread = val(channel, "unread");
-    buf(b, "<a href=\"/?w=%lld&amp;c=%lld\" class=\"side-row%s\" data-channel=\"%lld\">",
-        ws, id, unread ? " unread" : "", id);
+    buf(b, "<a href=\"");
+    view_conversation_url(b, ws, str(channel,"kind"), id, str(channel,"slug"));
+    buf(b, "\" class=\"side-row%s\" data-channel=\"%lld\">", unread ? " unread" : "", id);
     bool dm = !strcmp(str(channel, "kind"), "dm"), group = flag(channel, "group_dm");
     if (dm) conversation_badge(b, channel);
     else view_icon(b, channel_icon(channel));
@@ -64,24 +72,53 @@ static void nav_row(Buffer *b, Id ws, Json *channel)
     buf(b, "</a>");
 }
 
-static void section(Buffer *b, Id ws, const char *name, const char *key, Json *channels, const char *op, const char *label)
+static int compare_number(Id a, Id b) { return (a > b) - (a < b); }
+
+static int compare_sidebar(const void *left, const void *right)
+{
+    Json *a = *(Json *const *)left, *b = *(Json *const *)right;
+    if (flag(a,"section_unread")) {
+        int order = compare_number(flag(b,"unread"), flag(a,"unread"));
+        if (order) return order;
+    }
+    const char *sort = str(a,"section_sort");
+    int order = !strcmp(sort,"alphabetical") ? strcasecmp(str(a,"name"),str(b,"name")) :
+        !strcmp(sort,"recent") ? compare_number(val(b,"activity_at"),val(a,"activity_at")) :
+        !strcmp(sort,"oldest") ? compare_number(val(a,"activity_at"),val(b,"activity_at")) : 0;
+    return order ? order : compare_number(val(a,"id"),val(b,"id"));
+}
+
+static void section(Buffer *b, const char *ws, const char *name, const char *key, Json *channels, Json *options,
+                    const char *op, const char *label)
 {
     bool custom = !strncmp(key, "custom-", 7), dm = !strcmp(key, "direct");
-    buf(b, "<section class=\"side-section\"><div class=\"side-heading\"><button type=\"button\" class=\"section-toggle\" "
-           "data-collapse=\"%s\" aria-expanded=\"true\">", key);
+    buf(b, "<section class=\"side-section\"><div class=\"side-heading\"><button type=\"button\" class=\"section-toggle icon-button\" "
+           "data-collapse=\"%s\" aria-controls=\"list-%s\" aria-expanded=\"true\" aria-label=\"Toggle ", key,key);
+    escape(b,name);
+    buf(b, "\">");
     view_icon(b, "chevron-down");
-    buf(b, "<span>");
+    buf(b, "</button><button type=\"button\" class=\"section-name\" data-do=\"section-menu\" data-section=\"%s\" aria-haspopup=\"dialog\"",key);
+    if (!custom) buf(b," aria-label=\"%s\"",dm?"Direct message section options":"Channel section options");
+    buf(b,">");
     escape(b, name);
-    buf(b, "</span></button>");
+    buf(b, "</button>");
     if (op) {
-        buf(b, "<button type=\"button\" class=\"icon-button\" data-do=\"%s\" data-section=\"%s\" aria-label=\"%s",
-            op, key, custom ? "Manage " : "");
+        buf(b, "<button type=\"button\" class=\"icon-button\" data-do=\"%s\" aria-label=\"",op);
         escape(b, label);
         buf(b, "\">");
         view_icon(b, custom ? "ellipsis" : "plus");
         buf(b, "</button>");
     }
-    buf(b, "</div><div>");
+    buf(b, "</div><div id=\"list-%s\">",key);
+    const char *sort = str(options,"sort");
+    if (view_count(channels) > 1 && (flag(options,"unread_first") || (*sort && strcmp(sort,"default")))) {
+        for (size_t i = 0; i < view_count(channels); ++i) {
+            Json *channel = view_row(channels,i);
+            add_int(channel,"section_unread",flag(options,"unread_first"));
+            add_text(channel,"section_sort",sort);
+        }
+        json_object_array_sort(channels,compare_sidebar);
+    }
     for (size_t i = 0; i < view_count(channels); ++i)
         nav_row(b, ws, view_row(channels, i));
     if (custom && !view_count(channels))
@@ -107,18 +144,26 @@ bare_response *view_sidebar(Context *c, Json *state)
         escape(&b, str(me, "status_emoji"));
         buf(&b, "</span>");
     }
-    buf(&b, "</template><template data-slot=\"profile-label\"><b>");
+    buf(&b, "</template><template data-slot=\"profile-label\"><div class=\"account-summary\">");
+    view_avatar(&b,me,person_presence(me,"seen"));
+    buf(&b,"<div><b>");
     escape(&b, str(me, "name"));
     buf(&b, "</b><small>");
     escape(&b, str(me, "email"));
-    buf(&b, "</small>");
-    if (active_status && *str(me,"status_text")) {
-        buf(&b,"<small>");
+    buf(&b, "</small></div></div>");
+    if ((active_status && (*str(me,"status_text") || *str(me,"status_emoji"))) || val(me,"snoozed_until")>(Id)time(NULL))
+        buf(&b,"<div class=\"account-statuses\">");
+    if (active_status && (*str(me,"status_text") || *str(me,"status_emoji"))) {
+        buf(&b,"<span class=\"account-status\">");
         escape(&b,str(me,"status_emoji"));
         buf(&b," ");
         escape(&b,str(me,"status_text"));
-        buf(&b,"</small>");
+        buf(&b,"</span>");
     }
+    if (val(me,"snoozed_until")>(Id)time(NULL))
+        buf(&b,"<span class=\"account-status account-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i> Notifications snoozed</span>");
+    if ((active_status && (*str(me,"status_text") || *str(me,"status_emoji"))) || val(me,"snoozed_until")>(Id)time(NULL))
+        buf(&b,"</div>");
     buf(&b, "</template><template data-slot=\"workspace-menu\"><div class=\"pop-profile\"><b>Workspaces</b></div>");
     for (size_t i = 0; i < view_count(ws); ++i) {
         Json *work = view_row(ws, i);
@@ -133,7 +178,13 @@ bare_response *view_sidebar(Context *c, Json *state)
     buf(&b, "</template><template data-slot=\"sidebar-groups\">");
     if (c->workspace) {
         Json *channels = item(state, "channels"), *sections = item(state, "sections"),
-             *placements = item(state, "placements");
+             *placements = item(state, "placements"), *orders = item(state,"sidebar_orders");
+        Json *channel_order = NULL, *dm_order = NULL;
+        for (size_t i = 0; i < view_count(orders); ++i) {
+            Json *order = view_row(orders,i);
+            if (!strcmp(str(order,"section"),"channels")) channel_order = order;
+            else dm_order = order;
+        }
         Json *buckets = json_object_new_object(), *by_channel = json_object_new_object();
         Json *direct = json_object_new_array(), *regular = json_object_new_array();
         for (size_t i = 0; i < view_count(placements); i++) {
@@ -163,11 +214,11 @@ bare_response *view_sidebar(Context *c, Json *state)
             char key[32], item_key[48];
             number_key(key, val(s, "id"));
             snprintf(item_key, sizeof(item_key), "custom-%s", key);
-            section(&b, c->workspace, str(s, "name"), item_key, item(buckets, key), "section-menu", str(s, "name"));
+            section(&b, c->workspace_key, str(s, "name"), item_key, item(buckets, key), s, NULL, NULL);
         }
         bool guest = !strcmp(c->role, "guest");
-        section(&b, c->workspace, "Channels", "channels", regular, guest ? NULL : "new-channel", "Create channel");
-        section(&b, c->workspace, "Direct messages", "direct", direct, "dms", "New direct message");
+        section(&b, c->workspace_key, "Channels", "channels", regular, channel_order, guest ? NULL : "new-channel", "Create channel");
+        section(&b, c->workspace_key, "Direct messages", "direct", direct, dm_order, "dms", "New direct message");
         view_button(&b, "data-do", "new-section", "side-add", "plus", "Create section");
         json_object_put(regular);
         json_object_put(direct);
@@ -202,12 +253,13 @@ bare_response *view_recent_chats(bare_request *r)
         if (c.channel <= 0 || !channel_access(c.db, c.channel, c.actor->id, &c.workspace, &c.role)) continue;
         Json *channel = view_channel(&c);
         if (!channel) continue;
-        sqlite3_stmt *work = sql(c.db, "SELECT name FROM workspaces WHERE id=?", "i", c.workspace);
+        sqlite3_stmt *work = sql(c.db, "SELECT name,url_key FROM workspaces WHERE id=?", "i", c.workspace);
         const char *name = work && sqlite3_step(work) == SQLITE_ROW ? col(work, 0) : "";
         if (!b.len) buf(&b, "<ul class=\"recent-list\" role=\"list\">");
-        buf(&b, "<li><a class=\"recent-link\" href=\"/?w=%lld&amp;c=%lld\" data-channel=\"%lld\" "
-                "data-recent-workspace=\"%lld\"><span class=\"channel-badge\" aria-hidden=\"true\">",
-            c.workspace, c.channel, c.channel, c.workspace);
+        buf(&b, "<li><a class=\"recent-link\" href=\"");
+        view_conversation_url(&b,col(work,1),str(channel,"kind"),c.channel,str(channel,"slug"));
+        buf(&b, "\" data-channel=\"%lld\" data-recent-workspace=\"%lld\"><span class=\"channel-badge\" aria-hidden=\"true\">",
+            c.channel, c.workspace);
         conversation_badge(&b, channel);
         buf(&b, "</span><span class=\"recent-label\"><strong>");
         escape(&b, str(channel, "name"));
@@ -269,8 +321,8 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     for (size_t i = 0; i < view_count(people); i++) {
         Json *p = view_row(people, i);
         Id user = val(p,"id");
-        buf(&b, "<a class=\"drawer-user\" href=\"/?w=%lld&amp;c=%lld&amp;view=profile&amp;user=%lld\" "
-                "data-do=\"profile\" data-user=\"%lld\">", c->workspace,c->channel,user,user);
+        buf(&b, "<a class=\"drawer-user\" href=\"/app/%s/profile/%s\" data-do=\"profile\" data-user=\"%lld\">",
+            c->workspace_key,str(p,"profile_key"),user);
         view_avatar(&b, p, person_presence(p,"seen"));
         buf(&b, "<b>");
         escape(&b, str(p, "name"));
