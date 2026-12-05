@@ -154,6 +154,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/mentions", BARE_SESSION, mention_picker),
     ROUTE(BARE_GET, "/state", BARE_SESSION, state_view),
     ROUTE(BARE_GET, "/w/{workspace}/state", BARE_SESSION, state_view),
+    ROUTE(BARE_GET, "/w/{workspace}/changes", BARE_SESSION, workspace_changes),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/timeline", BARE_SESSION, timeline),
     {.method = BARE_POST,
      .path = "/w/{workspace}/c/{channel}/messages/{action}",

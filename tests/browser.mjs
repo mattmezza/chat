@@ -105,6 +105,15 @@ try {
     const root=await json(owner,'/state');
     const ws=root.workspaces[0].id;
     const channel=(await json(owner,`/w/${ws}/state`)).channels[0].id;
+    const idle=response=>new URL(response.url()).pathname===`/w/${ws}/changes` && response.status()===204;
+    await owner.waitForResponse(idle,timeout);
+    const observed=[];
+    const logRequest=request=>observed.push(new URL(request.url()));
+    owner.on('request',logRequest);
+    const response=await owner.waitForResponse(idle,timeout);
+    owner.off('request',logRequest);
+    assert.equal(Number(response.headers()['content-length']||0),0);
+    assert.ok(!observed.some(url=>url.pathname===`/w/${ws}/state` || url.searchParams.has('scheduled_for')));
     const endpoint=`/w/${ws}/settings`;
     const invite=await json(owner,endpoint+'/invite',{email:'member@example.test',role:'member'});
     const guestInvite=await json(owner,endpoint+'/invite',{email:'guest@example.test',role:'guest',channel});

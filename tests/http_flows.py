@@ -90,6 +90,11 @@ def run(base, database):
     owner.call("/app/0000000000/people",code=404)
     endpoint = f"/w/{ws}"
     general = owner.call(endpoint+"/state")["channels"][0]["id"]
+    update_path = endpoint+f"/changes?channel={general}"
+    initial = owner.call(update_path)
+    assert initial["workspace"] == owner.call(endpoint+"/state")["sync_stamp"]
+    assert owner.call(update_path+"&known="+initial["cursor"],code=204)==b""
+    outsider.call(update_path,code=401)
     private = owner.settings(ws,"channel",{"name":"private","topic":"Restricted","private":True})["id"]
     invitation = owner.settings(ws,"invite",{"email":"member@example.test","role":"member"})["url"]
     token = parse.parse_qs(parse.urlsplit(invitation).query)["invite"][0]
@@ -137,6 +142,9 @@ def run(base, database):
     chat=f"{endpoint}/c/{general}"
     owner.call(chat+"/messages/send",{"body":"Should fail CSRF"},csrf=False,code=403)
     original=owner.call(chat+"/messages/send",{"body":"First **formatted** message https://example.test","nonce":"example"})["id"]
+    changed = owner.call(update_path+"&known="+initial["cursor"])
+    assert changed["channel_revision"] > initial["channel_revision"]
+    assert changed["cursor"] != initial["cursor"]
     assert owner.call(chat+"/messages/send",{"body":"First **formatted** message https://example.test","nonce":"example"})["id"]==original
     quote=member.call(chat+"/messages/send",{"body":"Quoting this", "quote":original})["id"]
     member.call(chat+"/messages/send",{"body":"Reply in thread","thread":original})
@@ -403,9 +411,15 @@ def run(base, database):
     owner.call(endpoint+"/bots",{"action":"disable","id":bot["id"]})
     owner.call(bot_route,headers=bearer,code=401)
 
+    owner_change=owner.call(update_path)
+    member_change=member.call(update_path)
     due=int(time.time())+5
     payload={"body":"Durable scheduled message\nSecond line","due":due,"nonce":"schedule-http"}
     queued=owner.call(chat+"/scheduled",payload,code=201)["id"]
+    queued_change=owner.call(update_path+"&known="+owner_change["cursor"])
+    assert queued_change["scheduled"]!=owner_change["scheduled"]
+    assert queued_change["channel_revision"]==owner_change["channel_revision"]
+    assert member.call(update_path+"&known="+member_change["cursor"],code=204)==b""
     assert owner.call(chat+"/scheduled",payload,code=201)["id"]==queued
     assert owner.call(endpoint+"/scheduled")[0]["id"]==queued
     assert b"Edit or reschedule" in owner.call(chat+"/scheduled?fragment=1")
@@ -414,6 +428,7 @@ def run(base, database):
     member.call(endpoint+f"/scheduled/{queued}",code=404)
     edited={"id":queued,"generation":1,"body":"Edited durable scheduled message","due":due+4}
     assert owner.call(chat+"/scheduled",edited)["id"]==queued
+    assert owner.call(update_path+"&known="+queued_change["cursor"])["scheduled"]!=queued_change["scheduled"]
     assert owner.call(chat+"/scheduled",edited)["id"]==queued
     owner.call(chat+"/scheduled",dict(edited,body="Stale scheduled edit"),code=409)
     owner.call(endpoint+"/scheduled",{"id":queued,"generation":1},code=404)

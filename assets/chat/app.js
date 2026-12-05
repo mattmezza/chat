@@ -87,8 +87,8 @@ let initialized = false;
 let modalOptions = {};
 let sidebarSignature, sidebarRequest, detailRequest, channelFragments;
 let scheduleVersion, scheduleRequest;
-let activityPolls = 0;
-let lastFullChannelRefresh = 0;
+let lastWorkspaceRefresh = 0;
+let updateTarget, updateCursor, checkingUpdates = false;
 
 async function api(url, data, options = {}) {
   const method = options.method || (data === undefined ? "GET" : "POST");
@@ -112,6 +112,7 @@ async function api(url, data, options = {}) {
           : JSON.stringify(data),
     signal: options.signal,
   });
+  if (response.status === 204) return {};
   let result;
   try {
     result = await response.json();
@@ -787,7 +788,6 @@ async function collectChannels(id, data) {
     data.channels.push(...page.channels);
     next = page.next_channel;
   }
-  lastFullChannelRefresh = Date.now();
   return data;
 }
 async function switchWorkspace(id, target = 0, push = true) {
@@ -796,6 +796,7 @@ async function switchWorkspace(id, target = 0, push = true) {
   if (navigation !== workspaceNavigation) return;
   state.data = dataset;
   state.workspace = id;
+  lastWorkspaceRefresh = Date.now();
   if (target && !dataset.channels.some((row) => row.id === target)) {
     try {
       const [channel] = await api(`/w/${id}/state?conversation=${target}`);
@@ -814,14 +815,13 @@ async function switchWorkspace(id, target = 0, push = true) {
   }
   await navigationReady;
 }
-async function refreshState(full = true) {
+async function refreshState() {
   if (!state.workspace || !navigator.onLine) return;
   if (refreshTask) {
-    if (!full) return refreshTask;
     await refreshTask.catch(() => {});
   }
   const ws = state.workspace;
-  const requested = refreshWorkspace(ws, full);
+  const requested = refreshWorkspace(ws);
   refreshTask = requested;
   try {
     await requested;
@@ -829,20 +829,8 @@ async function refreshState(full = true) {
     if (refreshTask === requested) refreshTask = undefined;
   }
 }
-async function refreshWorkspace(ws, full) {
-  const scheduleChannel = state.view === "chat" ? state.channel : 0;
-  const fresh = await api(`/w/${ws}/state?scheduled_for=${scheduleChannel}`);
-  if (ws !== state.workspace) return;
-  if (fresh.next_channel) {
-    if (full || Date.now() - lastFullChannelRefresh > 12000)
-      await collectChannels(ws, fresh);
-    else
-      fresh.channels.push(
-        ...state.data.channels.filter(
-          (channel) => channel.id > fresh.next_channel,
-        ),
-      );
-  }
+async function refreshWorkspace(ws) {
+  const fresh = await collectChannels(ws, await api(`/w/${ws}/state`));
   if (ws !== state.workspace) return;
   const previous = selected();
   if (previous && !fresh.channels.some((row) => row.id === previous.id) && state.view === "chat") {
@@ -857,36 +845,64 @@ async function refreshWorkspace(ws, full) {
   state.data = fresh;
   await syncSidebar();
   if (ws !== state.workspace) return;
+  lastWorkspaceRefresh = Date.now();
   if (state.view === "chat" && state.channel && !selected() && fresh.channels.length) {
     await selectChannel(fresh.channels[0].id, { force: true });
     return;
   }
   refreshHeader();
-  const version = JSON.stringify(fresh.schedule_version);
-  if (state.view === "chat" && scheduleChannel === state.channel && scheduleChannel && version !== scheduleVersion) {
-    scheduleVersion = version;
-    await loadScheduled();
-  }
-  const nearBottom =
-    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 170;
-  if (
-    state.view === "chat" &&
-    state.channel &&
-    nearBottom &&
-    !state.timelineVersion?.anchored &&
-    selected()?.revision !== state.timelineVersion?.revision &&
-    ![...timeline.querySelectorAll("audio,video")].some((el) => !el.paused)
-  )
+  if (state.view === "chat" && state.channel && !grid.classList.contains("no-drawer")) await loadDetails();
+  await refreshTimelines();
+}
+
+async function refreshTimelines() {
+  if (state.view !== "chat" || !state.channel) return;
+  const revision = selected()?.revision;
+  const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 170;
+  if (nearBottom && !state.timelineVersion?.anchored && revision !== state.timelineVersion?.revision &&
+      ![...timeline.querySelectorAll("audio,video")].some((el) => !el.paused))
     await loadTimeline();
-  if (
-    state.view === "chat" &&
-    state.channel &&
-    ++activityPolls % 8 === 0 &&
-    !grid.classList.contains("no-drawer")
-  ) {
-    await loadDetails();
-    if (state.thread && !$("#thread-form textarea")?.value)
-      await loadTimeline({ section: state.thread });
+  if (state.thread && !$("#thread-form textarea")?.value &&
+      Number($("#thread-timeline .message-page")?.dataset.revision) !== selected()?.revision)
+    await loadTimeline({ section: state.thread });
+}
+
+async function checkUpdates() {
+  if (checkingUpdates || refreshTask || !state.workspace || !navigator.onLine || document.hidden) return;
+  checkingUpdates = true;
+  const ws = state.workspace, channel = state.view === "chat" ? state.channel : 0, epoch = viewEpoch;
+  const target = `/w/${ws}/changes?channel=${channel}`;
+  if (target !== updateTarget) {
+    updateTarget = target;
+    updateCursor = "";
+  }
+  try {
+    if (Date.now() - lastWorkspaceRefresh > 45000) await refreshState();
+    if (ws !== state.workspace || epoch !== viewEpoch) return;
+    const update = await api(target + (updateCursor ? "&known=" + updateCursor : ""));
+    if (ws !== state.workspace || epoch !== viewEpoch) return;
+    if (!update.cursor) {
+      await refreshTimelines();
+      return;
+    }
+    const current = selected();
+    if (update.workspace !== state.data.sync_stamp ||
+        (channel && (update.channel_revision !== current?.revision || update.room !== (current?.room || ""))))
+      await refreshState();
+    if (ws !== state.workspace || epoch !== viewEpoch) return;
+    const now = Date.now() / 1000;
+    if (update.unread !== state.data.activity_unread) {
+      state.data.activity_unread = update.unread;
+      updateActivity(update.unread,state.data.me.snoozed_until > now);
+    }
+    if (channel && scheduleVersion !== update.scheduled) {
+      scheduleVersion = update.scheduled;
+      await loadScheduled();
+      if (scheduleVersion === undefined) return;
+    }
+    updateCursor = update.cursor;
+  } finally {
+    checkingUpdates = false;
   }
 }
 async function openThread(id, jump = 0) {
@@ -1718,11 +1734,14 @@ function connectivity() {
   onlineLabel.hidden = navigator.onLine;
   if (navigator.onLine) {
     flushQueue().catch(showError);
-    refreshState().catch(() => {});
+    checkUpdates().catch(() => {});
   }
 }
 window.addEventListener("online", connectivity);
 window.addEventListener("offline", connectivity);
+document.addEventListener("visibilitychange", () => {
+  if (initialized && !document.hidden) connectivity();
+});
 async function boot() {
   const root = await api("/state");
   state.data = root;
@@ -1748,7 +1767,7 @@ async function boot() {
   }, 15000);
   setInterval(() => {
     if (!document.hidden) {
-      refreshState(false).catch(() => {});
+      checkUpdates().catch(() => {});
       flushQueue().catch(() => {});
     }
   }, 2200);

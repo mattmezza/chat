@@ -129,6 +129,7 @@ bare_response *auth_write(bare_request *);
 bare_response *sso(bare_request *);
 bare_response *signout(bare_request *);
 bare_response *state_view(bare_request *);
+bare_response *workspace_changes(bare_request *);
 bare_response *timeline(bare_request *);
 bare_response *message_write(bare_request *);
 bare_response *media_write(bare_request *);

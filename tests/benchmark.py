@@ -58,8 +58,12 @@ def run(folder):
                             for handler in owner.http.handlers if hasattr(handler, "cookiejar")
                             for c in handler.cookiejar)
         prefix = f"/w/{ws}"
+        changes = prefix + f"/changes?channel={channel}"
+        cursor = owner.call(changes)["cursor"]
         routes = {
             "workspace_state": prefix + "/state",
+            "workspace_changes": changes,
+            "workspace_changes_idle": changes + "&known=" + cursor,
             "people_first_page": prefix + "/members/people",
             "people_search": prefix + "/members/people?q=09999",
             "channel_members": prefix + f"/members/channel?target={channel}",

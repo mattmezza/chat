@@ -4,6 +4,7 @@
 #endif
 #include "contracts.gen.h"
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -200,6 +201,87 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             c->role,c->role,(Id)prefers_display_names(c),limit);
 }
 
+static uint64_t change_number(uint64_t stamp, Id value)
+{
+    return (stamp ^ (uint64_t)value) * UINT64_C(1099511628211);
+}
+
+static uint64_t change_text(uint64_t stamp, const char *text)
+{
+    for (const unsigned char *p=(const unsigned char *)text; *p; p++)
+        stamp=change_number(stamp,*p);
+    return change_number(stamp,0);
+}
+
+static bool workspace_stamp(const Context *c, char out[17])
+{
+    sqlite3_stmt *s=sql(c->db,
+        "SELECT c.id,c.revision,cr.last_id,cm.user_id,cm.manager,c.kind,c.name,c.topic "
+        "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
+        "LEFT JOIN hidden_dms h ON h.channel_id=c.id AND h.user_id=?1 "
+        "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?1 "
+        "WHERE c.workspace_id=?2 AND c.archived IS NULL AND h.user_id IS NULL "
+        "AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?3<>'guest') OR "
+        "(c.kind='private' AND c.members_only=0 AND ?3 IN ('owner','admin'))) ORDER BY c.id",
+        "iis",c->actor->id,c->workspace,c->role);
+    if (!s) return false;
+    uint64_t stamp=change_text(UINT64_C(14695981039346656037),c->role);
+    int status;
+    while ((status=sqlite3_step(s))==SQLITE_ROW) {
+        for (int i=0;i<5;i++) stamp=change_number(stamp,sqlite3_column_int64(s,i));
+        for (int i=5;i<8;i++) stamp=change_text(stamp,col(s,i));
+    }
+    sqlite3_finalize(s);
+    snprintf(out,17,"%016llx",(unsigned long long)stamp);
+    return status==SQLITE_DONE;
+}
+
+bare_response *workspace_changes(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
+    char workspace[17];
+    if (!workspace_stamp(&c,workspace)) {
+        sqlite3_close(c.db);
+        return problem(r,503,"Workspace changes are temporarily unavailable.");
+    }
+    Id channel=integer(query(r,"channel")), scope=0, revision=0;
+    char room[65]="";
+    uint64_t scheduled=0;
+    if (channel && channel_access(c.db,channel,c.actor->id,&scope,NULL) && scope==c.workspace) {
+        revision=number(c.db,"SELECT revision FROM channels WHERE id=?","i",channel);
+        sqlite3_stmt *active=sql(c.db,"SELECT id FROM rooms WHERE channel_id=? AND ended IS NULL","i",channel);
+        if (active && sqlite3_step(active)==SQLITE_ROW) snprintf(room,sizeof(room),"%s",col(active,0));
+        sqlite3_finalize(active);
+        sqlite3_stmt *s=sql(c.db,"SELECT id,generation,state FROM scheduled_messages "
+            "WHERE user_id=? AND channel_id=? AND state<>'sent' ORDER BY id","ii",c.actor->id,channel);
+        if (s) {
+            while (sqlite3_step(s)==SQLITE_ROW) {
+                scheduled=change_number(scheduled,sqlite3_column_int64(s,0));
+                scheduled=change_number(scheduled,sqlite3_column_int64(s,1));
+                scheduled=change_text(scheduled,col(s,2));
+            }
+        }
+        sqlite3_finalize(s);
+    }
+    Id unread=activity_count(c.db,c.actor->id);
+    sqlite3_close(c.db);
+    char schedule[17], cursor[17];
+    snprintf(schedule,sizeof(schedule),"%016llx",(unsigned long long)scheduled);
+    uint64_t stamp=change_text(change_text(scheduled,workspace),room);
+    stamp=change_number(change_number(change_number(stamp,channel),revision),unread);
+    snprintf(cursor,sizeof(cursor),"%016llx",(unsigned long long)stamp);
+    if (!strcmp(cursor,query(r,"known"))) return bare_reply(r,204,"text/plain",BARE_STR(""));
+    Json *out=json_object_new_object();
+    add_text(out,"cursor",cursor);
+    add_text(out,"workspace",workspace);
+    add_int(out,"channel_revision",revision);
+    add_text(out,"room",room);
+    add_text(out,"scheduled",schedule);
+    add_int(out,"unread",unread);
+    return reply(r,out,200);
+}
+
 #ifdef APP_HTML
 Json *view_channel(const Context *c)
 {
@@ -242,6 +324,8 @@ bare_response *state_view(bare_request *r)
     }
     if (w) {
         add_text(out, "role", c.role);
+        char stamp[17];
+        if (!page_only && !fragment && workspace_stamp(&c,stamp)) add_text(out,"sync_stamp",stamp);
         Id after = fragment ? 0 : integer(query(r, "after"));
         Json *channels = channel_rows(&c, after, 0, 251);
 #ifdef APP_HTML
