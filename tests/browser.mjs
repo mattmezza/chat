@@ -426,9 +426,10 @@ try {
     await owner.getByRole('heading',{name:'group-browser',exact:true,level:1}).waitFor(timeout);
 
     const second=(await json(owner,endpoint+'/workspace',{name:'Browser Second Workspace'})).id;
+    const secondKey=(await json(owner,'/state')).workspaces.find(workspace=>workspace.id===second).url_key;
     await owner.goto(base+'/?w='+second);
     await owner.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
-    const secondKey=new URL(owner.url()).pathname.split('/')[2];
+    await owner.waitForURL(new RegExp(`/app/${secondKey}/channel/\\d+-general$`));
     const recent=owner.getByRole('dialog',{name:'Recent chats'});
     await openRole(owner,'Recent chats').click();
     await recent.getByRole('link',{name:/group-browser/}).waitFor(timeout);
@@ -464,8 +465,12 @@ try {
     await mobile.getByRole('searchbox').waitFor(timeout);
     await mobile.keyboard.press('Escape');
     await openRole(mobile,'Profile menu').click();
-    await openRole(mobile,'Switch appearance').click();
-    assert.equal(await mobile.locator('html').getAttribute('data-theme'),'dark');
+    await openRole(mobile,'Preferences').click();
+    await mobile.locator('[data-preference-tab=appearance]').click();
+    await mobile.getByLabel('Color scheme').selectOption('dark');
+    await openRole(mobile,'Save preferences').click();
+    await mobile.waitForFunction(()=>document.documentElement.dataset.theme==='dark',{},timeout);
+    await mobile.goto(base+`/app/${workspaceKey}/channel/${channel}-general`);
     await openRole(mobile,'general').click();
     await mobile.locator('#drawer').getByText('Public channel',{exact:true}).waitFor(timeout);
     await mobile.locator('#drawer [data-do=close-drawer]').click();
@@ -561,6 +566,7 @@ try {
     await owner.getByLabel('Clear after').selectOption('604800');
     await owner.getByLabel('Snooze notifications until my status clears').check();
     await openRole(owner,'Save status').click();
+    await owner.locator('#profile-toggle .profile-status-badge').getByText('🎧').waitFor(timeout);
     await owner.locator('#activity-button').click();
     await openRole(owner,'Resume notifications').waitFor(timeout);
     await openRole(owner,'Resume notifications').click();

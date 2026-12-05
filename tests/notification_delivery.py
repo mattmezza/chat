@@ -105,7 +105,7 @@ def run(temp):
             member.call("/notifications/push", {"remove": True, "endpoint": record["endpoint"]})
             member.call("/account/notifications", {"notify":"mentions","email_digest":True,"push":True,
                 "digest_time":"00:00","timezone":"UTC","paused_until":0})
-            until = int(time.time()) + 120
+            until = int(time.time()) + 35
             member.call("/account/status", {"emoji":"🌴","status":"On vacation","until":until,"snooze":True})
             message = owner.call(route+"/messages/send",{"body":f"Hello @[Tess](user:{mid})"})["id"]
             assert any(row["message_id"] == message for row in member.call("/activity"))
@@ -118,8 +118,8 @@ def run(temp):
                 else:
                     raise AssertionError("Digest worker did not defer delivery to the status expiry")
             assert smtp.captured.empty()
-            member.call("/account/status", {"emoji":"","status":"","until":0})
-            mail = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=40))
+            mail = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=50))
+            assert time.time() >= until
             assert mail["To"] == "member@example.test"
             assert mail["Subject"] == "Your Chat activity digest"
             assert mail.get_content_type() == "multipart/alternative"

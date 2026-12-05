@@ -258,10 +258,11 @@ export function createPanels(ui) {
 
   async function activity(unread = false, options) {
     if (!await page("activity", url("/activity", { unread: +unread }), { ...options, params: { unread: +unread } })) return;
+    const version = viewVersion();
     const snooze = async (until) => {
       getState().data.me = await api("/account/snooze", { until });
       await refresh();
-      await activity(unread, { history: false });
+      if (viewVersion() === version) await activity(unread, { history: false });
       toast(until ? "Notifications snoozed." : "Notifications resumed.");
     };
     panel.onclick = async (event) => {
@@ -429,6 +430,7 @@ export function createPanels(ui) {
 
   async function preferences(tab = "profile", options) {
     if (!await page("preferences", "/preferences/" + tab, { ...options, params: { tab } })) return;
+    const version = viewVersion();
     const send = async (which, payload) => {
       const profile = await api("/account/" + which, payload);
       if (getState().data.me.show_display !== profile.show_display || getState().data.me.clock !== profile.clock)
@@ -437,7 +439,7 @@ export function createPanels(ui) {
       applyPreferences(profile);
       toast("Preferences saved.");
       await refresh();
-      await preferences(tab, { history: false });
+      if (viewVersion() === version) await preferences(tab, { history: false });
     };
     for (const field of panel.querySelectorAll("[data-date-value]"))
       if (+field.dataset.dateValue) field.value = localDateTime(+field.dataset.dateValue);
