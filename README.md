@@ -43,12 +43,12 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.4.2/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.4.3/install.sh | sudo sh
 ```
 
 The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, and attachment storage. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
 
-For automation pass `--non-interactive`. Use `--version v0.4.2` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
+For automation pass `--non-interactive`. Use `--version v0.4.3` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
 
 <details>
 <summary>Run with Docker</summary>
@@ -61,7 +61,7 @@ docker run -d --name chat --restart unless-stopped --read-only \
   -p 127.0.0.1:8080:8080 \
   -v chat-data:/data \
   -e CHAT_BLOB_DIR=/data/objects \
-  ghcr.io/mattmezza/chat:v0.4.2
+  ghcr.io/mattmezza/chat:v0.4.3
 ```
 
 Open [http://localhost:8080](http://localhost:8080). If you use a bind mount, give UID/GID 65532 write access to the data directory. For production, pass the S3 settings with `--env-file`. Set `BARE_HOST=chat.example.com` and `BARE_ORIGIN=https://chat.example.com` when using a public reverse proxy. Keep the backend port private.
@@ -195,9 +195,9 @@ Visible tabs check for changes to conversations, active calls, scheduled message
 
 Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The WebRTC module loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.4.2 server used 18.0 MiB RSS after initial owner setup and peaked at 35.1 MiB. The idle change check took 53 ms at p95 with an empty response body. A full workspace snapshot took 123 ms at p95 and returned 1,766 bytes in this fixture.
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.4.3 server used 18.0 MiB RSS after initial owner setup and peaked at 35.1 MiB. The idle change check took 52 ms at p95 with an empty response body. A full workspace snapshot took 124 ms at p95 and returned 1,766 bytes in this fixture.
 
-Directory and permissions HTML pages took 58 and 60 ms at p95. A directory substring search took 228 ms, the timeline took 69 ms, and the indexed mention picker and selective message search took 56 and 61 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Directory and permissions HTML pages took 58 and 61 ms at p95. A directory substring search took 230 ms, the timeline took 67 ms, and the indexed mention picker and selective message search took 56 and 60 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -231,6 +231,6 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. To ve
 
 ## Release
 
-With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.4.2`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
+With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.4.3`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)
