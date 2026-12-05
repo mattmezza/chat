@@ -716,6 +716,14 @@ try {
         const notices=await registration.getNotifications({tag:'chat-activity'});
         return notices.length===1 && notices[0].title==='Chat fixture' && notices[0].body==='One coalesced update';
     },null,timeout);
+    await json(member,'/account/profile',{first_name:'Browser',last_name:'Member',display_name:'Member alias'});
+    await owner.goto(base+`/app/${workspaceKey}/preferences/messages`);
+    await owner.getByLabel('Prefer display names throughout Chat').check();
+    await openRole(owner,'Save preferences').click();
+    const aliasLink=owner.locator('#sidebar-groups').getByRole('link',{name:'Member alias',exact:true});
+    await aliasLink.click();
+    await owner.getByRole('heading',{name:'Member alias',exact:true,level:1}).waitFor(timeout);
+    assert.equal(await owner.locator('#channel-topic').textContent(),'(Browser Member) · Direct message');
     assert.deepEqual(errors,[]);
     console.log('Browser workflows passed, including three-peer video, screen annotations, recording, and one-to-one voice');
 } catch(error) {

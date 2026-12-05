@@ -42,6 +42,13 @@ static bool group_mention(sqlite3 *db, Id channel, Id sender, Id message, Id gro
     "JOIN channels shared ON shared.id=mine.channel_id JOIN channel_members theirs " \
     "ON theirs.channel_id=shared.id AND theirs.user_id=u.id WHERE mine.user_id=?4 AND shared.workspace_id=?1))"
 
+sqlite3_stmt *mention_contact(const Context *c, Id user, bool prefer)
+{
+    return sql(c->db,"SELECT " CHAT_USER_NAME("u","?5") " FROM users u JOIN members m ON m.user_id=u.id "
+        "WHERE m.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,
+        "iiiii",c->workspace,user,(Id)!strcmp(c->role,"guest"),c->actor->id,(Id)prefer);
+}
+
 static Id named_recipient(sqlite3 *db, Id ws, const char *name, Id actor, bool guest)
 {
     return number(db, "SELECT CASE WHEN count(*)=1 THEN max(u.id) ELSE 0 END FROM "
@@ -67,7 +74,7 @@ const char *mention_end(const char *start, const char **label_end)
     return NULL;
 }
 
-void mention_text_preview(Json *row, const char *field)
+void mention_text_preview(Json *row,const char *field,const Context *c,bool prefer)
 {
     const char *text=str(row,field);
     if (!strstr(text,"@[")) return;
@@ -75,7 +82,11 @@ void mention_text_preview(Json *row, const char *field)
     while (*text) {
         const char *label_end=NULL, *end=mention_end(text,&label_end);
         if (end) {
-            buf(&b,"@%.*s",(int)(label_end-text-2),text+2);
+            Id id=!strncmp(label_end+2,"user:",5)?strtoll(label_end+7,NULL,10):0;
+            sqlite3_stmt *contact=id ? mention_contact(c,id,prefer) : NULL;
+            if (contact && sqlite3_step(contact)==SQLITE_ROW) buf(&b,"@%s",col(contact,0));
+            else buf(&b,"@%.*s",(int)(label_end-text-2),text+2);
+            sqlite3_finalize(contact);
             text=end;
         } else {
             const char *next=strchr(text+1,'@');
@@ -271,18 +282,27 @@ Json *activity_rows(sqlite3 *db, Id user, Id before, Id after, bool unread, Id l
 {
     Buffer sqlbuf={0};
     buf(&sqlbuf,"SELECT a.id,a.message_id,a.reason,a.created,a.read_at,c.workspace_id,c.id channel_id,"
-        "coalesce(msg.thread_id,0) thread_id,coalesce(msg.original_author,nullif(u.display_name,''),u.name,'Chat') author,"
+        "coalesce(msg.thread_id,0) thread_id,coalesce(msg.original_author,"
+            CHAT_USER_NAME("u","(SELECT show_display FROM user_preferences WHERE user_id=?1)") ",'Chat') author,"
         "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE '#'||c.name END conversation,"
         "(SELECT name FROM workspaces WHERE id=c.workspace_id) workspace,"
         "(SELECT url_key FROM workspaces WHERE id=c.workspace_id) workspace_key,c.kind,c.name slug,"
-        "substr(msg.body,1,240) preview,u.id avatar_user,u.avatar_version,u.color,u.initials "
+        "substr(msg.body,1,240) preview,u.id avatar_user,u.avatar_version,u.color,u.initials,m.role viewer_role "
         "%s AND a.id<?2 AND a.id>?3 AND (?4=0 OR a.read_at IS NULL) ORDER BY a.id DESC LIMIT ?5",
         activity_join);
     Json *result=sqlbuf.failed ? json_object_new_array() :
         rows(db,sqlbuf.data,"iiiii",user,before>0 ? before : 9223372036854775807LL,after,(Id)unread,limit);
     clear(&sqlbuf);
-    for (size_t i=0;i<json_object_array_length(result);i++)
-        mention_text_preview(json_object_array_get_idx(result,i),"preview");
+    Actor actor={.id=user};
+    Context c={.db=db,.actor=&actor};
+    bool prefer=prefers_display_names(&c);
+    for (size_t i=0;i<json_object_array_length(result);i++) {
+        Json *row=json_object_array_get_idx(result,i);
+        c.workspace=val(row,"workspace_id");
+        c.role=str(row,"viewer_role");
+        mention_text_preview(row,"preview",&c,prefer);
+        json_object_object_del(row,"viewer_role");
+    }
     return result;
 }
 
@@ -420,6 +440,7 @@ bare_response *mention_picker(bare_request *r)
     }
     Json *groups=guest ? json_object_new_array() : rows(c.db,"SELECT id,name FROM user_groups WHERE workspace_id=? "
         "AND (?2='' OR instr(lower(name),lower(?2))=1) ORDER BY name LIMIT 5","is",c.workspace,q);
+    bool prefer=prefers_display_names(&c);
     sqlite3_close(c.db);
     Buffer b={0};
     if (!guest && !strncasecmp("all",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@all\"><b>@all</b><span>Everyone in this conversation</span></button>");
@@ -434,16 +455,16 @@ bare_response *mention_picker(bare_request *r)
     }
     for (size_t i=0;i<json_object_array_length(people);i++) {
         Json *row=json_object_array_get_idx(people,i);
-        const char *display=str(row,"display_name"), *name=str(row,"name");
+        const char *name=person_name(row,prefer), *alternate=person_alternate(row,prefer);
         buf(&b,"<button type=\"button\" data-mention=\"@[");
-        escape(&b,*display?display:name);
+        escape(&b,name);
         buf(&b,"](user:%lld)\"><b>",val(row,"id"));
-        escape(&b,*display?display:name);
+        escape(&b,name);
         buf(&b,"</b>");
-        if (*display) {
-            buf(&b,"<span>");
-            escape(&b,name);
-            buf(&b,"</span>");
+        if (*alternate) {
+            buf(&b,"<span>(%s",prefer || *alternate=='@' ? "" : "@");
+            escape(&b,alternate);
+            buf(&b,")</span>");
         }
         buf(&b,"</button>");
     }
@@ -510,10 +531,12 @@ bare_response *contact_profile(bare_request *r)
         "JOIN channels c ON c.id=a.channel_id AND c.workspace_id=?3 AND c.kind='dm' "
         "WHERE a.user_id=?1 AND (SELECT count(*) FROM channel_members WHERE channel_id=c.id)=2 LIMIT 1",
         "iii",c.actor->id,id,c.workspace);
+    bool prefer=prefers_display_names(&c);
     sqlite3_close(c.db);
     Buffer b={0};
     bool screen = !strcmp(query(r,"screen"),"1");
-    const char *display=str(person,"display_name"), *name=str(person,"name");
+    const char *name=person_name(person,prefer), *alternate=person_alternate(person,prefer);
+    const char *at=prefer || *alternate=='@' ? "" : "@";
     const char *presence=person_presence(person,"seen");
     const char *availability=!strcmp(presence,"online")?"Online":!strcmp(presence,"away")?"Away":
         !strcmp(presence,"busy")?"Busy":"Offline";
@@ -528,13 +551,14 @@ bare_response *contact_profile(bare_request *r)
             "<div class=\"profile-hero-content\"><div class=\"profile-action-row\">");
         view_avatar(&b,person,presence);
         profile_actions(&b,self,direct,id);
-        bool alias=*display && strcmp(display,name);
         const char *title=str(person,"job_title");
-        buf(&b,"</div><h1 tabindex=\"-1\">"); escape(&b,alias?display:name); buf(&b,"</h1>");
-        if (alias || *title) {
+        buf(&b,"</div><h1 tabindex=\"-1\">"); escape(&b,name); buf(&b,"</h1>");
+        if (*alternate || *title) {
             buf(&b,"<p class=\"profile-job\">");
-            if (alias) escape(&b,name);
-            if (alias && *title) buf(&b," · ");
+            if (*alternate) {
+                buf(&b,"(%s",at); escape(&b,alternate); buf(&b,")");
+            }
+            if (*alternate && *title) buf(&b," · ");
             escape(&b,title); buf(&b,"</p>");
         }
         buf(&b,"<div class=\"profile-availability\"><span class=\"profile-presence %s\">%s</span>",presence,availability);
@@ -561,10 +585,10 @@ bare_response *contact_profile(bare_request *r)
     buf(&b,"</button><div class=\"contact-identity\">");
     view_avatar(&b,person,NULL);
     buf(&b,"<div class=\"contact-name\"><h2 tabindex=\"-1\" data-focus>");
-    escape(&b,*display ? display : name);
+    escape(&b,name);
     buf(&b,"</h2>");
-    if (*display && strcmp(display,name)) {
-        buf(&b,"<p class=\"contact-full-name\">"); escape(&b,name); buf(&b,"</p>");
+    if (*alternate) {
+        buf(&b,"<p class=\"contact-full-name\">(%s",at); escape(&b,alternate); buf(&b,")</p>");
     }
     if (*str(person,"job_title")) {
         buf(&b,"<p class=\"contact-job\">"); escape(&b,str(person,"job_title")); buf(&b,"</p>");

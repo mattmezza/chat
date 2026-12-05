@@ -426,7 +426,7 @@ export function createPanels(ui) {
     const version = viewVersion();
     const send = async (which, payload) => {
       const profile = await api("/account/" + which, payload);
-      if (["show_display", "clock", "quick_reactions", "reaction_1", "reaction_2", "reaction_3"].some(
+      if (["show_display", "name", "display_name", "clock", "quick_reactions", "reaction_1", "reaction_2", "reaction_3"].some(
         (key) => getState().data.me[key] !== profile[key]))
         getState().timelineVersion = null;
       getState().data.me = profile;

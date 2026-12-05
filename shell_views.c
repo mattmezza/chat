@@ -27,6 +27,17 @@ void view_avatar(Buffer *b, Json *person, const char *presence)
     buf(b, "</span>");
 }
 
+void view_person_name(Buffer *b, Json *person, bool display, bool alternate)
+{
+    escape(b,person_name(person,display));
+    const char *other=person_alternate(person,display);
+    if (alternate && *other) {
+        buf(b," <span class=\"alternate-name\">(%s",display || *other=='@' ? "" : "@");
+        escape(b,other);
+        buf(b,")</span>");
+    }
+}
+
 static const char *channel_icon(Json *channel)
 {
     return !strcmp(str(channel, "kind"), "private") ? "lock" : "hash";
@@ -58,7 +69,13 @@ static void nav_row(Buffer *b, const char *ws, Json *channel)
     if (contact) buf(b,"<span class=\"side-contact-space\" aria-hidden=\"true\"></span>");
     else if (dm) conversation_badge(b, channel);
     else view_icon(b, channel_icon(channel));
-    buf(b, "<span class=\"side-label\">");
+    buf(b, "<span class=\"side-label\"");
+    if (contact && *str(channel,"alternate_name")) {
+        buf(b," title=\"");
+        escape(b,str(channel,"alternate_name"));
+        buf(b,"\"");
+    }
+    buf(b,">");
     escape(b, str(channel, "name"));
     buf(b, "</span>");
     const char *emoji = str(channel, "status_emoji");
@@ -158,7 +175,7 @@ bare_response *view_sidebar(Context *c, Json *state)
     buf(&b, "</template><template data-slot=\"profile-label\"><div class=\"account-summary\">");
     view_avatar(&b,me,person_presence(me,"seen"));
     buf(&b,"<div><b>");
-    escape(&b, str(me, "name"));
+    view_person_name(&b,me,flag(me,"show_display"),true);
     buf(&b, "</b><small>");
     escape(&b, str(me, "email"));
     buf(&b, "</small></div></div>");
@@ -305,6 +322,7 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
 {
     Buffer b = {0};
     bool dm = !strcmp(str(channel, "kind"), "dm"), priv = !strcmp(str(channel, "kind"), "private");
+    bool display = flag(details,"show_display");
     bool manage = flag(details, "can_manage"), guest = !strcmp(c->role, "guest");
     const char *icon = dm ? "messages-square" : channel_icon(channel);
     const char *kind = dm ? (flag(channel, "group_dm") ? "Group message" : "Direct message") :
@@ -326,7 +344,7 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
         Json *p = view_row(people,i);
         buf(&b,"<button type=\"button\" class=\"header-contact\" data-do=\"mention-profile\" data-user=\"%lld\" "
             "aria-haspopup=\"dialog\" aria-label=\"View profile for ",val(p,"id"));
-        escape(&b,str(p,"name"));
+        escape(&b,person_name(p,display));
         buf(&b,"\">");
         view_avatar(&b,p,NULL);
         buf(&b,"</button>");
@@ -341,7 +359,11 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     escape(&b, str(channel, "name"));
     buf(&b, "</h3><p>");
     const char *topic = str(channel, "topic");
-    escape(&b, dm ? "" : *topic ? topic : "No topic has been added.");
+    if (dm && !flag(channel,"group_dm") && *str(channel,"alternate_name")) {
+        buf(&b,"(");
+        escape(&b,str(channel,"alternate_name"));
+        buf(&b,")");
+    } else escape(&b, dm ? "" : *topic ? topic : "No topic has been added.");
     buf(&b, "</p><div class=\"drawer-meta\">");
     view_icon(&b, dm ? icon : priv ? "lock" : "globe");
     buf(&b, " %s</div></div><section class=\"drawer-block\"><h3>Members <small>%lld</small></h3>", kind, members);
@@ -352,7 +374,7 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
             c->workspace_key,str(p,"profile_key"),user);
         view_avatar(&b, p, person_presence(p,"seen"));
         buf(&b, "<b>");
-        escape(&b, str(p, "name"));
+        view_person_name(&b,p,display,true);
         buf(&b, "%s</b><small>%s</small></a>", user == c->actor->id ? " (you)" : "",
             flag(p, "manager") ? "Manager" : !strcmp(str(p, "role"), "guest") ? "Guest" : "");
     }

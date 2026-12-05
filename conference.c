@@ -121,11 +121,11 @@ bare_response *room_action(bare_request *r)
                         "ss", room, peer);
             add(out, "peers",
                 rows(c.db,
-                     "SELECT p.peer,p.user_id,u.name,u.initials,u.color FROM participants p JOIN users u ON "
+                     "SELECT p.peer,p.user_id," CHAT_USER_NAME("u","?3") " name,u.initials,u.color FROM participants p JOIN users u ON "
                      "u.id=p.user_id "
-                     "WHERE p.room_id=? AND p.peer<>? AND p.left_at IS NULL AND p.heartbeat>unixepoch()-35 "
+                     "WHERE p.room_id=?1 AND p.peer<>?2 AND p.left_at IS NULL AND p.heartbeat>unixepoch()-35 "
                      "ORDER BY p.joined,p.peer",
-                     "ss", room, peer));
+                     "ssi",room,peer,(Id)prefers_display_names(&c)));
             add(out, "signals",
                 rows(c.db,
                      "SELECT id,sender,kind,payload FROM signals WHERE room_id=? AND id>? "

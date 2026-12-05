@@ -22,6 +22,23 @@ bool valid_palette(const char *name)
     return false;
 }
 
+bool prefers_display_names(const Context *c)
+{
+    return number(c->db,"SELECT show_display FROM user_preferences WHERE user_id=?","i",c->actor->id) != 0;
+}
+
+const char *person_name(Json *person, bool display)
+{
+    const char *alias=str(person,"display_name");
+    return display && *alias ? alias : str(person,"name");
+}
+
+const char *person_alternate(Json *person, bool display)
+{
+    const char *alias=str(person,"display_name"), *full=str(person,"name");
+    return *alias && strcmp(alias,full) ? display ? full : alias : "";
+}
+
 Json *account_profile(sqlite3 *db, Id user)
 {
     Json *list = rows(db, "SELECT u.id,u.name,u.email,u.initials,u.color,u.first_name,u.last_name,u.display_name,"
@@ -419,7 +436,7 @@ bare_response *preferences_view(bare_request *r)
                 "standard","Standard","small","Small","large","Large","extra-large","Extra large",NULL});
             choices(&b,"message_time","Message timestamps",str(p,"message_time"),(const char *const[]){
                 "clock","Clock time","relative","Relative time",NULL});
-            check(&b,"show_display","Prefer display names for message authors",p,false);
+            check(&b,"show_display","Prefer display names throughout Chat",p,false);
             check(&b,"compact","Use compact spacing between messages",p,false);
             check(&b,"previews","Show image previews in conversations",p,true);
             buf(&b,"<fieldset class=\"reaction-preferences\"><legend>Quick reactions</legend>");

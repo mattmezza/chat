@@ -3042,6 +3042,7 @@ button.mention:hover { text-decoration: underline; }
 }
 .side-contact .avatar { width: 21px; height: 21px; border-radius: 6px; font-size: 8px; }
 .side-contact:hover { background: var(--soft-2); }
+.alternate-name { color: var(--muted); font-size: .87em; font-weight: 450; }
 :root[data-unread-only="true"] .side-contact-row .side-row:not(.on,.unread) + .side-contact { display: none; }
 @media (pointer: coarse) {
   .message:has(.quick-reactions) { display: grid; grid-template-columns: auto minmax(0,1fr); }

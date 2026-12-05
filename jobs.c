@@ -114,7 +114,7 @@ bare_response *scheduled_write(bare_request *r)
 }
 
 #ifdef APP_HTML
-static void scheduled_card(Buffer *b, Json *row, bool inline_view)
+static void scheduled_card(Buffer *b,Json *row,const Context *c,bool prefer)
 {
     Id id=val(row,"id"), generation=val(row,"generation");
     bool failed=!strcmp(str(row,"state"),"failed");
@@ -122,7 +122,7 @@ static void scheduled_card(Buffer *b, Json *row, bool inline_view)
         failed?" schedule-failed":"");
     view_icon(b,failed?"circle-dot":"clock");
     buf(b,"</span><div><strong>");
-    if (inline_view) {
+    if (c->channel) {
         buf(b,failed?"Failed to send":"Scheduled message");
     } else {
         escape(b,str(row,"channel"));
@@ -133,11 +133,11 @@ static void scheduled_card(Buffer *b, Json *row, bool inline_view)
     else buf(b,"<small>Sends <time data-local-time=\"%lld\" data-clock></time></small>",val(row,"due"));
     buf(b,"</div></div><div class=\"message-body scheduled-body\">");
     Buffer preview={0};
-    message_markup(&preview,str(row,"body"));
+    message_markup(&preview,str(row,"body"),c,prefer);
     if (!preview.failed && preview.len<=3200 && !flag(row,"preview_cut")) {
         buf(b,"%s",preview.data ? preview.data : "");
     } else {
-        mention_text_preview(row,"snippet");
+        mention_text_preview(row,"snippet",c,prefer);
         escape(b,str(row,"snippet"));
         buf(b,"…");
     }
@@ -158,7 +158,7 @@ bare_response *scheduled_list(bare_request *r)
     bool fragment=!strcmp(query(r,"fragment"),"1");
     Buffer statement={0};
     buf(&statement,"SELECT s.id,s.channel_id,s.thread_id,s.due,s.state,s.generation,%s,"
-        "CASE WHEN ch.kind='dm' THEN coalesce((SELECT group_concat(name,', ') FROM (SELECT u.name FROM channel_members cm "
+        "CASE WHEN ch.kind='dm' THEN coalesce((SELECT group_concat(name,', ') FROM (SELECT " CHAT_USER_NAME("u","?5") " name FROM channel_members cm "
         "JOIN users u ON u.id=cm.user_id WHERE cm.channel_id=ch.id AND cm.user_id<>s.user_id ORDER BY u.id LIMIT 8)),"
         "'Direct message') ELSE '#'||ch.name END channel "
         "FROM scheduled_messages s JOIN channels ch ON ch.id=s.channel_id "
@@ -166,24 +166,28 @@ bare_response *scheduled_list(bare_request *r)
         "(?3=0 OR (s.channel_id=?3 AND coalesce(s.thread_id,0)=?4)) ORDER BY s.state='failed',s.due,s.id LIMIT 200",
         fragment ? "substr(s.body,1,4000) body,length(s.body)>4000 preview_cut,substr(s.body,1,300) snippet" :
                    "substr(s.body,1,400) body");
-    Json *list=rows(c.db,statement.data,"iiii",c.workspace,c.actor->id,c.channel,thread);
+    bool prefer=prefers_display_names(&c);
+    Json *list=rows(c.db,statement.data,"iiiii",c.workspace,c.actor->id,c.channel,thread,(Id)prefer);
     clear(&statement);
-    sqlite3_close(c.db);
 #ifdef APP_HTML
-    if (!fragment)
+    if (!fragment) {
+        sqlite3_close(c.db);
         return reply(r, list, 200);
+    }
     Buffer b = {0};
     if (!c.channel)
         buf(&b,"<div class=\"wide-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Scheduled messages</h1></header>");
     buf(&b,"<div class=\"scheduled-list\">");
     for (size_t i=0; i<json_object_array_length(list); i++)
-        scheduled_card(&b,view_row(list,i),c.channel!=0);
+        scheduled_card(&b,view_row(list,i),&c,prefer);
     if (!c.channel && !json_object_array_length(list))
         buf(&b, "<p class=\"feature-empty\">No messages are scheduled.</p>");
     buf(&b, c.channel ? "</div>" : "</div></div>");
     json_object_put(list);
+    sqlite3_close(c.db);
     return html(r, &b, 200);
 #else
+    sqlite3_close(c.db);
     return reply(r,list,200);
 #endif
 }

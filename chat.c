@@ -64,7 +64,7 @@ static void link_markup(Buffer *b, const char *href, size_t len, const char *lab
     buf(b, "</a>");
 }
 
-void message_markup(Buffer *b, const char *text)
+void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
 {
     /* Only the composer's inline formats and HTTP(S) links are interpreted. */
     static const char *const formats[][2] = {{"**", "strong"}, {"~~", "s"}, {"_", "em"}, {"`", "code"}};
@@ -111,14 +111,18 @@ void message_markup(Buffer *b, const char *text)
         }
         const char *mention_label=NULL, *mention_stop=mention_end(p,&mention_label);
         if (mention_stop) {
-            bool user=!strncmp(mention_label+2,"user:",5);
-            if (user)
+            Id user=!strncmp(mention_label+2,"user:",5)?strtoll(mention_label+7,NULL,10):0;
+            sqlite3_stmt *contact=user ? mention_contact(c,user,prefer) : NULL;
+            bool visible=contact && sqlite3_step(contact)==SQLITE_ROW;
+            if (visible)
                 buf(b,"<button type=\"button\" class=\"mention\" data-do=\"mention-profile\" data-user=\"%lld\" aria-haspopup=\"dialog\">@",
-                    strtoll(mention_label+7,NULL,10));
+                    user);
             else
                 buf(b,"<span class=\"mention\">@");
-            escape_slice(b,p+2,(size_t)(mention_label-p-2));
-            buf(b,user ? "</button>" : "</span>");
+            if (visible) escape(b,col(contact,0));
+            else escape_slice(b,p+2,(size_t)(mention_label-p-2));
+            sqlite3_finalize(contact);
+            buf(b,visible ? "</button>" : "</span>");
             p=mention_stop;
             continue;
         }
@@ -162,35 +166,38 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.name AS slug,"
             "coalesce((SELECT max(x.created) FROM messages x WHERE x.channel_id=c.id),c.created) activity_at,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
-            "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT u2.name person FROM channel_members x "
+            "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT " CHAT_USER_NAME("u2","?13") " person FROM channel_members x "
             "JOIN users u2 ON u2.id=x.user_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
             "ORDER BY x.user_id LIMIT 8)), 'Group message') WHEN c.kind='dm' THEN "
-            "coalesce(u.name,'Direct message') ELSE c.name END AS name,"
+            "coalesce(" CHAT_USER_NAME("u","?13") ",'Direct message') ELSE c.name END AS name,"
+            "CASE WHEN u.display_name<>'' AND u.display_name<>u.name "
+            "THEN CASE WHEN ?13 THEN u.name ELSE '@'||u.display_name END ELSE '' END alternate_name,"
             "(c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%')) group_dm,"
             "coalesce(u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
             "u.presence,u.id avatar_user,u.avatar_version,u.timezone,u.status_text,u.status_emoji,u.status_until,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
-            "THEN (SELECT json_group_array(json_object('name',name,'zone',timezone)) FROM (SELECT u2.name,u2.timezone "
+            "THEN (SELECT json_group_array(json_object('name',name,'zone',timezone)) FROM (SELECT " CHAT_USER_NAME("u2","?13") " name,u2.timezone "
             "FROM channel_members x JOIN users u2 ON u2.id=x.user_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
             "AND u2.timezone<>'' ORDER BY x.user_id LIMIT 8)) ELSE '[]' END recipient_times,"
             "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
-            "CASE WHEN ?=0 THEN (SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
-            "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?) ELSE 0 END unread,"
+            "CASE WHEN ?1=0 THEN (SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
+            "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?2) ELSE 0 END unread,"
             "(SELECT coalesce(max(x.id),0) FROM messages x WHERE x.channel_id=c.id) latest,"
             "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL) room "
-            "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=? "
-            "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=? "
+            "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?3 "
+            "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?4 "
             "LEFT JOIN channel_members other ON c.kind='dm' AND other.channel_id=c.id AND "
             "other.user_id=(SELECT min(o.user_id) FROM channel_members o WHERE o.channel_id=c.id AND "
-            "o.user_id<>?) "
+            "o.user_id<>?5) "
             "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN members m2 ON m2.workspace_id=c.workspace_id "
             "AND m2.user_id=u.id "
-            "WHERE c.workspace_id=? AND c.id>? AND (?=0 OR c.id=?) AND " 
-            "(?<>0 OR (c.archived IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id "
-            "AND h.user_id=cm.user_id))) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?<>'guest') "
+            "WHERE c.workspace_id=?6 AND c.id>?7 AND (?8=0 OR c.id=?9) AND "
+            "(?10<>0 OR (c.archived IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id "
+            "AND h.user_id=cm.user_id))) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?11<>'guest') "
             "OR "
-            "(c.kind='private' AND c.members_only=0 AND ? IN ('owner','admin'))) ORDER BY c.id LIMIT ?",
-            "iiiiiiiiiissi", only, a, a, a, a, c->workspace, after, only, only, only, c->role, c->role, limit);
+            "(c.kind='private' AND c.members_only=0 AND ?12 IN ('owner','admin'))) ORDER BY c.id LIMIT ?14",
+            "iiiiiiiiiissii", only, a, a, a, a, c->workspace, after, only, only, only,
+            c->role,c->role,(Id)prefers_display_names(c),limit);
 }
 
 #ifdef APP_HTML
@@ -312,7 +319,7 @@ static const char *const projection =
     "(SELECT workspace_id FROM channels WHERE id=m.channel_id)) workspace_member,"
     "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
     "CASE WHEN q.channel_id=m.channel_id THEN substr(q.body,1,512) ELSE '' END quote_body,"
-    "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author,qu.name,'Former teammate') ELSE '' "
+    "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author," CHAT_USER_NAME("qu","?1") ",'Former teammate') ELSE '' "
     "END quote_name,"
     "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id) replies,"
     "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?2) saved "
@@ -384,14 +391,14 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         buf(b, "<blockquote><b>");
         escape(b, str(m, "quote_name"));
         buf(b, "</b><span>");
-        mention_text_preview(m,"quote_body");
+        mention_text_preview(m,"quote_body",c,flag(prefs,"show_display"));
         escape(b, str(m, "quote_body"));
         buf(b, "</span></blockquote>");
     }
     buf(b, "<div class=\"message-body\" data-source=\"");
     escape(b, body);
     buf(b, "\">");
-    message_markup(b, system ? "New members can see the conversation’s history." : body);
+    message_markup(b,system ? "New members can see the conversation’s history." : body,c,flag(prefs,"show_display"));
     clear(&resolved);
     buf(b, "</div>");
     Json *files = rows(db, "SELECT id,name,mime,size FROM files WHERE message_id=? ORDER BY id", "i", id);

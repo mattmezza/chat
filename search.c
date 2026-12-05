@@ -83,6 +83,7 @@ static void parse(Search *s, const char *input)
 Json *search_messages(const Context *c, const char *q, Id cursor)
 {
     Search search={0};
+    bool prefer=prefers_display_names(c);
     if (strlen(q)<=240) parse(&search,q);
     Json *results;
     if (!search.used || search.fts.failed) {
@@ -90,7 +91,7 @@ Json *search_messages(const Context *c, const char *q, Id cursor)
     } else {
         static const char *const projection =
             "SELECT m.id,m.channel_id,m.thread_id,substr(m.body,1,440) body,m.created,"
-            "coalesce(m.original_author,u.name,'Former teammate') author,"
+            "coalesce(m.original_author," CHAT_USER_NAME("u","?14") ",'Former teammate') author,"
             "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE c.name END channel ";
         Buffer statement={0};
         buf(&statement,"%s%s",projection,search.fts.len ?
@@ -100,7 +101,7 @@ Json *search_messages(const Context *c, const char *q, Id cursor)
             "WHERE c.workspace_id=?2 AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?3<>'guest') "
             "OR (c.kind='private' AND c.members_only=0 AND ?3 IN('owner','admin'))) "
             "AND m.id<?4 AND (?5='' OR (?5='me' AND m.user_id=?1) OR "
-            "lower(coalesce(nullif(u.display_name,''),u.name,m.original_author,''))=lower(?5) OR "
+            "lower(coalesce(nullif(u.display_name,''),u.name,m.original_author,''))=lower(ltrim(?5,'@')) OR "
             "lower(u.name)=lower(?5) OR lower(u.first_name)=lower(?5) OR lower(substr(u.name,1,instr(u.name||' ',' ')-1))=lower(?5) "
             "OR CAST(m.user_id AS TEXT)=?5) AND (?6='' OR c.name=?6 COLLATE NOCASE OR CAST(c.id AS TEXT)=?6) "
             "AND m.created>=?7 AND (?8=0 OR m.created<?8) "
@@ -109,14 +110,14 @@ Json *search_messages(const Context *c, const char *q, Id cursor)
             "AND (?11=0 OR m.thread_id IS NOT NULL) AND (?12=0 OR c.kind='dm') "
             "AND %s ORDER BY m.id DESC LIMIT 40",
             search.fts.len ? "message_search MATCH ?13" : "?13=''");
-        results=rows(c->db,statement.data,"iisissiiiiiis",c->actor->id,c->workspace,c->role,
+        results=rows(c->db,statement.data,"iisissiiiiiisi",c->actor->id,c->workspace,c->role,
             cursor>0 ? cursor : 9223372036854775807LL,search.from,search.channel,search.after,search.before,
             (Id)search.attachment,(Id)search.saved,(Id)search.thread,(Id)search.dm,
-            search.fts.len ? search.fts.data : "");
+            search.fts.len ? search.fts.data : "",(Id)prefer);
         clear(&statement);
     }
     clear(&search.fts);
     for (size_t i=0;i<json_object_array_length(results);i++)
-        mention_text_preview(json_object_array_get_idx(results,i),"body");
+        mention_text_preview(json_object_array_get_idx(results,i),"body",c,prefer);
     return results;
 }

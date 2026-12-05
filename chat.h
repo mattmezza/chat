@@ -73,6 +73,11 @@ bare_response *reply(bare_request *, Json *, int);
 bare_response *problem(bare_request *, int, const char *);
 bare_response *ok(bare_request *);
 bool context_open(Context *, bare_request *, bool);
+bool prefers_display_names(const Context *);
+const char *person_name(Json *, bool);
+const char *person_alternate(Json *, bool);
+#define CHAT_USER_NAME(alias, preference) \
+    "coalesce(CASE WHEN " preference " THEN nullif(" alias ".display_name,'') END," alias ".name)"
 void workspace_url_key(sqlite3 *, Id, char [11]);
 bool channel_access(sqlite3 *, Id, Id, Id *, const char **);
 bool channel_manage(const Context *);
@@ -89,8 +94,9 @@ bare_response *push_settings(bare_request *);
 void chat_jobs(const app_state *);
 const char *mention_end(const char *, const char **);
 bool resolve_mentions(sqlite3 *, Id, Id, const char *, Buffer *);
-void mention_text_preview(Json *, const char *);
-void message_markup(Buffer *, const char *);
+void mention_text_preview(Json *,const char *,const Context *,bool);
+sqlite3_stmt *mention_contact(const Context *, Id, bool);
+void message_markup(Buffer *,const char *,const Context *,bool);
 bool activity_message(sqlite3 *, Id, Id, bool);
 Id activity_count(sqlite3 *, Id);
 Json *activity_rows(sqlite3 *, Id, Id, Id, bool, Id);

@@ -137,7 +137,7 @@ void view_browser(Buffer *b, const Context *c, const char *view, Id target, cons
            "type=\"button\" data-member-next>Next</button></div></div>");
 }
 
-static void person_button(Buffer *b, const Context *c, Json *p, const char *action, const char *icon)
+static void person_button(Buffer *b, const Context *c, Json *p, const char *action, const char *icon, bool display)
 {
     const char *presence = person_presence(p,"seen");
     const Id id = val(p,"id");
@@ -147,14 +147,14 @@ static void person_button(Buffer *b, const Context *c, Json *p, const char *acti
                "data-user=\"%lld\" data-person=\"%lld\" data-name=\"", c->workspace_key,str(p,"profile_key"),id,id);
     else
         buf(b, "<button class=\"people-row\" type=\"button\" data-%s=\"%lld\" data-name=\"", action,id);
-    escape(b, str(p, "name"));
+    escape(b, person_name(p,display));
     buf(b, "\"%s>", !strcmp(action, "pick") ? " aria-pressed=\"false\"" : "");
     view_avatar(b, p, presence);
     buf(b, "<span><b>");
-    escape(b, str(p, "name"));
+    view_person_name(b,p,display,true);
     buf(b, "</b><small>");
-    const char *title=str(p,"job_title"), *display=str(p,"display_name");
-    escape(b, *title ? title : (*display ? display : str(p,"role")));
+    const char *title=str(p,"job_title");
+    escape(b, *title ? title : str(p,"role"));
     if (strcmp(presence,"offline")) buf(b," · %s",presence);
     if (*str(p,"status_text") && (!val(p,"status_until") || val(p,"status_until")>(Id)time(NULL))) {
         buf(b," · ");
@@ -168,16 +168,16 @@ static void person_button(Buffer *b, const Context *c, Json *p, const char *acti
 }
 
 static void named_control(Buffer *b, Json *p, const char *tag, const char *class_name,
-                          const char *attribute, const char *label)
+                          const char *attribute, const char *label, bool display)
 {
     buf(b, "<%s %s%s%s %s=\"%lld\" aria-label=\"%s ", tag,
         class_name ? "type=\"button\" class=\"" : "", class_name ? class_name : "",
         class_name ? "\"" : "", attribute, val(p, "id"), label);
-    escape(b, str(p, "name"));
+    escape(b, person_name(p,display));
     buf(b, "\">");
 }
 
-bare_response *view_members(Context *c, Json *page, const char *view, bool manager, Id next)
+bare_response *view_members(Context *c, Json *page, const char *view, bool manager, bool display, Id next)
 {
     const bool people = !strcmp(view, "people"), dm = !strcmp(view, "dm"),
                add = !strcmp(view, "channel-add") || !strcmp(view, "group-add"),
@@ -192,7 +192,7 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
     else if (people || dm || add) {
         for (size_t i = 0; i < count; ++i)
             person_button(&b, c, view_row(page, i), dm ? "pick" : add ? "add-member" : "person",
-                          dm || add ? "plus" : "chevron-right");
+                          dm || add ? "plus" : "chevron-right",display);
     } else if (channel) {
         buf(&b,"<ul class=\"channel-member-list\">");
         for (size_t i=0;i<count;i++) {
@@ -201,18 +201,18 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
             buf(&b,"<li>");
             view_avatar(&b,p,person_presence(p,"seen"));
             buf(&b,"<span class=\"channel-member-name\"><b>");
-            escape(&b,str(p,"name"));
+            view_person_name(&b,p,display,true);
             buf(&b,"</b><small>");
             escape(&b,self?"You":*str(p,"job_title")?str(p,"job_title"):"Channel member");
             buf(&b,"</small></span>");
             if (manager && !self && !guest) {
-                named_control(&b,p,"select",NULL,"data-promote","Role for");
+                named_control(&b,p,"select",NULL,"data-promote","Role for",display);
                 view_option(&b,"member","Member",!flag(p,"manager"));
                 view_option(&b,"manager","Manager",flag(p,"manager"));
                 buf(&b,"</select>");
             } else buf(&b,"<span class=\"member-role\">%s</span>",flag(p,"manager")?"Manager":guest?"Guest":"Member");
             if (manager && !self) {
-                named_control(&b,p,"button","icon-button","data-remove","Remove");
+                named_control(&b,p,"button","icon-button","data-remove","Remove",display);
                 view_icon(&b,"x");
                 buf(&b,"</button>");
             }
@@ -233,7 +233,12 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
             const char *role = str(p, "role");
             bool mine = val(p, "id") == c->actor->id;
             buf(&b, "<tr>");
-            td(&b, str(p, invites ? "email" : "name"));
+            if (invites) td(&b,str(p,"email"));
+            else {
+                buf(&b,"<td>");
+                view_person_name(&b,p,display,true);
+                buf(&b,"</td>");
+            }
             if (invites) {
                 td(&b, role);
                 buf(&b, "<td>");
@@ -251,12 +256,12 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
                 td(&b, str(p, "email"));
                 if (edit) {
                     buf(&b, "<td>");
-                    named_control(&b, p, "select", NULL, "data-member-role", "Role for");
+                    named_control(&b, p, "select", NULL, "data-member-role", "Role for",display);
                     if (owner) view_option(&b, "admin", "admin", !strcmp(role, "admin"));
                     view_option(&b, "member", "member", !strcmp(role, "member"));
                     view_option(&b, "guest", "guest", !strcmp(role, "guest"));
                     buf(&b, "</select></td><td>");
-                    named_control(&b, p, "button", "icon-button", "data-remove-member", "Remove");
+                    named_control(&b, p, "button", "icon-button", "data-remove-member", "Remove",display);
                     view_icon(&b, "trash");
                     buf(&b, "</button></td>");
                 } else {
@@ -266,7 +271,7 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
             }
             if (group) {
                 buf(&b, "<td>");
-                named_control(&b, p, "button", "icon-button", "data-remove", "Remove");
+                named_control(&b, p, "button", "icon-button", "data-remove", "Remove",display);
                 view_icon(&b, "x");
                 buf(&b, "</button>");
                 buf(&b, "</td>");

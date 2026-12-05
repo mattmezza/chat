@@ -350,7 +350,15 @@ def run(base, database):
     full=send("Good morning @Member Two")
     canonical=send(f"Hello @[Atlas](user:{mid})")
     assert all(activity(member, msg)["reason"]==6 for msg in [direct,full,canonical])
-    assert b'data-do="mention-profile"' in owner.call(chat+f"/timeline?around={direct}")
+    full_name_timeline=owner.call(chat+f"/timeline?around={direct}")
+    assert b'data-do="mention-profile"' in full_name_timeline and b'@Member Two</button>' in full_name_timeline
+    owner.call("/account/messages",{"show_display":True,"previews":True})
+    assert b'@Atlas</button>' in owner.call(chat+f"/timeline?around={direct}")
+    dm_alias=owner.settings(ws,"dm",{"users":[mid]})["id"]
+    dm_summary=owner.call(endpoint+f"/state?conversation={dm_alias}")[0]
+    assert (dm_summary["name"],dm_summary["alternate_name"])==("Atlas","Member Two")
+    assert b'Atlas <span class="alternate-name">(Member Two)' in owner.call(endpoint+f"/members/channel?target={general}&fragment=1")
+    assert b'Atlas <span class="alternate-name">(Member Two)' in owner.call(chat+"/details/details?fragment=1")
     contact_channel=owner.settings(ws,"channel",{"name":"contact-share","private":True})["id"]
     stranger_chat=f"{endpoint}/c/{contact_channel}"
     assert b"Atlas" in owner.call(stranger_chat+"/mentions?q=Atlas")

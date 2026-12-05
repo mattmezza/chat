@@ -95,8 +95,9 @@ bare_response *member_list(bare_request *r)
     if (fragment_requested(r)) {
         bool manager = !strcmp(view, "channel") && channel_manage(&c) &&
                        number(c.db, "SELECT 1 FROM channels WHERE id=? AND kind<>'dm'", "i", target);
+        bool display = prefers_display_names(&c);
         sqlite3_close(c.db);
-        return view_members(&c, page, view, manager, next);
+        return view_members(&c, page, view, manager, display, next);
     }
 #endif
     sqlite3_close(c.db);

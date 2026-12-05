@@ -9,12 +9,13 @@ void view_icon(Buffer *, const char *);
 void view_conversation_url(Buffer *, const char *key, const char *kind, Id id, const char *slug);
 bare_response *preferences_view(bare_request *);
 void view_avatar(Buffer *, Json *, const char *presence);
+void view_person_name(Buffer *, Json *, bool display, bool alternate);
 void view_button(Buffer *, const char *attribute, const char *action, const char *style,
                  const char *icon, const char *label);
 void view_option(Buffer *, const char *value, const char *label, bool selected);
 void view_page(Buffer *, const char *title, const char *extra);
 void view_browser(Buffer *, const Context *, const char *view, Id target, const char *label);
-bare_response *view_members(Context *, Json *, const char *, bool, Id);
+bare_response *view_members(Context *, Json *, const char *, bool, bool, Id);
 bare_response *view_insights(Context *, Json *, const char *, Id days);
 bare_response *view_panel(bare_request *);
 bare_response *view_channel_directory(bare_request *);

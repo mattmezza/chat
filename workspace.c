@@ -395,7 +395,7 @@ bare_response *channel_action(bare_request *r)
         Json *out = json_object_new_object();
         add(out, "members",
             rows(c.db,
-                 "SELECT u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,u.profile_key,m.role,m.seen,cm.manager FROM channel_members cm JOIN "
+                 "SELECT u.id,u.name,u.display_name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,u.profile_key,m.role,m.seen,cm.manager FROM channel_members cm JOIN "
                  "users u ON u.id=cm.user_id "
                  "JOIN members m ON m.user_id=u.id AND m.workspace_id=? WHERE cm.channel_id=? ORDER BY "
                  "cm.manager DESC,cm.user_id LIMIT 6",
@@ -416,6 +416,7 @@ bare_response *channel_action(bare_request *r)
 #ifdef APP_HTML
         if (fragment_requested(r)) {
             Json *channel = view_channel(&c);
+            add_int(out,"show_display",prefers_display_names(&c));
             workspace_url_key(c.db, c.workspace, c.workspace_key);
             sqlite3_close(c.db);
             return view_details(&c, channel, out);
@@ -553,12 +554,12 @@ static void counts(Json *out, Context *c, Id since)
     if (ch)
         add(out, "people",
             rows(c->db,
-                 "SELECT coalesce(u.name,m.original_author,'Former teammate') name,count(*) "
+                 "SELECT coalesce(m.original_author," CHAT_USER_NAME("u","?3") ",'Former teammate') name,count(*) "
                  "messages,max(m.created) last "
                  "FROM messages m LEFT JOIN users u ON u.id=m.user_id WHERE m.channel_id=? AND m.created>=? "
                  "GROUP BY u.id,m.original_author "
                  "ORDER BY messages DESC,name LIMIT 20",
-                 "ii", ch, since));
+                 "iii", ch, since,(Id)prefers_display_names(c)));
 }
 
 bare_response *insights(bare_request *r)
@@ -581,11 +582,11 @@ bare_response *insights(bare_request *r)
     } else if (choice(view, "saved", "threads")) {
         Id before = integer(query(r, "before"));
         Id mode = !strcmp(view, "saved") ? 1 : !strcmp(view, "threads") ? 2 : 0;
-        add(out, "messages",
-            rows(c.db,
+        bool display=prefers_display_names(&c);
+        Json *messages=rows(c.db,
                  "SELECT "
-                 "m.id,m.channel_id,m.thread_id,m.body,m.created,coalesce(u.name,m.original_author,'Former "
-                 "teammate') author,"
+                 "m.id,m.channel_id,m.thread_id,m.body,m.created,coalesce(m.original_author," CHAT_USER_NAME("u","?6")
+                 ",'Former teammate') author,"
                  "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE c.name END channel "
                  "FROM messages m JOIN channels c ON c.id=m.channel_id LEFT JOIN users u ON u.id=m.user_id "
                  "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 WHERE c.workspace_id=?2 "
@@ -596,7 +597,10 @@ bare_response *insights(bare_request *r)
                  "WHERE tf.message_id=m.id AND tf.user_id=?1 AND tf.enabled=1) OR EXISTS(SELECT 1 FROM messages t "
                  "WHERE t.thread_id=m.id AND (m.user_id=?1 OR t.user_id=?1))))) "
                  "AND m.id<?5 ORDER BY m.id DESC LIMIT 40",
-                 "iisii", actor, ws, c.role, mode, before ? before : (Id)9223372036854775807LL));
+                 "iisiii", actor, ws, c.role, mode, before ? before : (Id)9223372036854775807LL,(Id)display);
+        for (size_t i=0;i<json_object_array_length(messages);i++)
+            mention_text_preview(json_object_array_get_idx(messages,i),"body",&c,display);
+        add(out,"messages",messages);
     } else if (!strcmp(view, "channel") && c.channel && channel_manage(&c)) {
         counts(out, &c, number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days));
     } else if (!strcmp(view, "workspace") && permitted) {
@@ -657,10 +661,10 @@ bare_response *insights(bare_request *r)
         Id before = integer(query(r, "before"));
         add(out, "events",
             rows(c.db,
-                 "SELECT a.id,a.created,a.action,a.detail,coalesce(u.name,'System') actor FROM audit a LEFT "
+                 "SELECT a.id,a.created,a.action,a.detail,coalesce(" CHAT_USER_NAME("u","?3") ",'System') actor FROM audit a LEFT "
                  "JOIN users u ON u.id=a.actor "
-                 "WHERE a.workspace_id=? AND a.id<? ORDER BY a.id DESC LIMIT 60",
-                 "ii", ws, before ? before : (Id)9223372036854775807LL));
+                 "WHERE a.workspace_id=?1 AND a.id<?2 ORDER BY a.id DESC LIMIT 60",
+                 "iii",ws,before ? before : (Id)9223372036854775807LL,(Id)prefers_display_names(&c)));
     } else if (!strcmp(view, "settings") && permitted) {
         add(out, "workspace", rows(c.db, "SELECT id,name,color,retention FROM workspaces WHERE id=?", "i", ws));
 #ifdef APP_HTML

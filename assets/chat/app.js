@@ -216,6 +216,12 @@ function applyPreferences(me = {}) {
   local.set("chat-accent", root.dataset.accent);
   root.dataset.font = me.font || "default";
   root.dataset.messageSize = me.message_size || "standard";
+  const displayNames = String(Boolean(me.show_display));
+  if (root.dataset.displayNames !== displayNames) {
+    root.dataset.displayNames = displayNames;
+    state.timelineVersion = null;
+    timeline.querySelectorAll("[data-older]").forEach((page) => page.remove());
+  }
   local.set("chat-font", root.dataset.font);
   for (const [attr, key, fallback] of [
     ["gradient", "gradient", false],
@@ -413,8 +419,8 @@ async function syncSidebar() {
   const statusActive = !data.me.status_until || data.me.status_until > now;
   const chronological = [...(data.sections || []), ...(data.sidebar_orders || [])].some(({ sort }) => sort === "recent" || sort === "oldest");
   const signature = JSON.stringify([ws, data.me, statusActive, snoozing, data.workspaces, data.role, data.sections, data.placements, data.sidebar_orders,
-    data.channels?.map(({ id, name, kind, initials, color, online, unread, presence, avatar_version, status_emoji, status_text, status_until, activity_at }) =>
-      [id, name, kind, initials, color, online > now - 180 ? "online" : online > now - 900 ? "away" : "offline",
+    data.channels?.map(({ id, name, alternate_name, kind, initials, color, online, unread, presence, avatar_version, status_emoji, status_text, status_until, activity_at }) =>
+      [id, name, alternate_name, kind, initials, color, online > now - 180 ? "online" : online > now - 900 ? "away" : "offline",
         unread, presence, avatar_version, chronological ? activity_at : 0, !status_until || status_until > now ? [status_emoji, status_text] : null])]);
   if (signature === sidebarSignature) {
     if (sidebarRequest?.signature !== signature) sidebarRequest?.abort();
@@ -476,7 +482,9 @@ function refreshHeader() {
   }
   $("#channel-name").textContent = channel.name;
   $("#channel-topic").textContent =
-    (dm ? (channel.group_dm ? "Group message" : "Direct message") : channel.topic) || "Channel conversation";
+    (dm ? (channel.group_dm ? "Group message" :
+      channel.alternate_name ? `(${channel.alternate_name}) · Direct message` : "Direct message") : channel.topic) || "Channel conversation";
+  $("#channel-name").title = dm && !channel.group_dm && channel.alternate_name ? `(${channel.alternate_name})` : "";
   composer.placeholder = `Message ${dm ? channel.name : "#" + channel.name}`;
   const callLabel = channel.room ? "Join call" : "Start call";
   $("#call-button span").textContent = callLabel;
@@ -758,6 +766,7 @@ async function selectChannel(
       if (!channelFragments) await loadDetails();
     }
     if (returning || leavingThread) drawerOpen(revealDetails);
+    if (returning && revealDetails) await loadDetails();
     if (!state.timelineVersion) await loadTimeline({ scroll: true });
     return;
   }
