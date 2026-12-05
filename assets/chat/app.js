@@ -6,7 +6,7 @@ import { readLocation, returnLocation, screenLocation } from "/assets/chat/navig
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, syncMarkup,
-} from "/assets/chat/markup.js?v=12";
+} from "/assets/chat/markup.js?v=13";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;

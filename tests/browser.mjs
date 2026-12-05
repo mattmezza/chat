@@ -157,6 +157,19 @@ try {
     await compose.press('Control+b');
     assert.equal(await compose.textContent(),'selected text');
     assert.equal(await source.inputValue(),'**selected text**');
+    await compose.press('ControlOrMeta+a');
+    await compose.press('Backspace');
+    await compose.pressSequentially('`code` and **options** afterward.');
+    assert.equal(await source.inputValue(),'`code` and **options** afterward.');
+    assert.equal(await compose.textContent(),'code and options afterward.');
+    for (let i = 0; i < ' afterward.'.length; i++) await compose.press('ArrowLeft');
+    for (let i = 0; i < 'options'.length; i++) await compose.press('Shift+ArrowLeft');
+    const highlighted = await owner.evaluate(()=>window.getSelection().toString());
+    assert.ok(highlighted.length && 'options'.endsWith(highlighted));
+    const remaining = 'options'.slice(0,'options'.length-highlighted.length);
+    await compose.press('Control+b');
+    assert.equal(await source.inputValue(),'`code` and '+(remaining ? '**'+remaining+'**' : '')+highlighted+' afterward.');
+    assert.equal(await compose.textContent(),'code and options afterward.');
     for (const [button, markers, typed] of [
         ['Bold','****','**entry**'],
         ['Italic','__','_entry_'],

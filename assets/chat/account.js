@@ -1,4 +1,4 @@
-import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js?v=12";
+import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js?v=13";
 
 const dateField = (date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);

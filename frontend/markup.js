@@ -17,7 +17,7 @@ const listPrefix = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)/;
 const syntaxReady = StateEffect.define();
 let syntax, loadingSyntax;
 function loadSyntax() {
-  return loadingSyntax ||= import("/assets/chat/code-highlight.js?v=12").then(module => syntax = module);
+  return loadingSyntax ||= import("/assets/chat/code-highlight.js?v=13").then(module => syntax = module);
 }
 
 export function highlightBlocks(root) {
@@ -147,26 +147,49 @@ export function replaceMarkup(field, insert, from, to, start = insert.length, en
   markupInput(field).focus();
 }
 
-const inlineWrap = { bold: "**", italic: "_", strike: "~~", code: "`" };
+const inlineWrap = {
+  bold: ["**", "StrongEmphasis"],
+  italic: ["_", "Emphasis"],
+  strike: ["~~", "Strikethrough"],
+  code: ["`", "InlineCode"],
+};
+
+function wrappedSelection(field, name, from, to) {
+  if (from === to) return;
+  const tree = editors.get(field)?.view.state.field(formatting).tree;
+  for (let node = tree?.resolveInner(from, 1); node; node = node.parent) {
+    if (node.name !== name) continue;
+    const open = node.firstChild, close = node.lastChild;
+    if (from < close.from && to > open.to && to <= close.to) return { open, close };
+  }
+}
+
+function wrapLine(text, open, close = open) {
+  const value = text.trim();
+  return value ? text.replace(value, () => open + value + close) : text;
+}
 
 export function formatMarkup(field, type) {
   const [from, to] = markupSelection(field), source = field.value, text = source.slice(from, to);
-  const marker = inlineWrap[type];
-  if (marker) {
+  const wrap = inlineWrap[type];
+  if (wrap) {
+    const [marker, name] = wrap;
     const before = from - marker.length, after = to + marker.length;
-    if (before >= 0 && source.slice(before, from) === marker && source.slice(to, after) === marker)
-      replaceMarkup(field, text, before, after, 0, text.length);
-    else if (text.length >= 2 * marker.length && text.startsWith(marker) && text.endsWith(marker)) {
-      const unwrapped = text.slice(marker.length, -marker.length);
-      replaceMarkup(field, unwrapped, from, to, 0, unwrapped.length);
-    }
-    else if (!text.trim())
+    const wrapped = wrappedSelection(field, name, from, to);
+    if (wrapped) {
+      const { open, close } = wrapped;
+      const start = Math.max(from, open.to), end = Math.min(to, close.from);
+      const opening = source.slice(open.from, open.to), closing = source.slice(close.from, close.to);
+      const prefix = wrapLine(source.slice(open.to, start), opening, closing);
+      const suffix = wrapLine(source.slice(end, close.from), opening, closing);
+      replaceMarkup(field, prefix + source.slice(start, end) + suffix, open.from, close.to,
+        prefix.length, prefix.length + end - start);
+    } else if (!text && before >= 0 && source.slice(before, from) === marker && source.slice(to, after) === marker) {
+      replaceMarkup(field, "", before, after);
+    } else if (!text.trim()) {
       replaceMarkup(field, marker + text + marker, from, to, marker.length, marker.length + text.length);
-    else {
-      const formatted = text.split("\n").map(line => {
-        const value = line.trim();
-        return value ? line.replace(value, marker + value + marker) : line;
-      }).join("\n");
+    } else {
+      const formatted = text.split("\n").map(line => wrapLine(line, marker)).join("\n");
       replaceMarkup(field, formatted, from, to, formatted.indexOf(marker) + marker.length, formatted.lastIndexOf(marker));
     }
   } else if (type === "link") {
