@@ -36,12 +36,12 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.4.0/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.4.1/install.sh | sudo sh
 ```
 
 The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, and attachment storage. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
 
-For automation pass `--non-interactive`. Use `--version v0.4.0` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
+For automation pass `--non-interactive`. Use `--version v0.4.1` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
 
 <details>
 <summary>Run with Docker</summary>
@@ -54,7 +54,7 @@ docker run -d --name chat --restart unless-stopped --read-only \
   -p 127.0.0.1:8080:8080 \
   -v chat-data:/data \
   -e CHAT_BLOB_DIR=/data/objects \
-  ghcr.io/mattmezza/chat:v0.4.0
+  ghcr.io/mattmezza/chat:v0.4.1
 ```
 
 Open [http://localhost:8080](http://localhost:8080). If you use a bind mount, give UID/GID 65532 write access to the data directory. For production, pass the S3 settings with `--env-file`. Set `BARE_HOST=chat.example.com` and `BARE_ORIGIN=https://chat.example.com` when using a public reverse proxy. Keep the backend port private.
@@ -182,9 +182,13 @@ Create integrations in **Workspace settings → Integrations**. Send incoming me
 
 Chat uses one server process with eight request workers and one maintenance worker. Directory, permission, channel, group, and per-seat storage tables fetch up to 40 rows per page. Conversation details return six member previews and a count. Workspace refreshes carry conversation summaries and omit the full member directory.
 
+Visible tabs check for changes to conversations, active calls, scheduled messages, and unread activity every 2.2 seconds. An idle check returns HTTP 204 with an empty body. Chat fetches the sections it needs when their versions change and refreshes slower-moving profile and presence data about every 45 seconds while the tab is visible.
+
 Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles media, browser interaction, and the offline send queue. The WebRTC module loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.4.0 server used 17.9 MiB RSS after initial owner setup and peaked at 34.8 MiB. Directory and permissions HTML pages took 82 and 69 ms at p95. A directory substring search took 268 ms, the timeline took 81 ms, and the indexed mention picker and selective message search took 68 and 78 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.4.1 server used 17.8 MiB RSS after initial owner setup and peaked at 35.2 MiB. The idle change check took 62 ms at p95 with an empty response body. A full workspace snapshot took 137 ms at p95 and returned 1,766 bytes in this fixture.
+
+Directory and permissions HTML pages took 60 and 59 ms at p95. A directory substring search took 237 ms, the timeline took 68 ms, and the indexed mention picker and selective message search took 56 and 63 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -218,6 +222,6 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. To ve
 
 ## Release
 
-With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.4.0`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
+With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.4.1`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)
