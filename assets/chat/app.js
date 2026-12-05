@@ -1463,7 +1463,7 @@ const operations = {
     const content = await fragment(`/w/${ws}/profiles/${Number(target.dataset.user)}`);
     if (ws === state.workspace && at === viewEpoch) {
       fillProfileTime(content);
-      popup("Profile", content);
+      openDialog(content);
     }
   },
   "edit-own-profile": () => {

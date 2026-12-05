@@ -363,7 +363,7 @@ try {
 
     await member.goto(base+'/?w='+ws+'&c='+channel);
     await (await message(member,'Browser message')).getByRole('button',{name:'Browser Owner',exact:true}).click();
-    const authorProfile=member.getByRole('dialog',{name:'Profile'});
+    const authorProfile=member.getByRole('dialog',{name:'Browser Owner'});
     await authorProfile.getByRole('heading',{name:'Browser Owner',exact:true}).waitFor(timeout);
     await authorProfile.getByRole('button',{name:'Message',exact:true}).click();
     await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
@@ -680,7 +680,7 @@ try {
     await openRole(owner,'Send message').click();
     const mention=(await message(owner,'Pipeline update')).getByRole('button',{name:'@Browser Member',exact:true});
     await mention.click();
-    const contact=owner.getByRole('dialog',{name:'Profile'});
+    const contact=owner.getByRole('dialog',{name:'Browser Member'});
     await contact.getByRole('heading',{name:'Browser Member'}).waitFor(timeout);
     await contact.getByRole('link',{name:'View profile',exact:true}).click();
     await owner.locator('#panel-page').getByRole('heading',{name:'Browser Member',exact:true,level:1}).waitFor(timeout);

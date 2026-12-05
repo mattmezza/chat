@@ -555,34 +555,43 @@ bare_response *contact_profile(bare_request *r)
         json_object_put(list);
         return html(r,&b,200);
     }
-    buf(&b,"<section class=\"contact-card\"><div class=\"contact-cover\" aria-hidden=\"true\"></div>"
-        "<div class=\"contact-identity\">");
-    view_avatar(&b,person,presence);
-    buf(&b,"<div><h3>");
+    buf(&b,"<section class=\"contact-card\"><header class=\"contact-header\">"
+        "<button type=\"button\" class=\"icon-button contact-close\" data-close-dialog aria-label=\"Close\">");
+    view_icon(&b,"x");
+    buf(&b,"</button><div class=\"contact-identity\">");
+    view_avatar(&b,person,NULL);
+    buf(&b,"<div class=\"contact-name\"><h2 tabindex=\"-1\" data-focus>");
     escape(&b,*display ? display : name);
-    buf(&b,"</h3>");
+    buf(&b,"</h2>");
     if (*display && strcmp(display,name)) {
-        buf(&b,"<p>"); escape(&b,name); buf(&b,"</p>");
+        buf(&b,"<p class=\"contact-full-name\">"); escape(&b,name); buf(&b,"</p>");
     }
     if (*str(person,"job_title")) {
-        buf(&b,"<p>"); escape(&b,str(person,"job_title")); buf(&b,"</p>");
+        buf(&b,"<p class=\"contact-job\">"); escape(&b,str(person,"job_title")); buf(&b,"</p>");
     }
-    buf(&b,"<span class=\"profile-presence %s\">%s</span></div></div>",presence,availability);
+    buf(&b,"</div></div><div class=\"contact-availability\"><span class=\"profile-presence %s\">%s</span>",presence,availability);
     if (custom) {
-        buf(&b,"<p class=\"contact-status\">");
-        escape(&b,emoji); if (*emoji && *status) buf(&b," "); escape(&b,status); buf(&b,"</p>");
+        buf(&b,"<span class=\"contact-status\">");
+        if (*emoji) {
+            buf(&b,"<span class=\"contact-status-emoji\">"); escape(&b,emoji); buf(&b,"</span>");
+        }
+        escape(&b,status);
+        buf(&b,"</span>");
     }
+    buf(&b,"</div></header><div class=\"contact-body\">");
     if (*str(person,"bio")) {
-        buf(&b,"<p class=\"contact-about\">");
+        buf(&b,"<section class=\"contact-about\"><h3>About</h3><p>");
         escape(&b,str(person,"bio"));
-        buf(&b,"</p>");
+        buf(&b,"</p></section>");
     }
     buf(&b,"<dl class=\"contact-details\">");
     profile_details(&b,person);
-    buf(&b,"</dl><div class=\"preference-actions\"><a class=\"secondary\" href=\"/app/%s/profile/%s\" "
-           "data-do=\"profile\" data-user=\"%lld\">View profile</a>",c.workspace_key,str(person,"profile_key"),id);
+    buf(&b,"</dl></div><footer class=\"contact-actions\"><a class=\"contact-profile-link\" href=\"/app/%s/profile/%s\" "
+           "data-do=\"profile\" data-user=\"%lld\">View profile ",c.workspace_key,str(person,"profile_key"),id);
+    view_icon(&b,"arrow-right");
+    buf(&b,"</a>");
     profile_actions(&b,self,direct,id);
-    buf(&b,"</div></section>");
+    buf(&b,"</footer></section>");
     json_object_put(list);
     return html(r,&b,200);
 }
