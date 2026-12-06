@@ -86,7 +86,8 @@ static void headers(bare_request *r, bare_response *response, void *unused)
         "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; "
         "base-uri 'none'; form-action 'self'; worker-src 'self'");
     bare_str path=bare_request_path(r);
-    if (bare_request_actor(r) || (path.len>=8 && !memcmp(path.data,"/api/v1/",8)))
+    if (bare_request_actor(r) || (path.len>=5 && !memcmp(path.data,"/api/",5)) ||
+        (path.len>=7 && !memcmp(path.data,"/hooks/",7)))
         bare_response_header(response, "Cache-Control", "private, no-store");
 }
 
@@ -128,6 +129,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/scheduled/{scheduled}", BARE_SESSION, scheduled_edit_fields),
     ROUTE(BARE_GET, "/w/{workspace}/panels/{view}", BARE_SESSION, view_panel),
     ROUTE(BARE_GET, "/w/{workspace}/channels", BARE_SESSION, view_channel_directory),
+    ROUTE(BARE_GET, "/w/{workspace}/files", BARE_SESSION, files_overview),
     ROUTE(BARE_GET, "/w/{workspace}/dialogs/{view}", BARE_SESSION, view_dialog),
 #ifdef BARE_DEV
     ROUTE(BARE_GET, "/__bare/reload.js", BARE_PUBLIC, app_dev_script),
@@ -142,6 +144,10 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/avatars/{user}", BARE_SESSION, avatar_read),
     ROUTE(BARE_GET, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
     ROUTE(BARE_POST, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
+    ROUTE(BARE_GET, "/api/{method}", BARE_PUBLIC, slack_api),
+    ROUTE(BARE_POST, "/api/{method}", BARE_PUBLIC, slack_api),
+    ROUTE(BARE_POST, "/hooks/slack/{token}", BARE_PUBLIC, slack_hook),
+    ROUTE(BARE_POST, "/hooks/slash/{token}", BARE_PUBLIC, slash_response),
     ROUTE(BARE_GET, "/api/v1/workspaces/{workspace}/channels", BARE_PUBLIC, bot_channels),
     ROUTE(BARE_GET, "/api/v1/workspaces/{workspace}/channels/{channel}/messages", BARE_PUBLIC, bot_messages),
     {.method=BARE_POST, .path="/api/v1/workspaces/{workspace}/channels/{channel}/messages",
@@ -156,6 +162,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/state", BARE_SESSION, state_view),
     ROUTE(BARE_GET, "/w/{workspace}/changes", BARE_SESSION, workspace_changes),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/timeline", BARE_SESSION, timeline),
+    ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/command", BARE_SESSION, slash_command),
     {.method = BARE_POST,
      .path = "/w/{workspace}/c/{channel}/messages/{action}",
      .access = BARE_SESSION,
@@ -170,6 +177,9 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/scheduled", BARE_SESSION, scheduled_list),
     ROUTE(BARE_POST, "/w/{workspace}/scheduled", BARE_SESSION, scheduled_write),
     ROUTE(BARE_GET, "/files/{file}", BARE_SESSION, media_read),
+    ROUTE(BARE_GET, "/link-icons/{link}", BARE_SESSION, link_icon),
+    ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/resources", BARE_SESSION, channel_resources),
+    ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/resources", BARE_SESSION, channel_resources),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/settings/{action}", BARE_SESSION, workspace_action),

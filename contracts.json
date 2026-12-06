@@ -34,6 +34,8 @@
           "edit",
           "delete",
           "reaction",
+          "pin",
+          "unpin",
           "save",
           "follow",
           "unfollow"

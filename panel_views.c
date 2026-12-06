@@ -72,7 +72,7 @@ static void numeric(Buffer *b, Id n)
     buf(b, "<td>%lld</td>", n);
 }
 
-static void size_text(Buffer *b, Id n)
+void view_size(Buffer *b, Id n)
 {
     const char *units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB"};
     double count = n;
@@ -90,7 +90,7 @@ static void size_text(Buffer *b, Id n)
 static void size_cell(Buffer *b, Id n)
 {
     buf(b, "<td>");
-    size_text(b, n);
+    view_size(b, n);
     buf(b, "</td>");
 }
 
@@ -350,7 +350,7 @@ static void metric(Buffer *b, const char *icon, const char *label, Id n, bool by
     buf(b, "<div class=\"metric\">");
     view_icon(b, icon);
     buf(b, "<b>");
-    if (bytes) size_text(b, n);
+    if (bytes) view_size(b, n);
     else buf(b, "%lld", n);
     buf(b, "</b><span>%s</span></div>", label);
 }
@@ -561,7 +561,8 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
                 bool enabled = flag(app, "enabled");
                 buf(b, "<tr>");
                 td(b, str(app, "name"));
-                td(b, str(app, "kind"));
+                td(b,*str(app,"command") ? str(app,"command") :
+                    !strcmp(str(app,"protocol"),"slack") ? "Slack events" : str(app,"kind"));
                 buf(b, "<td>#");
                 escape(b, str(app, "channel"));
                 buf(b, "</td>");
@@ -706,6 +707,7 @@ static void groups_page(Buffer *b, const Context *c, Id after)
         if (manage) {
             buf(b,"<div class=\"group-row-actions\">");
             setting_row_button(b,id,"group-members","Manage members",NULL);
+            setting_row_button(b,id,"group-channels","Auto-join channels","hash");
             setting_row_button(b,id,"group-rename","Rename group","edit");
             setting_row_button(b,id,"group-delete","Delete group","trash");
             buf(b,"</div>");
@@ -910,7 +912,7 @@ bare_response *view_dialog(bare_request *r)
     bool channel_view = !strcmp(view, "edit-channel") || !strcmp(view, "channel-members") ||
                         !strcmp(view, "move-channel") || !strcmp(view, "convert-dm");
     bool admin_view = !strcmp(view, "invite") || !strcmp(view, "integration") || !strcmp(view,"new-bot") ||
-                      !strcmp(view, "group-form") || !strcmp(view, "group-members");
+                      !strcmp(view, "group-form") || !strcmp(view, "group-members") || !strcmp(view,"group-channels");
     if ((admin_view && !admin(&c)) || (channel_view &&
         (!channel_access(c.db, channel, c.actor->id, &actual, NULL) || actual != c.workspace))) {
         sqlite3_close(c.db);
@@ -963,11 +965,14 @@ bare_response *view_dialog(bare_request *r)
         buf(&b, "<label>Type<select name=\"kind\">");
         view_option(&b, "inbound", "Inbound message webhook", true);
         view_option(&b, "outbound", "Outbound message webhook", false);
+        view_option(&b, "slack-events", "Slack-compatible message events", false);
+        view_option(&b, "slack-command", "Slack-compatible slash command", false);
         buf(&b, "</select></label>");
         channel_options(&b, &c, false);
         field(&b, "endpoint", "HTTPS endpoint for outbound webhooks", "", "type=\"url\" maxlength=\"1024\" placeholder=\"https://…\"");
+        field(&b, "command", "Slash command (if applicable)", "", "maxlength=\"81\" placeholder=\"/example\"");
         dialog_submit(&b, "Create integration");
-    } else if (!strcmp(view, "group-form") || !strcmp(view, "group-members")) {
+    } else if (!strcmp(view, "group-form") || !strcmp(view, "group-members") || !strcmp(view,"group-channels")) {
         Json *list = rows(c.db, "SELECT name FROM user_groups WHERE id=? AND workspace_id=?", "ii", target, c.workspace);
         record = json_object_get(view_row(list, 0));
         json_object_put(list);
@@ -975,6 +980,28 @@ bare_response *view_dialog(bare_request *r)
             dialog_form(&b, target ? "Rename user group" : "Create user group");
             field(&b, "name", "Group handle", str(record, "name"), slug);
             dialog_submit(&b, target ? "Save name" : "Create group");
+        } else if (record && !strcmp(view,"group-channels")) {
+            dialog_form(&b,"Auto-join channels");
+            caption(&b,"New members of this group automatically join these channels, including any private channels listed here. They can see the channel’s history.");
+            Json *channels=rows(c.db,"SELECT c.id,c.name,c.kind,EXISTS(SELECT 1 FROM group_channels gc "
+                "WHERE gc.group_id=? AND gc.channel_id=c.id) AS selected FROM channels c "
+                "WHERE c.workspace_id=? AND c.kind<>'dm' AND c.archived IS NULL AND "
+                "(c.kind='public' OR c.members_only=0 OR EXISTS(SELECT 1 FROM channel_members "
+                "WHERE channel_id=c.id AND user_id=?)) ORDER BY c.name","iii",target,c.workspace,c.actor->id);
+            if (view_count(channels)) {
+                buf(&b,"<label>Channel<select name=\"channel\" required><option value=\"\">Choose a channel</option>");
+                for (size_t i=0;i<view_count(channels);i++) {
+                    Json *ch=view_row(channels,i);
+                    buf(&b,"<option value=\"%lld\">#",val(ch,"id"));
+                    escape(&b,str(ch,"name"));
+                    buf(&b,"%s%s</option>",!strcmp(str(ch,"kind"),"private")?" (private)":"",
+                        flag(ch,"selected")?" · Auto-join on":"");
+                }
+                buf(&b,"</select></label><label>Automatic enrollment<select name=\"enrollment\">"
+                    "<option value=\"on\">On</option><option value=\"off\">Off</option></select></label>");
+            } else caption(&b,"No channels are available.");
+            json_object_put(channels);
+            dialog_submit(&b,"Save channel setting");
         } else if (record) {
             dialog_head(&b, str(record, "name"), "@");
             view_browser(&b, &c, "group-add", target, "Find someone to add");

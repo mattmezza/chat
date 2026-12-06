@@ -57,6 +57,10 @@ bare_response *room_action(bare_request *r)
     Context c;
     if (!context_open(&c, r, !polling) || !c.channel)
         return problem(r, 404, "Meeting unavailable.");
+    if (!channel_joined(c.db,c.channel,c.actor->id)) {
+        sqlite3_close(c.db);
+        return problem(r,403,"Join this channel to participate in a meeting.");
+    }
     if ((!strcmp(action, "start") || !strcmp(action, "join")) &&
         number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
         sqlite3_close(c.db);

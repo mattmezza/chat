@@ -240,7 +240,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
     Id a = c->actor->id;
     return rows(
             c->db,
-            "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.name AS slug,"
+            "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.auto_join,c.name AS slug,"
             "coalesce((SELECT max(x.created) FROM messages x WHERE x.channel_id=c.id),c.created) activity_at,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
             "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT " CHAT_USER_NAME("u2","?13") " person FROM channel_members x "
@@ -270,9 +270,9 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "AND m2.user_id=u.id "
             "WHERE c.workspace_id=?6 AND c.id>?7 AND (?8=0 OR c.id=?9) AND "
             "(?10<>0 OR (c.archived IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id "
-            "AND h.user_id=cm.user_id))) AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?11<>'guest') "
+            "AND h.user_id=cm.user_id))) AND (cm.user_id IS NOT NULL OR (?10<>0 AND ((c.kind='public' AND ?11<>'guest') "
             "OR "
-            "(c.kind='private' AND c.members_only=0 AND ?12 IN ('owner','admin'))) ORDER BY c.id LIMIT ?14",
+            "(c.kind='private' AND c.members_only=0 AND ?12 IN ('owner','admin'))))) ORDER BY c.id LIMIT ?14",
             "iiiiiiiiiissii", only, a, a, a, a, c->workspace, after, only, only, only,
             c->role,c->role,(Id)prefers_display_names(c),limit);
 }
@@ -296,10 +296,8 @@ static bool workspace_stamp(const Context *c, char out[17])
         "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
         "LEFT JOIN hidden_dms h ON h.channel_id=c.id AND h.user_id=?1 "
         "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?1 "
-        "WHERE c.workspace_id=?2 AND c.archived IS NULL AND h.user_id IS NULL "
-        "AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?3<>'guest') OR "
-        "(c.kind='private' AND c.members_only=0 AND ?3 IN ('owner','admin'))) ORDER BY c.id",
-        "iis",c->actor->id,c->workspace,c->role);
+        "WHERE c.workspace_id=?2 AND c.archived IS NULL AND h.user_id IS NULL AND cm.user_id IS NOT NULL ORDER BY c.id",
+        "ii",c->actor->id,c->workspace);
     if (!s) return false;
     uint64_t stamp=change_text(UINT64_C(14695981039346656037),c->role);
     int status;
@@ -482,7 +480,11 @@ static const char *const projection =
     "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author," CHAT_USER_NAME("qu","?1") ",'Former teammate') ELSE '' "
     "END quote_name,"
     "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id) replies,"
-    "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?2) saved "
+    "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?2) saved,"
+    "EXISTS(SELECT 1 FROM message_links l WHERE l.message_id=m.id) linked,"
+    "EXISTS(SELECT 1 FROM pinned_messages p WHERE p.message_id=m.id) pinned,"
+    "(SELECT archived IS NULL FROM channels WHERE id=m.channel_id) pinnable,"
+    "(SELECT kind='dm' FROM channels WHERE id=m.channel_id) direct "
     "FROM messages m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN messages q ON q.id=m.quote_id "
     "LEFT JOIN users qu ON qu.id=q.user_id ";
 
@@ -498,7 +500,7 @@ static void reaction_button(Buffer *b, const char *emoji, const char *css, bool 
     buf(b,"</button>");
 }
 
-static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json *prefs)
+static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json *prefs, bool joined)
 {
     Id id = val(m, "id");
     const char *who = str(m, "name"), *body = str(m, "body");
@@ -546,6 +548,8 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     }
     if (val(m, "edited"))
         buf(b, "<small>(edited)</small>");
+    if (flag(m,"pinned"))
+        buf(b,"<small class=\"pinned-label\"><i class=\"icon i-pin\" aria-hidden=\"true\"></i> Pinned</small>");
     buf(b, "</div>");
     if (*str(m, "quote_name")) {
         buf(b, "<blockquote><b>");
@@ -561,6 +565,8 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     message_markup(b,system ? "New members can see the conversation’s history." : body,c,flag(prefs,"show_display"));
     clear(&resolved);
     buf(b, "</div>");
+    if (flag(m,"linked") && (!item(prefs,"link_previews") || flag(prefs,"link_previews")))
+        render_link_cards(b,db,id);
     Json *files = rows(db, "SELECT id,name,mime,size FROM files WHERE message_id=? ORDER BY id", "i", id);
     for (size_t i = 0; i < json_object_array_length(files); i++) {
         Json *file = json_object_array_get_idx(files, i);
@@ -609,7 +615,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         buf(b, "%lld %s</button>", replies, replies == 1 ? "reply" : "replies");
     }
     buf(b, "</div><div class=\"message-actions\">");
-    if (!system && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"))) {
+    if (joined && !system && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"))) {
         const char *keys[] = {"reaction_1", "reaction_2", "reaction_3"};
         const char *defaults[] = {"👍", "✅", "👀"};
         buf(b,"<div class=\"quick-reactions\" role=\"group\" aria-label=\"Quick reactions\">");
@@ -626,12 +632,21 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         buf(b,"</div>");
     }
     json_object_put(react);
+    if (joined && flag(m,"pinnable") && !system) {
+        bool pinned=flag(m,"pinned");
+        const char *label=flag(m,"direct") ? (pinned?"Unpin from conversation":"Pin to conversation") :
+            (pinned?"Unpin from channel":"Pin to channel");
+        buf(b,"<button type=\"button\" class=\"icon-button%s\" data-action=\"%s\" title=\"%s\" aria-label=\"%s\">",
+            pinned?" marked":"",pinned?"unpin":"pin",label,label);
+        icon(b,"pin");
+        buf(b,"</button>");
+    }
     static const char *const actions[][3] = {
         {"react", "smile", "Add reaction"},  {"thread", "chat", "Reply in thread"},
         {"quote", "quote", "Quote message"}, {"save", "bookmark", "Save message"},
         {"edit", "edit", "Edit message"},    {"delete", "trash", "Delete message"}};
     for (size_t i = 0; i < sizeof(actions) / sizeof(*actions); i++) {
-        if ((i == 4 && val(m, "user_id") != c->actor->id) ||
+        if ((!joined && i!=1 && i!=3) || (i == 4 && val(m, "user_id") != c->actor->id) ||
             (i == 5 && val(m, "user_id") != c->actor->id && !channel_manage(c)) ||
             (i == 1 && val(m, "thread_id")))
             continue;
@@ -643,7 +658,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         icon(b, actions[i][1]);
         buf(b, "</button>");
     }
-    if (!val(m,"thread_id")) {
+    if (joined && !val(m,"thread_id")) {
         bool following=flag(m,"followed");
         const char *label=following?"Unfollow thread":"Follow thread";
         buf(b,"<button type=\"button\" class=\"icon-button%s\" data-action=\"%s\" title=\"%s\" aria-label=\"%s\">",
@@ -696,8 +711,9 @@ bare_response *timeline(bare_request *r)
     Buffer cards[40] = {0};
     size_t count = 0, payload = 0;
     bool more = total > 40;
+    bool joined=channel_joined(c.db,c.channel,c.actor->id);
     for (; count < total && count < 40; count++) {
-        message_card(&cards[count], c.db, json_object_array_get_idx(messages, count), &c,prefs);
+        message_card(&cards[count], c.db, json_object_array_get_idx(messages, count), &c,prefs,joined);
         if (cards[count].failed || payload + cards[count].len > 740000) {
             more = true;
             break;
@@ -774,7 +790,8 @@ Id insert_message(Context *c, const char *body, Id quote, Id thread, const char 
     if (!saved)
         return 0;
     Id id = sqlite3_last_insert_rowid(c->db);
-    return message_delivery(c->db, c->workspace, id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
+    return (!strstr(body,"://") || save_message_links(c->db,id,body)) &&
+        message_delivery(c->db,c->workspace,id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
 }
 
 bare_response *message_write(bare_request *r)
@@ -790,6 +807,10 @@ bare_response *message_write(bare_request *r)
     const char *action = request_string(r, payload.action);
     const char *body = request_string(r, payload.body);
     Id id = payload.id, actor = c.actor->id;
+    if (strcmp(action,"save") && !channel_joined(c.db,c.channel,actor)) {
+        sqlite3_close(c.db);
+        return problem(r,403,"Join this channel to participate.");
+    }
     bool success = false;
     int error = 422;
     if ((!strcmp(action, "send") || !strcmp(action, "edit")) &&
@@ -811,10 +832,15 @@ bare_response *message_write(bare_request *r)
             success = resolve_mentions(c.db,c.workspace,actor,body,&resolved) &&
                 run_sql(c.db, "UPDATE messages SET body=?,source_body=?,edited=unixepoch() WHERE id=?",
                     "ssi",resolved.data?resolved.data:body,resolved.data?body:"",id) &&
-                activity_message(c.db,c.workspace,id,true);
+                save_message_links(c.db,id,body) && activity_message(c.db,c.workspace,id,true);
             clear(&resolved);
             if (success)
                 audit(c.db, c.workspace, actor, "message.edited", "");
+        } else if ((!strcmp(action,"pin") || !strcmp(action,"unpin")) &&
+                   number(c.db,"SELECT 1 FROM channels WHERE id=? AND archived IS NULL","i",c.channel)) {
+            success=!strcmp(action,"pin") ?
+                run_sql(c.db,"INSERT OR IGNORE INTO pinned_messages(channel_id,message_id,user_id) VALUES(?,?,?)","iii",c.channel,id,actor) :
+                run_sql(c.db,"DELETE FROM pinned_messages WHERE channel_id=? AND message_id=?","ii",c.channel,id);
         } else if (!strcmp(action, "delete") && (author == actor || channel_manage(&c))) {
             success = run_sql(c.db, "DELETE FROM messages WHERE id=?", "i", id);
             if (success)
@@ -909,6 +935,10 @@ bare_response *media_write(bare_request *r)
     Context c;
     if (!context_open(&c, r, false) || !c.channel)
         return problem(r, 404, "Channel unavailable.");
+    if (!channel_joined(c.db,c.channel,c.actor->id)) {
+        sqlite3_close(c.db);
+        return problem(r,403,"Join this channel to upload files.");
+    }
     if (number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
         sqlite3_close(c.db);
         return problem(r, 409, "This channel is archived.");
@@ -930,7 +960,7 @@ bare_response *media_write(bare_request *r)
             return problem(r, 503, "Attachment storage is unavailable. Try again.");
         if (!context_open(&c, r, true) || !c.channel)
             return problem(r, 404, "Channel unavailable.");
-        id = insert_message(&c, caption, quote, thread, nonce);
+        id = channel_joined(c.db,c.channel,c.actor->id) ? insert_message(&c, caption, quote, thread, nonce) : 0;
         bool existing = id && number(c.db, "SELECT 1 FROM files WHERE message_id=?", "i", id);
         bool stored = id && (existing
             ? number(c.db, "SELECT 1 FROM files WHERE message_id=? AND name=? AND mime=? AND size=?",

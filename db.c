@@ -409,6 +409,11 @@ bool channel_access(sqlite3 *db, Id channel, Id user, Id *workspace, const char 
     return allowed;
 }
 
+bool channel_joined(sqlite3 *db, Id channel, Id user)
+{
+    return number(db,"SELECT 1 FROM channel_members WHERE channel_id=? AND user_id=?","ii",channel,user)>0;
+}
+
 void workspace_url_key(sqlite3 *db, Id id, char out[11])
 {
     sqlite3_stmt *stmt = sql(db, "SELECT url_key FROM workspaces WHERE id=?", "i", id);

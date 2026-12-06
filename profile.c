@@ -46,6 +46,7 @@ Json *account_profile(sqlite3 *db, Id user)
         "u.presence,u.timezone,u.timezone_manual,u.avatar_version,"
         "coalesce((SELECT max(seen) FROM members WHERE user_id=u.id),0) seen,"
         "p.theme,p.font,coalesce(p.accent,'workspace') accent,p.show_display,p.format_toolbar,p.compact,p.previews,"
+        "coalesce(p.corner_radius,'medium') corner_radius,coalesce(p.link_previews,1) link_previews,"
         "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
         "p.message_size,p.message_time,p.quick_reactions,p.reaction_1,p.reaction_2,p.reaction_3,"
@@ -92,13 +93,15 @@ static bool update_settings(Context *c, Json *p, const char *tab)
         return false;
     if (!strcmp(tab, "appearance")) {
         const char *theme = str(p, "theme"), *font = str(p, "font"), *accent = str(p, "accent");
+        const char *radius=str(p,"corner_radius");
         return one_of(theme, (const char *const[]){"light","dark","system","device",NULL}) &&
             one_of(font, (const char *const[]){"default","geist",NULL}) &&
             (!item(p, "accent") || !strcmp(accent, "workspace") || valid_palette(accent)) &&
             (!item(p, "gradient") || json_object_is_type(item(p, "gradient"), json_type_boolean)) &&
+            (!item(p,"corner_radius") || one_of(radius,(const char *const[]){"square","small","medium","large","full",NULL})) &&
             run_sql(c->db, "UPDATE user_preferences SET theme=?,font=?,accent=coalesce(nullif(?,''),accent),"
-                           "gradient=coalesce(nullif(?,-1),gradient) WHERE user_id=?",
-                "sssii", theme, font, accent, item(p, "gradient") ? (Id)flag(p, "gradient") : (Id)-1, me);
+                           "gradient=coalesce(nullif(?,-1),gradient),corner_radius=coalesce(nullif(?,''),corner_radius) WHERE user_id=?",
+                "sssisi",theme,font,accent,item(p,"gradient")?(Id)flag(p,"gradient"):(Id)-1,radius,me);
     }
     if (!strcmp(tab, "messages")) {
         const char *size=str(p,"message_size"), *format=str(p,"message_time");
@@ -112,11 +115,14 @@ static bool update_settings(Context *c, Json *p, const char *tab)
         }
         return (!item(p,"message_size") || one_of(size,(const char *const[]){"small","standard","large","extra-large",NULL})) &&
             (!item(p,"message_time") || one_of(format,(const char *const[]){"clock","relative",NULL})) &&
+            (!item(p,"link_previews") || json_object_is_type(item(p,"link_previews"),json_type_boolean)) &&
             run_sql(c->db,"UPDATE user_preferences SET show_display=?,compact=?,previews=?,"
+                "link_previews=coalesce(nullif(?,-1),link_previews),"
                 "message_size=coalesce(nullif(?,''),message_size),message_time=coalesce(nullif(?,''),message_time),"
                 "quick_reactions=coalesce(nullif(?,-1),quick_reactions),reaction_1=coalesce(nullif(?,''),reaction_1),"
                 "reaction_2=coalesce(nullif(?,''),reaction_2),reaction_3=coalesce(nullif(?,''),reaction_3) WHERE user_id=?",
-                "iiississsi",(Id)flag(p,"show_display"),(Id)flag(p,"compact"),(Id)flag(p,"previews"),size,format,
+                "iiiississsi",(Id)flag(p,"show_display"),(Id)flag(p,"compact"),(Id)flag(p,"previews"),
+                item(p,"link_previews")?(Id)flag(p,"link_previews"):(Id)-1,size,format,
                 item(p,"quick_reactions")?(Id)flag(p,"quick_reactions"):(Id)-1,emoji[0],emoji[1],emoji[2],me);
     }
     if (!strcmp(tab, "home"))
@@ -431,6 +437,8 @@ bare_response *preferences_view(bare_request *r)
             buf(&b,"</fieldset>");
             check(&b,"gradient","Add a subtle gradient to the workspace header and sidebar",p,false);
             choices(&b,"font","Font",str(p,"font"),(const char *const[]){"default","Inter and Manrope","geist","Geist and Geist Mono",NULL});
+            choices(&b,"corner_radius","Corner radius",str(p,"corner_radius"),(const char *const[]){
+                "square","Square","small","Small","medium","Medium","large","Large","full","Fully rounded",NULL});
         } else if (!strcmp(tab,"messages")) {
             choices(&b,"message_size","Message text size",str(p,"message_size"),(const char *const[]){
                 "standard","Standard","small","Small","large","Large","extra-large","Extra large",NULL});
@@ -439,6 +447,7 @@ bare_response *preferences_view(bare_request *r)
             check(&b,"show_display","Prefer display names throughout Chat",p,false);
             check(&b,"compact","Use compact spacing between messages",p,false);
             check(&b,"previews","Show image previews in conversations",p,true);
+            check(&b,"link_previews","Automatically preview links in conversations",p,true);
             buf(&b,"<fieldset class=\"reaction-preferences\"><legend>Quick reactions</legend>");
             check(&b,"quick_reactions","Show three favorite emoji on message actions",p,true);
             buf(&b,"<div class=\"reaction-preference-options\">");

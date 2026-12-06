@@ -4,6 +4,7 @@
 #include "bare_html.h"
 #include "bare_session.h"
 #include "bare_files.h"
+#include <curl/curl.h>
 #include <json-c/json.h>
 #include <sqlite3.h>
 
@@ -80,6 +81,7 @@ const char *person_alternate(Json *, bool);
     "coalesce(CASE WHEN " preference " THEN nullif(" alias ".display_name,'') END," alias ".name)"
 void workspace_url_key(sqlite3 *, Id, char [11]);
 bool channel_access(sqlite3 *, Id, Id, Id *, const char **);
+bool channel_joined(sqlite3 *, Id, Id);
 bool channel_manage(const Context *);
 bool admin(const Context *);
 void audit(sqlite3 *, Id, Id, const char *, const char *);
@@ -104,6 +106,20 @@ Json *activity_rows(sqlite3 *, Id, Id, Id, bool, Id);
 bare_response *bot_channels(bare_request *);
 bare_response *bot_messages(bare_request *);
 bare_response *bot_manage(bare_request *);
+bare_response *slack_api(bare_request *);
+bare_response *slack_hook(bare_request *);
+bare_response *slash_command(bare_request *);
+bare_response *slash_response(bare_request *);
+curl_socket_t open_public(void *,curlsocktype,struct curl_sockaddr *);
+bool public_url(const char *);
+bool slack_request(const char *,const char *,const char *,bool,Buffer *);
+Id register_link(sqlite3 *,const char *);
+bool save_message_links(sqlite3 *,Id,const char *);
+void *link_worker(void *);
+void render_link_cards(Buffer *,sqlite3 *,Id);
+bare_response *link_icon(bare_request *);
+bare_response *channel_resources(bare_request *);
+bare_response *files_overview(bare_request *);
 bare_response *activity_feed(bare_request *);
 bare_response *activity_write(bare_request *);
 bare_response *mention_picker(bare_request *);

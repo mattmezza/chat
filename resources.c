@@ -1,0 +1,331 @@
+#include "chat.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
+#include <stdio.h>
+#include <string.h>
+
+static bool bookmark_parent(const Context *c,Id id)
+{
+    return id==0 || number(c->db,"SELECT 1 FROM channel_bookmarks WHERE channel_id=? AND id=? AND kind='folder'",
+        "ii",c->channel,id);
+}
+
+static bool move_bookmark(const Context *c,Id id,Id folder,Id before,Id direction)
+{
+    Json *source=rows(c->db,"SELECT kind,coalesce(parent_id,0) parent,position FROM channel_bookmarks WHERE channel_id=? AND id=?",
+        "ii",c->channel,id);
+    Json *row=json_object_array_get_idx(source,0);
+    bool valid=row && bookmark_parent(c,folder) && (!folder || !strcmp(str(row,"kind"),"link"));
+    if (valid && direction) {
+        Id current=val(row,"position"), parent=val(row,"parent");
+        const char *statement=direction<0 ?
+            "SELECT id,position FROM channel_bookmarks WHERE channel_id=? AND parent_id IS nullif(?,0) AND position<? ORDER BY position DESC LIMIT 1" :
+            "SELECT id,position FROM channel_bookmarks WHERE channel_id=? AND parent_id IS nullif(?,0) AND position>? ORDER BY position LIMIT 1";
+        Json *neighbors=rows(c->db,statement,"iii",c->channel,parent,current);
+        Json *other=json_object_array_get_idx(neighbors,0);
+        valid=!other || run_sql(c->db,"UPDATE channel_bookmarks SET position=CASE id WHEN ? THEN ? ELSE ? END "
+            "WHERE id IN (?,?)","iiiii",id,val(other,"position"),current,id,val(other,"id"));
+        json_object_put(neighbors);
+    } else if (valid && before!=id) {
+        Id position=before ? number(c->db,"SELECT position FROM channel_bookmarks WHERE channel_id=? "
+            "AND parent_id IS nullif(?,0) AND id=?","iii",c->channel,folder,before) :
+            number(c->db,"SELECT coalesce(max(position),0)+1 FROM channel_bookmarks WHERE channel_id=? "
+                "AND parent_id IS nullif(?,0)","ii",c->channel,folder);
+        valid=position>0 &&
+            (!before || run_sql(c->db,"UPDATE channel_bookmarks SET position=position+1 WHERE channel_id=? "
+                "AND parent_id IS nullif(?,0) AND position>=?","iii",c->channel,folder,position)) &&
+            run_sql(c->db,"UPDATE channel_bookmarks SET parent_id=nullif(?,0),position=? WHERE id=?","iii",folder,position,id);
+    }
+    json_object_put(source);
+    return valid;
+}
+
+static bool save_bookmark(const Context *c,Json *p)
+{
+    Id id=val(p,"id"), folder=val(p,"parent");
+    const char *action=str(p,"action"), *kind=str(p,"kind"), *title=str(p,"title"), *url=str(p,"url");
+    if (!strcmp(action,"move")) return move_bookmark(c,id,folder,val(p,"before"),val(p,"direction"));
+    if (!strcmp(action,"delete")) {
+        Id next=number(c->db,"SELECT coalesce(max(position),0)+1 FROM channel_bookmarks WHERE channel_id=? "
+            "AND parent_id IS NULL","i",c->channel);
+        return run_sql(c->db,"UPDATE channel_bookmarks SET position=position+?,parent_id=NULL "
+            "WHERE channel_id=? AND parent_id=?","iii",next,c->channel,id) &&
+            run_sql(c->db,"DELETE FROM channel_bookmarks WHERE channel_id=? AND id=?","ii",c->channel,id);
+    }
+    bool link=!strcmp(kind,"link");
+    if (strcmp(action,"save") || (link ? !public_url(url) : strcmp(kind,"folder") || !name_ok(title,160)) ||
+        strlen(title)>160 || strpbrk(title,"\r\n") || !bookmark_parent(c,folder) || (!link && folder)) return false;
+    Id link_id=link ? register_link(c->db,url) : 0;
+    if (link && !link_id) return false;
+    if (!id)
+        return run_sql(c->db,"INSERT INTO channel_bookmarks(channel_id,kind,title,link_id,parent_id,position) "
+            "SELECT ?1,?2,?3,nullif(?4,0),nullif(?5,0),coalesce(max(position),0)+1 FROM channel_bookmarks "
+            "WHERE channel_id=?1 AND parent_id IS nullif(?5,0)","issii",c->channel,kind,title,link_id,folder);
+    if (!run_sql(c->db,"UPDATE channel_bookmarks SET title=?,link_id=nullif(?,0) WHERE channel_id=? AND id=? AND kind=?",
+            "siiis",title,link_id,c->channel,id,kind) || !sqlite3_changes(c->db)) return false;
+    return number(c->db,"SELECT coalesce(parent_id,0) FROM channel_bookmarks WHERE id=?","i",id)==folder ||
+        move_bookmark(c,id,folder,0,0);
+}
+
+#ifdef APP_HTML
+static void bookmark_row(Buffer *b,Json *row,Id folder)
+{
+    Id id=val(row,"id"), link=val(row,"link_id");
+    buf(b,"<div class=\"bookmark-item\" draggable=\"true\" data-bookmark=\"%lld\" data-parent=\"%lld\">"
+        "<a href=\"",id,folder);
+    escape(b,str(row,"url"));
+    buf(b,"\" target=\"_blank\" rel=\"noopener noreferrer\" draggable=\"false\" title=\"");
+    escape(b,str(row,"url"));
+    buf(b,"\">");
+    if (flag(row,"icon")) buf(b,"<img src=\"/link-icons/%lld\" alt=\"\" loading=\"lazy\">",link);
+    else view_icon(b,"link");
+    buf(b,"<span>");
+    escape(b,str(row,"label"));
+    buf(b,"</span></a><button type=\"button\" class=\"icon-button\" data-do=\"bookmark-edit\" data-bookmark-id=\"%lld\" "
+        "aria-label=\"Edit bookmark\" title=\"Edit bookmark\">",id);
+    view_icon(b,"edit");
+    buf(b,"</button></div>");
+}
+
+void view_channel_resources(Buffer *b,const Context *c)
+{
+    bool dm=number(c->db,"SELECT 1 FROM channels WHERE id=? AND kind='dm'","i",c->channel)>0;
+    Id pins=number(c->db,"SELECT count(*) FROM pinned_messages WHERE channel_id=?","i",c->channel);
+    if (dm && !pins) return;
+    Json *bookmarks=rows(c->db,"SELECT b.id,b.kind,b.link_id,coalesce(b.parent_id,0) parent,l.url,l.icon IS NOT NULL icon,"
+        "coalesce(nullif(b.title,''),nullif(l.title,''),l.host) label FROM channel_bookmarks b LEFT JOIN link_cards l "
+        "ON l.id=b.link_id WHERE b.channel_id=? ORDER BY b.parent_id,b.position,b.id","i",c->channel);
+    size_t root_count=0;
+    Json *child_offsets=json_object_new_object();
+    Id previous=0;
+    for (size_t i=0;i<view_count(bookmarks);i++) {
+        Id parent=val(view_row(bookmarks,i),"parent");
+        if (!parent) root_count++;
+        else if (parent!=previous) {
+            char key[32];
+            snprintf(key,sizeof(key),"%lld",parent);
+            add_int(child_offsets,key,(Id)i);
+            previous=parent;
+        }
+    }
+    buf(b,"<div class=\"channel-resources\" aria-label=\"Channel bookmarks and pins\"><div class=\"bookmark-bar\" data-bookmark-root>");
+    for (size_t i=0;i<root_count;i++) {
+        Json *row=view_row(bookmarks,i);
+        Id id=val(row,"id");
+        if (!strcmp(str(row,"kind"),"link")) bookmark_row(b,row,0);
+        else {
+            buf(b,"<details class=\"bookmark-folder\" draggable=\"true\" data-bookmark=\"%lld\" data-parent=\"0\">"
+                "<summary data-drop-folder=\"%lld\">",id,id);
+            view_icon(b,"folder-open");
+            buf(b,"<span>");
+            escape(b,str(row,"label"));
+            buf(b,"</span>");
+            view_icon(b,"chevron-down");
+            buf(b,"</summary><div class=\"bookmark-folder-content\" data-drop-folder=\"%lld\">",id);
+            char key[32];
+            snprintf(key,sizeof(key),"%lld",id);
+            for (size_t j=(size_t)val(child_offsets,key);j<view_count(bookmarks);j++) {
+                Json *child=view_row(bookmarks,j);
+                if (val(child,"parent")!=id) break;
+                bookmark_row(b,child,id);
+            }
+            buf(b,"<div class=\"bookmark-folder-actions\"><button type=\"button\" class=\"icon-button\" "
+                "data-do=\"bookmark-add\" data-folder=\"%lld\" aria-label=\"Add bookmark to folder\" title=\"Add bookmark\">",id);
+            view_icon(b,"plus");
+            buf(b,"</button><button type=\"button\" class=\"icon-button\" data-do=\"bookmark-edit\" data-bookmark-id=\"%lld\" "
+                "aria-label=\"Edit folder\" title=\"Edit folder\">",id);
+            view_icon(b,"edit");
+            buf(b,"</button></div></div></details>");
+        }
+    }
+    if (!dm) {
+        buf(b,"<button type=\"button\" data-do=\"bookmark-add\" class=\"resource-button\">");
+        view_icon(b,"plus");
+        buf(b,view_count(bookmarks)?"<span>Bookmark</span></button>":"<span>Add bookmark</span></button>");
+    }
+    buf(b,"</div><button type=\"button\" data-do=\"channel-pins\" class=\"resource-button pins-button\">");
+    view_icon(b,"pin");
+    buf(b,"<span>Pins</span>");
+    if (pins) buf(b,"<small>%lld</small>",pins);
+    buf(b,"</button></div>");
+    json_object_put(child_offsets);
+    json_object_put(bookmarks);
+}
+
+static void bookmark_fields(Buffer *b,const Context *c,Id id)
+{
+    Json *items=rows(c->db,"SELECT b.kind,b.title,l.url,coalesce(b.parent_id,0) parent FROM channel_bookmarks b "
+        "LEFT JOIN link_cards l ON l.id=b.link_id WHERE b.channel_id=? AND b.id=?","ii",c->channel,id);
+    Json *row=view_row(items,0);
+    Id parent=id?val(row,"parent"):integer(query(c->req,"folder"));
+    bool folder=!strcmp(str(row,"kind"),"folder");
+    buf(b,"<div class=\"form-stack bookmark-fields\"><label>Type<select name=\"kind\"%s>"
+        "<option value=\"link\"%s>Link</option><option value=\"folder\"%s>Folder</option></select></label>",
+        id?" disabled":"",folder?"":" selected",folder?" selected":"");
+    if (id) buf(b,"<input type=\"hidden\" name=\"kind\" value=\"%s\">",folder?"folder":"link");
+    buf(b,"<label>Title<input type=\"text\" name=\"title\" maxlength=\"160\" value=\"");
+    escape(b,str(row,"title"));
+    buf(b,"\" placeholder=\"Use the page title\"></label><label data-bookmark-link%s>URL"
+        "<input type=\"url\" name=\"url\" maxlength=\"2048\" placeholder=\"https://example.com\" value=\"",
+        folder?" hidden":"");
+    escape(b,str(row,"url"));
+    buf(b,"\"></label><label data-bookmark-link%s>Location<select name=\"parent\"><option value=\"0\">Bookmark bar</option>",folder?" hidden":"");
+    Json *folders=rows(c->db,"SELECT id,title FROM channel_bookmarks WHERE channel_id=? AND kind='folder' ORDER BY position","i",c->channel);
+    for (size_t i=0;i<view_count(folders);i++) {
+        Json *entry=view_row(folders,i);
+        Id key=val(entry,"id");
+        buf(b,"<option value=\"%lld\"%s>",key,key==parent?" selected":"");
+        escape(b,str(entry,"title"));
+        buf(b,"</option>");
+    }
+    buf(b,"</select></label>");
+    if (id) {
+        buf(b,"<div class=\"bookmark-tools\"><button type=\"button\" class=\"secondary\" data-bookmark-direction=\"-1\">Move earlier</button>"
+            "<button type=\"button\" class=\"secondary\" data-bookmark-direction=\"1\">Move later</button>"
+            "<button type=\"button\" class=\"danger-button\" data-bookmark-delete>Remove %s</button></div>",folder?"folder":"bookmark");
+    }
+    buf(b,"</div>");
+    json_object_put(folders);
+    json_object_put(items);
+}
+
+static void pins_list(Buffer *b,const Context *c)
+{
+    Id cursor=integer(query(c->req,"before"));
+    Json *pins=rows(c->db,"SELECT p.message_id,m.thread_id,m.body,m.created,coalesce(m.original_author,"
+        CHAT_USER_NAME("u","?3") ",'Former teammate') author FROM pinned_messages p "
+        "JOIN messages m ON m.id=p.message_id LEFT JOIN users u ON u.id=m.user_id WHERE p.channel_id=?1 "
+        "AND (?2=0 OR p.message_id<?2) ORDER BY p.message_id DESC LIMIT 21",
+        "iii",c->channel,cursor,(Id)prefers_display_names(c));
+    buf(b,"<div class=\"pin-list\">");
+    if (!view_count(pins)) buf(b,"<p class=\"feature-empty\">No pinned messages yet.</p>");
+    for (size_t i=0;i<view_count(pins) && i<20;i++) {
+        Json *entry=view_row(pins,i);
+        Id id=val(entry,"message_id");
+        buf(b,"<article class=\"pin-row\"><div><strong>");
+        escape(b,str(entry,"author"));
+        buf(b,"</strong><small><time data-time=\"%lld\"></time></small><div class=\"message-body pin-text\">",val(entry,"created"));
+        message_markup(b,str(entry,"body"),c,prefers_display_names(c));
+        buf(b,"</div></div><div class=\"pin-actions\"><button type=\"button\" class=\"secondary\" data-pin-jump=\"%lld\" "
+            "data-thread=\"%lld\">View message</button><button type=\"button\" class=\"icon-button\" "
+            "data-unpin=\"%lld\" title=\"Unpin message\" aria-label=\"Unpin message\">",id,val(entry,"thread_id"),id);
+        view_icon(b,"x");
+        buf(b,"</button></div></article>");
+    }
+    if (view_count(pins)>20)
+        buf(b,"<button type=\"button\" class=\"secondary\" data-more-pins=\"%lld\">Load more pins</button>",val(view_row(pins,19),"message_id"));
+    buf(b,"</div>");
+    json_object_put(pins);
+}
+#endif
+
+bare_response *channel_resources(bare_request *r)
+{
+    bool write=bare_request_method(r)==BARE_POST;
+    Context c;
+    if (!context_open(&c,r,write)) return problem(r,404,"Channel resources unavailable.");
+    const char *view=query(r,"view");
+    bool regular=number(c.db,"SELECT 1 FROM channels WHERE id=? AND kind<>'dm'","i",c.channel)>0;
+    if (!channel_joined(c.db,c.channel,c.actor->id) ||
+        !number(c.db,"SELECT 1 FROM channels WHERE id=? AND archived IS NULL","i",c.channel) ||
+        (!regular && (write || strcmp(view,"pins")))) {
+        sqlite3_close(c.db);
+        return problem(r,404,"Channel resources unavailable.");
+    }
+    if (write) {
+        Json *p=read_json(bare_request_body(r));
+        bool saved=save_bookmark(&c,p) &&
+            run_sql(c.db,"UPDATE channels SET revision=revision+1 WHERE id=?","i",c.channel) &&
+            run_sql(c.db,"COMMIT","");
+        json_object_put(p);
+        sqlite3_close(c.db);
+        return saved?ok(r):problem(r,422,"Check the bookmark title, web address, or location.");
+    }
+#ifdef APP_HTML
+    Buffer b={0};
+    if (!strcmp(view,"pins")) pins_list(&b,&c);
+    else if (!strcmp(view,"edit")) {
+        Id id=integer(query(r,"id"));
+        if (id && !number(c.db,"SELECT 1 FROM channel_bookmarks WHERE channel_id=? AND id=?","ii",c.channel,id)) {
+            sqlite3_close(c.db);
+            return problem(r,404,"Bookmark unavailable.");
+        }
+        bookmark_fields(&b,&c,id);
+    } else view_channel_resources(&b,&c);
+    sqlite3_close(c.db);
+    return html(r,&b,200);
+#else
+    sqlite3_close(c.db);
+    return problem(r,404,"Channel resources unavailable.");
+#endif
+}
+
+#ifdef APP_HTML
+bare_response *files_overview(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
+    const char *needle=query(r,"q"), *filter=query(r,"filter");
+    Id before=integer(query(r,"before"));
+    if (strlen(needle)>160 || before<0 || (*filter && strcmp(filter,"all") && strcmp(filter,"mine"))) {
+        sqlite3_close(c.db);
+        return problem(r,422,"Check the file search fields.");
+    }
+    Json *files=rows(c.db,"SELECT f.id,f.name,f.size,f.mime,m.id message,m.thread_id,m.created,c.id channel,c.kind,c.name slug,"
+        "coalesce(" CHAT_USER_NAME("u","?5") ",m.original_author,'Former teammate') author "
+        "FROM files f JOIN messages m ON m.id=f.message_id JOIN channels c ON c.id=m.channel_id "
+        "JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 LEFT JOIN users u ON u.id=f.user_id "
+        "WHERE c.workspace_id=?2 AND f.id<?3 AND (?4='' OR instr(lower(f.name),lower(?4))>0) AND "
+        "CASE ?6 WHEN 'all' THEN 1 WHEN 'mine' THEN f.user_id=?1 ELSE f.user_id IS NOT ?1 END ORDER BY f.id DESC LIMIT 41",
+        "iiisis",c.actor->id,c.workspace,before?before:9223372036854775807LL,needle,(Id)prefers_display_names(&c),filter);
+    sqlite3_close(c.db);
+    Buffer b={0};
+    buf(&b,"<section class=\"wide-page files-page\">");
+    view_page(&b,"Files",NULL);
+    buf(&b,"<form class=\"files-filters\"><label class=\"dialog-search\">");
+    view_icon(&b,"search");
+    buf(&b,"<input type=\"search\" aria-label=\"Search file names\" name=\"q\" maxlength=\"160\" placeholder=\"Search file names\" value=\"");
+    escape(&b,needle);
+    buf(&b,"\"></label><select name=\"filter\" aria-label=\"Who shared the file\">");
+    view_option(&b,"","Shared with me",!*filter);
+    view_option(&b,"mine","Shared by me",!strcmp(filter,"mine"));
+    view_option(&b,"all","All files",!strcmp(filter,"all"));
+    buf(&b,"</select><button class=\"primary\">Search</button></form><div class=\"feature-list\">");
+    if (!view_count(files)) buf(&b,"<p class=\"feature-empty\">No matching files.</p>");
+    for (size_t i=0;i<view_count(files) && i<40;i++) {
+        Json *f=view_row(files,i);
+        Id file=val(f,"id"), message=val(f,"message"), thread=val(f,"thread_id");
+        buf(&b,"<article class=\"feature-row shared-file\"><span class=\"directory-channel-icon\">");
+        view_icon(&b,"file");
+        buf(&b,"</span><div><a href=\"/files/%lld\" target=\"_blank\" rel=\"noopener noreferrer\"><strong>",file);
+        escape(&b,str(f,"name"));
+        buf(&b,"</strong></a><small>");
+        escape(&b,str(f,"author"));
+        buf(&b," · ");
+        if (!strcmp(str(f,"kind"),"dm")) buf(&b,"Direct message");
+        else {
+            buf(&b,"#");
+            escape(&b,str(f,"slug"));
+        }
+        buf(&b," · <time data-local-time=\"%lld\"></time> · ",val(f,"created"));
+        view_size(&b,val(f,"size"));
+        buf(&b,"</small></div><div class=\"file-row-actions\"><a class=\"secondary\" href=\"");
+        view_conversation_url(&b,c.workspace_key,str(f,"kind"),val(f,"channel"),str(f,"slug"));
+        buf(&b,"?m=%lld",message);
+        if (thread) buf(&b,"&amp;t=%lld",thread);
+        buf(&b,"\" data-file-message=\"%lld\" data-chat=\"%lld\" data-thread=\"%lld\">View message</a>"
+            "<a class=\"icon-button\" href=\"/files/%lld?download=1\" download aria-label=\"Download\" title=\"Download\">",
+            message,val(f,"channel"),thread,file);
+        view_icon(&b,"download");
+        buf(&b,"</a></div></article>");
+    }
+    buf(&b,"</div><nav class=\"directory-pagination\" aria-label=\"Files pages\">");
+    if (before) buf(&b,"<button type=\"button\" class=\"secondary\" data-file-before=\"0\">First page</button>");
+    if (view_count(files)>40)
+        buf(&b,"<button type=\"button\" class=\"secondary\" data-file-before=\"%lld\">Next page</button>",val(view_row(files,39),"id"));
+    buf(&b,"</nav></section>");
+    json_object_put(files);
+    return html(r,&b,200);
+}
+#endif

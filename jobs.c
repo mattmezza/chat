@@ -14,8 +14,7 @@ static const char *const schedule_insert =
     "JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=?2 "
     "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?2 "
     "WHERE c.id=?1 AND c.workspace_id=?8 AND c.archived IS NULL AND "
-    "(cm.user_id IS NOT NULL OR (c.kind='public' AND m.role<>'guest') OR "
-    "(c.kind='private' AND c.members_only=0 AND m.role IN('owner','admin'))) AND "
+    "cm.user_id IS NOT NULL AND "
     "(?4=0 OR EXISTS(SELECT 1 FROM messages WHERE id=?4 AND channel_id=c.id AND thread_id IS NULL)) AND "
     "(?5=0 OR EXISTS(SELECT 1 FROM messages WHERE id=?5 AND channel_id=c.id)) AND "
     "(SELECT count(*) FROM scheduled_messages WHERE user_id=?2 AND state='pending')<200 "
@@ -28,8 +27,7 @@ static const char *const schedule_edit =
     "AND EXISTS(SELECT 1 FROM channels c JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=?5 "
     "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?5 "
     "WHERE c.id=?6 AND c.workspace_id=?7 AND c.archived IS NULL AND "
-    "(cm.user_id IS NOT NULL OR (c.kind='public' AND m.role<>'guest') OR "
-    "(c.kind='private' AND c.members_only=0 AND m.role IN('owner','admin'))) AND "
+    "cm.user_id IS NOT NULL AND "
     "(scheduled_messages.thread_id IS NULL OR EXISTS(SELECT 1 FROM messages WHERE id=scheduled_messages.thread_id "
     "AND channel_id=c.id AND thread_id IS NULL)) AND "
     "(scheduled_messages.quote_id IS NULL OR EXISTS(SELECT 1 FROM messages WHERE id=scheduled_messages.quote_id AND channel_id=c.id)))";
@@ -231,6 +229,7 @@ static bool deliver_scheduled(sqlite3 *db, Id id, Id generation)
         Id channel = val(row, "channel_id"), workspace = 0;
         Id quote = val(row, "quote_id"), thread = val(row, "thread_id");
         bool allowed = channel_access(db, channel, actor.id, &workspace, NULL) &&
+            channel_joined(db,channel,actor.id) &&
             !number(db, "SELECT archived FROM channels WHERE id=?", "i", channel) &&
             (!quote || number(db, "SELECT 1 FROM messages WHERE id=? AND channel_id=?", "ii", quote, channel)) &&
             (!thread || number(db, "SELECT 1 FROM messages WHERE id=? AND channel_id=? AND thread_id IS NULL",

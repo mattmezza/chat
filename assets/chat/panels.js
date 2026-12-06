@@ -1,4 +1,4 @@
-import { configurePush, localDateTime } from "/assets/chat/account.js";
+import { configurePush, localDateTime } from "/assets/chat/account.js?v=2";
 
 export function createPanels(ui) {
   const {
@@ -426,7 +426,7 @@ export function createPanels(ui) {
     const version = viewVersion();
     const send = async (which, payload) => {
       const profile = await api("/account/" + which, payload);
-      if (["show_display", "name", "display_name", "clock", "quick_reactions", "reaction_1", "reaction_2", "reaction_3"].some(
+      if (["show_display", "name", "display_name", "clock", "link_previews", "quick_reactions", "reaction_1", "reaction_2", "reaction_3"].some(
         (key) => getState().data.me[key] !== profile[key]))
         getState().timelineVersion = null;
       getState().data.me = profile;
@@ -567,6 +567,26 @@ export function createPanels(ui) {
     popup(title,content);
   }
 
+  async function files(filters = {}, options) {
+    const route = workspacePath() + "/files";
+    if (!await page("files", url(route, filters), { ...options, params: filters })) return;
+    const form = $(".files-filters", panel);
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      files({ q: form.elements.q.value.trim(), filter: form.elements.filter.value }).catch(error);
+    };
+    form.elements.filter.onchange = () => form.requestSubmit();
+    panel.onclick = (event) => {
+      const link = event.target.closest("[data-file-message]");
+      if (link && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {
+        event.preventDefault();
+        selectChannel(+link.dataset.chat, { jump: +link.dataset.fileMessage, thread: +link.dataset.thread }).catch(error);
+      }
+      const cursor = event.target.closest("[data-file-before]");
+      if (cursor) files({ ...filters, before: +cursor.dataset.fileBefore }).catch(error);
+    };
+  }
+
   async function groups(after = 0, options) {
     const base = workspacePath();
     const write = (action, data) => wsAction(action, data, base);
@@ -579,6 +599,10 @@ export function createPanels(ui) {
     const actions = {
       "group-new": () => groupForm(),
       "group-rename": (id) => groupForm(id),
+      "group-channels": (id) => dialogView("group-channels", { target: id }, async (fields) => {
+        await write("group-channel", { id, channel: +fields.get("channel"), remove: fields.get("enrollment") === "off" });
+        toast("Auto-join setting saved.");
+      }),
       "group-members": (id) => manageMembers("group-members", { target: id }, async (action, user) => {
         await write("group-member", { id, user, remove: action === "remove" });
         await reload();
@@ -619,12 +643,15 @@ export function createPanels(ui) {
       integration: () => dialogView("integration", {}, async (fields) => {
         const kind = fields.get("kind");
         const result = await write("integration", { kind, name: fields.get("name"),
-          channel: +fields.get("channel"), endpoint: fields.get("endpoint") });
+          channel: +fields.get("channel"), endpoint: fields.get("endpoint"), command: fields.get("command") });
         await settings("apps");
-        secret("Integration created", (kind === "inbound"
-          ? `Send a JSON body with a text field to ${location.origin}/hooks/messages using this token as a Bearer credential.`
-          : "Use this signing secret to verify the X-Chat-Signature header on outbound requests.") + " Copy the secret now.",
-          "Secret", result.token);
+        if (kind === "inbound") secret("Integration created",
+          "Send a JSON message to this URL. Copy it now so you can configure your app.",
+          "Incoming webhook URL", `${location.origin}/hooks/slack/${result.token}`);
+        else secret("Integration created", kind.startsWith("slack-")
+          ? "Use this signing secret with your Slack SDK to verify requests from Chat."
+          : "Use this signing secret to verify the X-Chat-Signature header on outbound requests.",
+          "Signing secret", result.token);
         return false;
       }),
       "integration-toggle": async (id, target) => {
@@ -700,12 +727,13 @@ export function createPanels(ui) {
   }
 
   return {
-    composeDM, search, preferences, activity, archived, scheduled, directory, groups, profile, resultPage, analytics, settings, bots,
+    composeDM, search, preferences, activity, archived, scheduled, directory, groups, files, profile, resultPage, analytics, settings, bots,
     actions: {
       search: () => search(), activity: () => activity(), archived: () => archived(), scheduled: () => scheduled(),
       people: () => directory("people"),
       groups: () => groups(),
       channels: () => directory("channels"),
+      files: () => files(),
       profile: (target) => profile(+target.dataset.user),
       dms: () => composeDM(),
       saved: () => resultPage("saved"),

@@ -1,12 +1,12 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=7";
-import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js";
+import { createPanels } from "/assets/chat/panels.js?v=8";
+import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js?v=2";
 import { resizePanels } from "/assets/chat/layout.js";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, syncMarkup,
-} from "/assets/chat/markup.js?v=13";
+} from "/assets/chat/markup.js?v=14";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -219,6 +219,7 @@ function applyPreferences(me = {}) {
   root.dataset.accent = me.accent && me.accent !== "workspace" ? me.accent : workspace()?.color || "violet";
   local.set("chat-accent", root.dataset.accent);
   root.dataset.font = me.font || "default";
+  root.dataset.radius = me.corner_radius || "medium";
   root.dataset.messageSize = me.message_size || "standard";
   const displayNames = String(Boolean(me.show_display));
   if (root.dataset.displayNames !== displayNames) {
@@ -227,10 +228,12 @@ function applyPreferences(me = {}) {
     timeline.querySelectorAll("[data-older]").forEach((page) => page.remove());
   }
   local.set("chat-font", root.dataset.font);
+  local.set("chat-radius", root.dataset.radius);
   for (const [attr, key, fallback] of [
     ["gradient", "gradient", false],
     ["format", "format_toolbar", true], ["compact", "compact", false],
     ["previews", "previews", true], ["unreadOnly", "unread_only", false],
+    ["linkPreviews", "link_previews", true],
     ["railLabels", "rail_labels", true], ["motion", "reduced_motion", false],
     ["contrast", "high_contrast", false],
   ]) root.dataset[attr] = String(me[key] == null ? fallback : Boolean(me[key]));
@@ -385,7 +388,11 @@ function applySlots(content, include = () => true) {
     if (!include(id)) continue;
     const target = document.getElementById(id);
     if (target === detailsBody) destroyMarkup(target);
+    const expanded = id === "channel-resources"
+      ? [...target.querySelectorAll("details[open]")].map((folder) => folder.dataset.bookmark) : [];
     target.replaceChildren(part.content.cloneNode(true));
+    for (const folder of expanded)
+      target.querySelector(`details[data-bookmark="${Number(folder)}"]`)?.setAttribute("open", "");
   }
 }
 
@@ -429,7 +436,8 @@ async function syncSidebar() {
   const statusActive = !data.me.status_until || data.me.status_until > now;
   const chronological = [...(data.sections || []), ...(data.sidebar_orders || [])].some(({ sort }) => sort === "recent" || sort === "oldest");
   const signature = JSON.stringify([ws, data.me, statusActive, snoozing, data.workspaces, data.role, data.sections, data.placements, data.sidebar_orders,
-    data.channels?.map(({ id, name, alternate_name, kind, initials, color, online, unread, presence, avatar_version, status_emoji, status_text, status_until, activity_at }) =>
+    data.channels?.filter(channel => channel.joined && !channel.pinnedConversation)
+      .map(({ id, name, alternate_name, kind, initials, color, online, unread, presence, avatar_version, status_emoji, status_text, status_until, activity_at }) =>
       [id, name, alternate_name, kind, initials, color, online > now - 180 ? "online" : online > now - 900 ? "away" : "offline",
         unread, presence, avatar_version, chronological ? activity_at : 0, !status_until || status_until > now ? [status_emoji, status_text] : null])]);
   if (signature === sidebarSignature) {
@@ -463,9 +471,10 @@ function refreshHeader() {
   const channel = selected();
   if (!channel) return;
   const dm = channel.kind === "dm";
-  $("#composer-area").hidden = !!channel.archived;
+  $("#composer-area").hidden = !channel.joined || !!channel.archived;
+  if ($("#thread-form")) $("#thread-form").hidden = !channel.joined || !!channel.archived;
   $("#archived-notice").hidden = !channel.archived;
-  $("#call-button").hidden = !!channel.archived;
+  $("#call-button").hidden = !channel.joined || !!channel.archived;
   const warning = $("#timezone-notice");
   warning.hidden = true;
   if (dm && state.data.me.timezone_warning !== 0) {
@@ -499,7 +508,7 @@ function refreshHeader() {
   const callLabel = channel.room ? "Join call" : "Start call";
   $("#call-button span").textContent = callLabel;
   $("#call-button").setAttribute("aria-label", callLabel);
-  $("#call-banner").hidden = !channel.room;
+  $("#call-banner").hidden = !channel.joined || !channel.room;
   if (state.view === "chat")
     document.title = `${dm ? "" : "#"}${channel.name} · ${workspace()?.name || "Chat"}`;
 }
@@ -756,6 +765,9 @@ async function selectChannel(
     channelFragments = null;
     $("#channel-badge").replaceChildren();
     $("#face-stack").replaceChildren();
+    $("#command-reply").hidden = true;
+    $("#channel-preview").replaceChildren();
+    $("#channel-resources").replaceChildren();
     state.timelineVersion = null;
     timeline.replaceChildren();
     const pending = $("#conversation-scheduled");
@@ -853,18 +865,26 @@ async function refreshWorkspace(ws) {
     } catch (reason) { if (reason.status !== 404) throw reason; }
   }
   if (ws !== state.workspace) return;
-  if (["show_display","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
+  if (["show_display","link_previews","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
     (key) => state.data.me[key] !== fresh.me[key])) state.timelineVersion = null;
   state.data = fresh;
   await syncSidebar();
   if (ws !== state.workspace) return;
   lastWorkspaceRefresh = Date.now();
-  if (state.view === "chat" && state.channel && !selected() && fresh.channels.length) {
-    await selectChannel(fresh.channels[0].id, { force: true });
+  if (state.view === "chat" && state.channel && !selected()) {
+    if (fresh.channels.length) await selectChannel(fresh.channels[0].id, { force: true });
+    else {
+      ++selectedGeneration;
+      state.channel = 0;
+      state.thread = 0;
+      timeline.replaceChildren();
+      showPanel("chat", template("empty-workspace"));
+      setUrl(false);
+    }
     return;
   }
   refreshHeader();
-  if (state.view === "chat" && state.channel && !grid.classList.contains("no-drawer")) await loadDetails();
+  if (state.view === "chat" && state.channel && selected()) await loadDetails();
   await refreshTimelines();
 }
 
@@ -925,7 +945,7 @@ async function openThread(id, jump = 0) {
   destroyMarkup(detailsBody);
   detailsBody.replaceChildren(template("thread"));
   const threadForm = $("#thread-form");
-  threadForm.hidden = !!selected()?.archived;
+  threadForm.hidden = !selected()?.joined || !!selected()?.archived;
   const reply = threadForm.elements.body;
   $("[data-do=toggle-format]",threadForm).setAttribute("aria-pressed", document.documentElement.dataset.format);
   bindMarkup(reply);
@@ -1064,6 +1084,23 @@ $("#composer").addEventListener("submit", async (event) => {
   const button = $(".send-button", event.currentTarget);
   button.disabled = true;
   try {
+    if (!current.id && navigator.onLine && /^\/[\da-z_-]+(?:\s|$)/.test(body)) {
+      const result = await api(path() + "/command", { text: body });
+      if (result.handled) {
+        if (state.channel === current.channel && state.workspace === current.workspace) {
+          const reply = $("#command-reply");
+          $("p", reply).textContent = result.text || "";
+          reply.hidden = !result.text;
+          local.remove(draftKey());
+          composer.value = "";
+          syncMarkup(composer);
+          clearContext();
+          await afterWrite(current.channel);
+          markupInput(composer).focus();
+        }
+        return;
+      }
+    }
     if (current.id)
       await api(path() + "/messages/edit", { id: current.id, body });
     else {
@@ -1350,6 +1387,119 @@ async function loadScheduled() {
   }
 }
 
+async function bookmarkDialog(target, editing = false) {
+  const route = path() + "/resources", generation = selectedGeneration;
+  const id = editing ? +target.dataset.bookmarkId : 0;
+  const fields = await fragment(route + "?" + new URLSearchParams({
+    view: "edit", id, folder: target.dataset.folder || 0,
+  }));
+  if (generation !== selectedGeneration) return;
+  const box = modalForm(editing ? "Edit bookmark" : "Add to bookmarks", fields, "Save", async (data) => {
+    const kind = data.get("kind");
+    await api(route, { action: "save", id, kind, title: data.get("title"), url: data.get("url"),
+      parent: kind === "folder" ? 0 : +data.get("parent") });
+    if (generation === selectedGeneration) await loadDetails();
+  });
+  const form = $("form", box);
+  const kind = $("select[name=kind]", form);
+  function update() {
+    const folder = kind.value === "folder";
+    for (const entry of form.querySelectorAll("[data-bookmark-link]")) entry.hidden = folder;
+    form.elements.url.required = !folder;
+    form.elements.title.required = folder;
+    form.elements.title.placeholder = folder ? "Name this folder" : "Use the page title";
+  }
+  kind.addEventListener("change", update);
+  update();
+  (kind.value === "folder" ? form.elements.title : form.elements.url).focus();
+  form.addEventListener("click", async (event) => {
+    if (event.target.closest("[data-bookmark-delete]"))
+      return confirmAction(kind.value === "folder" ? "Remove folder" : "Remove bookmark",
+        kind.value === "folder" ? "Its links will move to the bookmark bar." : "This will remove the link from the channel.",
+        "Remove", async () => {
+          await api(route, { action: "delete", id });
+          if (generation === selectedGeneration) await loadDetails();
+        });
+    const direction = +event.target.closest("[data-bookmark-direction]")?.dataset.bookmarkDirection;
+    if (!direction) return;
+    try {
+      const original = +$("select[name=parent] option[selected]", form)?.value || 0;
+      await api(route, { action: "move", id, parent: original, direction });
+      if (generation === selectedGeneration) await loadDetails();
+    } catch (reason) { showError(reason); }
+  });
+}
+
+const resources = $("#channel-resources");
+let draggedBookmark;
+resources.addEventListener("dragstart", (event) => {
+  const entry = event.target.closest("[data-bookmark]");
+  if (!entry) return;
+  draggedBookmark = entry;
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", entry.dataset.bookmark);
+});
+resources.addEventListener("dragend", () => { draggedBookmark = null; });
+function bookmarkDrop(event) {
+  const target = event.target;
+  if (!draggedBookmark || !target.closest("[data-bookmark-root]")) return;
+  const row = target.closest("[data-bookmark]");
+  const folder = target.closest("[data-drop-folder]");
+  if (folder && row === folder.closest("[data-bookmark]") && draggedBookmark.classList.contains("bookmark-item")) {
+    const { left, width } = folder.getBoundingClientRect();
+    if (folder.tagName !== "SUMMARY" || event.clientX > left + width * 0.25)
+      return { parent: +folder.dataset.dropFolder, before: 0 };
+  }
+  if (row === draggedBookmark || (row?.dataset.parent !== "0" && draggedBookmark.classList.contains("bookmark-folder"))) return;
+  return { parent: +(row?.dataset.parent || 0), before: +(row?.dataset.bookmark || 0) };
+}
+resources.addEventListener("dragover", (event) => {
+  if (bookmarkDrop(event)) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+  }
+});
+resources.addEventListener("drop", async (event) => {
+  const destination = bookmarkDrop(event);
+  if (!destination) return;
+  event.preventDefault();
+  const generation = selectedGeneration, id = +draggedBookmark.dataset.bookmark;
+  draggedBookmark = null;
+  try {
+    await api(path() + "/resources", { action: "move", id, ...destination });
+    if (generation === selectedGeneration) await loadDetails();
+  } catch (reason) { showError(reason); }
+});
+
+async function channelPins() {
+  const route = path(), generation = selectedGeneration;
+  const load = (before = 0) => fragment(route + "/resources?view=pins&before=" + before);
+  const content = await load();
+  if (generation !== selectedGeneration) return;
+  const box = popup("Pinned messages", content);
+  messageTimes(box);
+  highlightBlocks(box);
+  $(".dialog-content", box).onclick = async (event) => {
+    const target = event.target.closest("[data-pin-jump],[data-unpin],[data-more-pins]");
+    if (!target) return;
+    try {
+      if (target.dataset.pinJump) {
+        dialog.close();
+        await selectChannel(state.channel, { jump: +target.dataset.pinJump, thread: +target.dataset.thread });
+      } else if (target.dataset.unpin) {
+        await api(route + "/messages/unpin", { id: +target.dataset.unpin });
+        target.closest(".pin-row").remove();
+        if (!$(".pin-row", box)) $(".dialog-content", box).replaceChildren(await load());
+        await Promise.all([loadDetails(), loadTimeline()]);
+      } else {
+        target.replaceWith(await load(+target.dataset.morePins));
+        messageTimes(box);
+        highlightBlocks(box);
+      }
+    } catch (reason) { showError(reason); }
+  };
+}
+
 function scheduleTime(fields, due) {
   const now = new Date();
   const later = new Date(now.getTime() + 3600000);
@@ -1447,7 +1597,7 @@ function conversationAction(action, title, detail) {
   const base = path(), id = state.channel;
   return confirmAction(title, detail, title, async () => {
     await api(base + "/details/" + action, {});
-    if (action === "hide" || action === "delete") {
+    if (["hide", "delete", "leave"].includes(action)) {
       state.data.channels = state.data.channels.filter((row) => row.id !== id);
       const next = state.data.channels.find((row) => !row.pinnedConversation && !row.archived);
       if (next) await selectChannel(next.id, { force: true });
@@ -1505,6 +1655,12 @@ const operations = {
   "restore-chat": () => conversationAction("restore", "Restore channel", "Members will be able to send messages and start calls again."),
   "delete-chat": () => conversationAction("delete", "Delete channel", "Permanently remove the channel, its message history, and its attachments."),
   "hide-chat": () => conversationAction("hide", "Close direct message", "It moves to Archived conversations until you reopen it or someone sends a new message."),
+  "leave-channel": () => conversationAction("leave", "Leave channel", "This channel will disappear from your sidebar."),
+  "make-channel-private": () => conversationAction("make-private", "Make channel private", "Current members keep access. Other people will need an invitation to see the channel and its history."),
+  "bookmark-add": (target) => bookmarkDialog(target),
+  "bookmark-edit": (target) => bookmarkDialog(target, true),
+  "channel-pins": channelPins,
+  "dismiss-command": () => { $("#command-reply").hidden = true; },
   chat: () => state.channel && selectChannel(state.channel),
   "cancel-dm": () => {
     if (history.state?.dmFromChat) history.back();
@@ -1553,9 +1709,11 @@ const operations = {
   },
   "join-call": () => selected().room && runMeeting("join", selected().room),
   "join-channel": async () => {
+    const generation = selectedGeneration;
     await api(path() + "/details/join", {});
+    state.timelineVersion = null;
     await refreshState();
-    await loadDetails();
+    if (generation === selectedGeneration && !state.timelineVersion) await loadTimeline();
     toast("You joined the channel.");
   },
   install: async () => {
@@ -1662,7 +1820,11 @@ document.addEventListener("click", async (event) => {
           },
         );
       await api(path() + "/messages/" + data.action, { id, emoji: data.emoji });
-      await afterWrite();
+      if (data.action === "pin" || data.action === "unpin") {
+        await Promise.all([loadTimeline(), loadDetails()]);
+        if (state.thread) await loadTimeline({ section: state.thread });
+        toast(data.action === "pin" ? "Message pinned." : "Message unpinned.");
+      } else await afterWrite();
       if (data.action === "follow" || data.action === "unfollow")
         toast(data.action === "follow" ? "Following this thread." : "Unfollowed this thread.");
       if (data.action === "save")
@@ -1710,6 +1872,9 @@ async function openLocation(params) {
     q: params.get("q") || "", filter: params.get("filter") || "", after: +params.get("after") || 0,
   }, options);
   else if (view === "groups") await panels.groups(+params.get("after") || 0, options);
+  else if (view === "files") await panels.files({
+    q: params.get("q") || "", filter: params.get("filter") || "", before: +params.get("before") || 0,
+  }, options);
   else if (view === "profile") await panels.profile(params.get("profile") || +params.get("user"), options);
   else if (view === "saved" || view === "threads") await panels.resultPage(view, options);
   else if (view === "settings") await panels.settings(params.get("tab") || "general", options);

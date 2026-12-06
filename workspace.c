@@ -273,7 +273,7 @@ bare_response *workspace_action(bare_request *r)
                     run_sql(c.db, "DELETE FROM members WHERE workspace_id=? AND user_id=?", "ii", ws, user);
             }
         }
-    } else if (choice(action, "group", "group-delete") || !strcmp(action, "group-member")) {
+    } else if (choice(action, "group", "group-delete") || choice(action, "group-member", "group-channel")) {
         denied = !admin(&c);
         if (!denied) {
             if (!strcmp(action, "group") && slug_ok(name)) {
@@ -290,6 +290,13 @@ bare_response *workspace_action(bare_request *r)
                 success =
                     run_sql(c.db, "DELETE FROM user_groups WHERE id=? AND workspace_id=?", "ii", id, ws) &&
                     sqlite3_changes(c.db) > 0;
+            } else if (!strcmp(action, "group-channel") &&
+                       number(c.db,"SELECT 1 FROM user_groups WHERE workspace_id=? AND id=?","ii",ws,id)) {
+                if (flag(p,"remove"))
+                    success=run_sql(c.db,"DELETE FROM group_channels WHERE group_id=? AND channel_id=?","ii",id,channel);
+                else if (channel_target(&c,channel) && number(c.db,
+                    "SELECT 1 FROM channels WHERE id=? AND kind<>'dm' AND archived IS NULL","i",channel))
+                    success=run_sql(c.db,"INSERT OR IGNORE INTO group_channels VALUES(?,?)","ii",id,channel);
             } else if (!strcmp(action, "group-member") && member(&c, user) &&
                        number(c.db, "SELECT id FROM user_groups WHERE workspace_id=? AND id=?", "ii", ws, id)) {
                 success = run_sql(c.db,
@@ -318,30 +325,35 @@ bare_response *workspace_action(bare_request *r)
             success = run_sql(c.db, "INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,'owner')", "ii",
                               id, actor) &&
                       run_sql(c.db,
-                              "INSERT INTO channels(workspace_id,name,topic,kind,created_by) "
-                              "VALUES(?,'general','A place for everyone.','public',?)",
+                              "INSERT INTO channels(workspace_id,name,topic,kind,created_by,auto_join) VALUES"
+                              "(?1,'general','A place for everyone.','public',?2,1),"
+                              "(?1,'random','Off-topic conversations and everything in between.','public',?2,2)",
                               "ii", id, actor);
             if (success)
                 audit(c.db, id, actor, "workspace.created", name);
         }
     } else if (!strcmp(action, "integration")) {
         const char *kind = str(p, "kind"), *endpoint = str(p, "endpoint");
+        bool slash=!strcmp(kind,"slack-command"), slack=!strcmp(kind,"slack-events"), inbound=!strcmp(kind,"inbound");
+        const char *command=str(p,"command");
         denied = !admin(&c) || !channel_target(&c, channel);
         if (!denied && name_ok(name, 80) &&
-            (!strcmp(kind, "inbound") ||
-             (!strcmp(kind, "outbound") && strlen(endpoint) <= 1024 && !strncmp(endpoint, "https://", 8)))) {
+            (!slash || (*command=='/' && slug_ok(command+1))) &&
+            (inbound || ((slash || slack || !strcmp(kind, "outbound")) && strlen(endpoint)<=1024 &&
+                !strncmp(endpoint,"https://",8) && public_url(endpoint)))) {
             char token[65], digest[65];
             if (random_hex(token, 32)) {
                 sha(token, digest);
                 success = run_sql(
                     c.db,
-                    "INSERT INTO integrations(workspace_id,channel_id,created_by,name,kind,token,endpoint) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    "iiissss", ws, channel, actor, name, kind, !strcmp(kind, "inbound") ? digest : token,
-                    !strcmp(kind, "inbound") ? "" : endpoint);
+                    "INSERT INTO integrations(workspace_id,channel_id,created_by,name,kind,token,endpoint,protocol) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    "iiisssss",ws,channel,actor,name,inbound?"inbound":"outbound",inbound?digest:token,
+                    inbound?"":endpoint,slash || slack?"slack":"chat");
                 if (success) {
                     id = sqlite3_last_insert_rowid(c.db);
-                    add_text(out, "token", token);
+                    success=!slash || run_sql(c.db,"INSERT INTO slash_commands VALUES(?,?,?)","iis",id,channel,command);
+                    if (success) add_text(out, "token", token);
                 }
             }
         }
@@ -388,6 +400,8 @@ bare_response *channel_action(bare_request *r)
 {
     const char *action = param(r, "action");
     bool read = !strcmp(action, "details");
+    if (!read && bare_request_method(r)!=BARE_POST)
+        return problem(r,405,"Use POST to change a channel.");
     Context c;
     if (!context_open(&c, r, !read) || !c.channel)
         return problem(r, 404, "Channel unavailable.");
@@ -418,8 +432,9 @@ bare_response *channel_action(bare_request *r)
             Json *channel = view_channel(&c);
             add_int(out,"show_display",prefers_display_names(&c));
             workspace_url_key(c.db, c.workspace, c.workspace_key);
+            bare_response *response=view_details(&c, channel, out);
             sqlite3_close(c.db);
-            return view_details(&c, channel, out);
+            return response;
         }
 #endif
         sqlite3_close(c.db);
@@ -431,6 +446,7 @@ bare_response *channel_action(bare_request *r)
     bool success = false, denied = false;
     bool regular = number(c.db, "SELECT id FROM channels WHERE id=? AND kind<>'dm'", "i", ch) > 0;
     bool archived = number(c.db, "SELECT archived FROM channels WHERE id=?", "i", ch) != 0;
+    Id default_channel=number(c.db,"SELECT auto_join FROM channels WHERE id=?","i",ch);
     if (!strcmp(action,"mark-read")) {
         success=run_sql(c.db,"INSERT INTO channel_reads SELECT ?,?,coalesce(max(id),0) FROM messages WHERE channel_id=? "
             "ON CONFLICT(channel_id,user_id) DO UPDATE SET last_id=max(last_id,excluded.last_id)","iii",ch,actor,ch);
@@ -440,7 +456,8 @@ bare_response *channel_action(bare_request *r)
             : run_sql(c.db, "INSERT OR REPLACE INTO hidden_dms SELECT ?,?,coalesce(max(id),0) "
                       "FROM messages WHERE channel_id=?", "iii", ch, actor);
     } else if (!strcmp(action, "archive") || !strcmp(action, "restore") || !strcmp(action, "delete")) {
-        denied = !regular || !channel_manage(&c) || (!strcmp(action, "delete") && !admin(&c));
+        denied = !regular || !channel_manage(&c) || (!strcmp(action, "delete") && !admin(&c)) ||
+                 (default_channel==1 && strcmp(action,"restore"));
         if (!denied) {
             if (!strcmp(action, "delete"))
                 success = archived && run_sql(c.db, "DELETE FROM channels WHERE id=?", "i", ch);
@@ -467,9 +484,18 @@ bare_response *channel_action(bare_request *r)
                       run_sql(c.db, "INSERT INTO messages(channel_id,body,original_author,system_event) "
                                     "VALUES(?,?,'Chat','dm_converted')",
                               "is", ch, notice);
-    } else if (!strcmp(action, "join") && regular && !is_guest(&c)) {
-        success = run_sql(c.db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)", "ii",
-                          ch, actor);
+    } else if (!strcmp(action, "join")) {
+        denied=is_guest(&c) || !number(c.db,"SELECT 1 FROM channels WHERE id=? AND kind='public'","i",ch);
+        if (!denied) success=run_sql(c.db,"INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)","ii",ch,actor);
+    } else if (!strcmp(action,"leave")) {
+        denied=!regular || default_channel==1;
+        if (!denied) success=run_sql(c.db,"DELETE FROM channel_members WHERE channel_id=? AND user_id=?","ii",ch,actor);
+    } else if (!strcmp(action,"make-private")) {
+        denied=!admin(&c) || default_channel==1 ||
+            !number(c.db,"SELECT 1 FROM channels WHERE id=? AND kind='public'","i",ch);
+        if (!denied) success=run_sql(c.db,"UPDATE channels SET kind='private',members_only=1,auto_join=0,"
+            "revision=revision+1 WHERE id=?","i",ch) &&
+            run_sql(c.db,"INSERT OR IGNORE INTO channel_members(channel_id,user_id,manager) VALUES(?,?,1)","ii",ch,actor);
     } else {
         denied = !regular || !channel_manage(&c);
         if (!denied && !strcmp(action, "update") && slug_ok(name) && strlen(topic) <= 300) {
@@ -485,7 +511,7 @@ bare_response *channel_action(bare_request *r)
                               "INSERT INTO channel_members(channel_id,user_id,manager) VALUES(?,?,?) "
                               "ON CONFLICT(channel_id,user_id) DO UPDATE SET manager=excluded.manager",
                               "iii", ch, user, (Id)flag(p, "manager"));
-        } else if (!denied && !strcmp(action, "remove") && user != actor) {
+        } else if (!denied && !strcmp(action, "remove") && user != actor && default_channel!=1) {
             success =
                 run_sql(c.db, "DELETE FROM channel_members WHERE channel_id=? AND user_id=?", "ii", ch, user);
         }
@@ -501,7 +527,7 @@ bare_response *channel_action(bare_request *r)
     sqlite3_close(c.db);
     return success ? ok(r)
                    : problem(r, denied ? 403 : 422,
-                             denied ? "A channel manager is required." : "Check the channel details.");
+                             denied ? "You cannot make this change to the channel." : "Check the channel details.");
 }
 
 static void counts(Json *out, Context *c, Id since)
@@ -556,7 +582,7 @@ static void counts(Json *out, Context *c, Id since)
             rows(c->db,
                  "SELECT coalesce(m.original_author," CHAT_USER_NAME("u","?3") ",'Former teammate') name,count(*) "
                  "messages,max(m.created) last "
-                 "FROM messages m LEFT JOIN users u ON u.id=m.user_id WHERE m.channel_id=? AND m.created>=? "
+                 "FROM messages m LEFT JOIN users u ON u.id=m.user_id WHERE m.channel_id=?1 AND m.created>=?2 "
                  "GROUP BY u.id,m.original_author "
                  "ORDER BY messages DESC,name LIMIT 20",
                  "iii", ch, since,(Id)prefers_display_names(c)));
@@ -672,7 +698,8 @@ bare_response *insights(bare_request *r)
 #endif
         add(out, "integrations",
             rows(c.db,
-                 "SELECT i.id,i.name,i.kind,i.endpoint,i.enabled,i.channel_id,c.name channel,"
+                 "SELECT i.id,i.name,i.kind,i.protocol,i.endpoint,i.enabled,i.channel_id,c.name channel,"
+                 "(SELECT command FROM slash_commands WHERE integration_id=i.id) command,"
                  "(SELECT count(*) FROM deliveries d WHERE d.integration_id=i.id AND d.status='delivered') "
                  "delivered,"
                  "(SELECT count(*) FROM deliveries d WHERE d.integration_id=i.id AND d.status='failed') failed "

@@ -16,12 +16,22 @@ bool message_delivery(sqlite3 *db, Id ws, Id id)
         db,
         "INSERT INTO deliveries(integration_id,message_id,payload) "
         "SELECT "
-        "i.id,m.id,json_object('type','message.created','workspace',i.workspace_id,'channel',m.channel_id,'id',"
-        "m.id, "
+        "i.id,m.id,CASE i.protocol WHEN 'slack' THEN json_object('type','event_callback',"
+        "'team_id',printf('T%lld',i.workspace_id),'api_app_id',printf('A%lld',i.id),"
+        "'event_id',printf('Ev%lld-%lld',i.id,m.id),'event_time',m.created,"
+        "'event',json_object('type','message','channel',printf('C%lld',m.channel_id),"
+        "'channel_type',CASE ch.kind WHEN 'private' THEN 'group' ELSE 'channel' END,"
+        "'user',CASE WHEN m.user_id IS NOT NULL THEN printf('U%lld',m.user_id) END,"
+        "'text',coalesce(nullif(m.source_body,''),m.body),'ts',printf('%lld.%06lld',m.created,m.id),"
+        "'event_ts',printf('%lld.%06lld',m.created,m.id),'thread_ts',"
+        "CASE WHEN thread.id IS NOT NULL THEN printf('%lld.%06lld',thread.created,thread.id) END))"
+        " ELSE json_object('type','message.created','workspace',i.workspace_id,'channel',m.channel_id,'id',m.id,"
         "'text',coalesce(nullif(m.source_body,''),m.body),'actor',coalesce(m.original_author,u.name),"
-        "'timestamp',m.created) FROM messages m "
+        "'timestamp',m.created) END FROM messages m JOIN channels ch ON ch.id=m.channel_id "
+        "LEFT JOIN messages thread ON thread.id=m.thread_id "
         "LEFT JOIN users u ON u.id=m.user_id JOIN integrations i ON i.channel_id=m.channel_id "
-        "WHERE i.workspace_id=? AND m.id=? AND i.kind='outbound' AND i.enabled=1",
+        "WHERE i.workspace_id=? AND m.id=? AND i.kind='outbound' AND i.enabled=1 "
+        "AND NOT EXISTS(SELECT 1 FROM slash_commands sc WHERE sc.integration_id=i.id)",
         "ii", ws, id);
 }
 
@@ -60,7 +70,7 @@ bare_response *webhook(bare_request *r)
     sqlite3_finalize(s);
     if (success && !id) {
         id = sqlite3_last_insert_rowid(db);
-        success = activity_message(db,ws,id,false);
+        success = (!strstr(body,"://") || save_message_links(db,id,body)) && activity_message(db,ws,id,false);
         if (success && *nonce)
             success = run_sql(db, "INSERT INTO hook_receipts VALUES(?,?,?,unixepoch())", "isi", integration,
                               nonce, id);
@@ -101,7 +111,7 @@ static bool public_ip(const struct curl_sockaddr *a)
     return false;
 }
 
-static curl_socket_t open_public(void *context, curlsocktype purpose, struct curl_sockaddr *address)
+curl_socket_t open_public(void *context, curlsocktype purpose, struct curl_sockaddr *address)
 {
     (void)context;
     (void)purpose;
@@ -118,21 +128,41 @@ static size_t discard(char *bytes, size_t size, size_t count, void *opaque)
     return length;
 }
 
-static bool send_hook(const char *endpoint, const char *secret, const char *payload, Id id)
+static size_t capture(char *bytes,size_t size,size_t count,void *opaque)
+{
+    Buffer *out=opaque;
+    size_t length=size*count;
+    if (length+out->len>64000 || memchr(bytes,0,length)) return 0;
+    buf(out,"%.*s",(int)length,bytes);
+    return out->failed?0:length;
+}
+
+static bool send_hook(const char *endpoint,const char *secret,const char *payload,Id id,bool slack,Buffer *response)
 {
     CURL *curl = curl_easy_init();
     if (!curl)
         return false;
     unsigned char mac[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
-    char signature[96] = "X-Chat-Signature: sha256=", delivery[80];
-    HMAC(EVP_sha256(), secret, (int)strlen(secret), (const unsigned char *)payload, strlen(payload), mac, &len);
+    char signature[96], delivery[80];
+    Buffer signed_body={0};
+    if (slack) {
+        Id timestamp=time(NULL);
+        strcpy(signature,"X-Slack-Signature: v0=");
+        snprintf(delivery,sizeof(delivery),"X-Slack-Request-Timestamp: %lld",timestamp);
+        buf(&signed_body,"v0:%lld:%s",timestamp,payload);
+    } else {
+        strcpy(signature,"X-Chat-Signature: sha256=");
+        snprintf(delivery,sizeof(delivery),"X-Chat-Delivery: %lld",id);
+    }
+    const char *signed_value=signed_body.data?signed_body.data:payload;
+    HMAC(EVP_sha256(),secret,(int)strlen(secret),(const unsigned char *)signed_value,strlen(signed_value),mac,&len);
+    clear(&signed_body);
     size_t offset = strlen(signature);
     for (unsigned i = 0; i < len && offset + 2 < sizeof(signature); i++, offset += 2)
         snprintf(signature + offset, 3, "%02x", mac[i]);
-    snprintf(delivery, sizeof(delivery), "X-Chat-Delivery: %lld", id);
     struct curl_slist *headers = NULL;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
+    headers = curl_slist_append(headers,response ? "Content-Type: application/x-www-form-urlencoded" : "Content-Type: application/json");
     headers = curl_slist_append(headers, signature);
     headers = curl_slist_append(headers, delivery);
     size_t total = 0;
@@ -141,6 +171,7 @@ static bool send_hook(const char *endpoint, const char *secret, const char *payl
     if (trust && *trust)
         curl_easy_setopt(curl, CURLOPT_CAINFO, trust);
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
     curl_easy_setopt(curl, CURLOPT_PROXY, "");
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_public);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -148,8 +179,8 @@ static bool send_hook(const char *endpoint, const char *secret, const char *payl
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2200L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4800L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, discard);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &total);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,response?capture:discard);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA,response?(void *)response:(void *)&total);
     long code = 0;
     CURLcode status = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
@@ -161,13 +192,18 @@ static bool send_hook(const char *endpoint, const char *secret, const char *payl
     return delivered;
 }
 
+bool slack_request(const char *endpoint,const char *secret,const char *body,bool form,Buffer *response)
+{
+    return send_hook(endpoint,secret,body,0,true,form?response:NULL);
+}
+
 static void deliver(sqlite3 *db)
 {
     if (!run_sql(db, "BEGIN IMMEDIATE", ""))
         return;
     Json *pending =
         rows(db,
-             "SELECT d.id,d.payload,d.tries,i.endpoint,i.token FROM deliveries d JOIN integrations i ON "
+             "SELECT d.id,d.payload,d.tries,i.endpoint,i.token,i.protocol FROM deliveries d JOIN integrations i ON "
              "i.id=d.integration_id "
              "WHERE d.status='pending' AND d.next<=unixepoch() AND i.enabled=1 ORDER BY d.next,d.id LIMIT 4",
              "");
@@ -178,7 +214,7 @@ static void deliver(sqlite3 *db)
     for (size_t i = 0; claimed && i < json_object_array_length(pending); i++) {
         Json *d = json_object_array_get_idx(pending, i);
         Id id = val(d, "id"), tries = val(d, "tries") + 1;
-        bool sent = send_hook(str(d, "endpoint"), str(d, "token"), str(d, "payload"), id);
+        bool sent = send_hook(str(d,"endpoint"),str(d,"token"),str(d,"payload"),id,!strcmp(str(d,"protocol"),"slack"),NULL);
         run_sql(db, "UPDATE deliveries SET tries=?,status=?,next=unixepoch()+? WHERE id=?", "isii", tries,
                 sent         ? "delivered"
                 : tries >= 8 ? "failed"
@@ -212,6 +248,12 @@ void *chat_maintenance(void *app)
                 run_sql(db, "DELETE FROM sessions WHERE expires<unixepoch()", "");
                 run_sql(db, "DELETE FROM sign_in_limits WHERE bucket<unixepoch()/300-2", "");
                 run_sql(db, "DELETE FROM invitations WHERE expires<unixepoch()", "");
+                run_sql(db, "DELETE FROM slash_responses WHERE expires<unixepoch()", "");
+                Id gc=number(db,"SELECT max(link_id) FROM (SELECT link_id FROM link_gc ORDER BY link_id LIMIT 100)","");
+                if (gc && run_sql(db,"DELETE FROM link_cards WHERE id IN (SELECT link_id FROM link_gc WHERE link_id<=?) "
+                    "AND NOT EXISTS(SELECT 1 FROM message_links WHERE link_id=link_cards.id) "
+                    "AND NOT EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=link_cards.id)","i",gc))
+                    run_sql(db,"DELETE FROM link_gc WHERE link_id<=?","i",gc);
                 run_sql(db, "DELETE FROM signals WHERE created<unixepoch()-180", "");
                 run_sql(db,
                         "UPDATE rooms SET ended=unixepoch() WHERE ended IS NULL AND created<unixepoch()-35 AND "

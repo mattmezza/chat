@@ -14,6 +14,7 @@ void view_button(Buffer *, const char *attribute, const char *action, const char
                  const char *icon, const char *label);
 void view_option(Buffer *, const char *value, const char *label, bool selected);
 void view_page(Buffer *, const char *title, const char *extra);
+void view_size(Buffer *,Id);
 void view_browser(Buffer *, const Context *, const char *view, Id target, const char *label);
 bare_response *view_members(Context *, Json *, const char *, bool, bool, Id);
 bare_response *view_insights(Context *, Json *, const char *, Id days);
@@ -24,4 +25,5 @@ bare_response *view_sidebar(Context *, Json *state);
 bare_response *view_recent_chats(bare_request *);
 Json *view_channel(const Context *);
 bare_response *view_details(Context *, Json *channel, Json *details);
+void view_channel_resources(Buffer *,const Context *);
 #endif

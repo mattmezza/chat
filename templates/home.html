@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=13"></script>
+<script type="module" src="/assets/chat/app.js?v=14"></script>
 {{{reload}}}
 </head>
 <body>
@@ -82,6 +82,7 @@
                 <button data-do="threads"><i class="icon i-messages-square" aria-hidden="true"></i> Threads</button>
                 <button data-do="people"><i class="icon i-users" aria-hidden="true"></i> People</button>
                 <button data-do="channels"><i class="icon i-hash" aria-hidden="true"></i> Channels</button>
+                <button data-do="files"><i class="icon i-files" aria-hidden="true"></i> Files</button>
             </div>
             <div class="sidebar-groups" id="sidebar-groups"><span class="loading-label">Loading conversations…</span></div>
         </div>
@@ -99,12 +100,17 @@
                     <button class="icon-button details-button selected" data-do="details" aria-label="Toggle channel details" title="Channel details">{{>panel_icon}}</button>
                 </div>
             </header>
+            <div id="channel-preview"></div>
+            <div id="channel-resources"></div>
             <div id="call-banner" class="call-banner" hidden><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button data-do="join-call">Join call</button></div>
             <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
             <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>
             <div class="conversation-notice" id="archived-notice" hidden>This channel is archived. Use conversation details to restore it.</div>
             <div class="composer-area" id="composer-area">
                 <p class="timezone-notice" id="timezone-notice" aria-live="polite" hidden></p>
+                <div class="command-reply" id="command-reply" role="status" hidden><div><strong>Only visible to you</strong><p></p></div>
+                    <button class="icon-button" type="button" data-do="dismiss-command" aria-label="Dismiss command reply"><i class="icon i-x" aria-hidden="true"></i></button>
+                </div>
                 <form id="composer" class="composer">
                     <div id="composer-context" class="composer-context" hidden><span></span><button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel"><i class="icon i-x" aria-hidden="true"></i></button></div>
                     {{>composer_format}}

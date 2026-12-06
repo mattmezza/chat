@@ -81,11 +81,15 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     if (status != BARE_OK) return status;
     pthread_t maintenance;
     bool maintained = pthread_create(&maintenance, NULL, chat_maintenance, app->context) == 0;
+    pthread_t link_thread;
+    bool links=getenv("CHAT_LINK_FETCH") && !strcmp(getenv("CHAT_LINK_FETCH"),"0") ? false :
+        pthread_create(&link_thread,NULL,link_worker,app->context)==0;
     printf("listening %s://%s\n", options->tls_certificate ? "https" : "http", bare_server_address(server));
     fflush(stdout);
     int received;
     int wait_error = sigwait(&signals, &received);
     if (maintained) { pthread_cancel(maintenance); pthread_join(maintenance, NULL); }
+    if (links) { pthread_cancel(link_thread); pthread_join(link_thread,NULL); }
     do {
         status = bare_server_stop(server, 5000);
     } while (status == BARE_DEADLINE);

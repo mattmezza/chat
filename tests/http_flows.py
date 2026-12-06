@@ -111,13 +111,35 @@ def run(base, database):
     outsider.call(endpoint+"/state",code=401)
     member.settings(ws,"retention",{"days":1},code=403)
     lab = member.settings(ws,"channel",{"name":"member-lab","topic":""})["id"]
+    assert {"general","random"} <= {row["name"] for row in member.call(endpoint+"/state")["channels"]}
+    assert lab not in {row["id"] for row in owner.call(endpoint+"/state")["channels"]}
+    assert f'data-channel="{lab}"'.encode() in owner.call(endpoint+"/channels")
+    lab_url=f"{endpoint}/c/{lab}"
+    assert b"Join channel" in owner.call(lab_url+"/details/details?fragment=1")
+    owner.call(lab_url+"/messages/send",{"body":"Not joined"},code=403)
+    owner.call(lab_url+"/details/join",{},csrf=False,code=403)
+    member.call(lab_url+"/details/make-private",{},code=403)
+    owner.call(lab_url+"/details/join",{})
+    assert lab in {row["id"] for row in owner.call(endpoint+"/state")["channels"]}
+    owner.call(lab_url+"/details/leave",{})
+    assert lab not in {row["id"] for row in owner.call(endpoint+"/state")["channels"]}
+    owner.call(lab_url+"/details/join",{})
     guest.settings(ws,"channel",{"name":"guest-lab"},code=403)
     owner.call(f"{endpoint}/c/{private}/details/add",{"user":mid})
     owner.call(f"{endpoint}/c/{private}/details/manager",{"user":mid,"manager":True})
     member.call(f"{endpoint}/c/{private}/insights/channel")
     assert "channels" not in member.call(f"{endpoint}/c/{private}/insights/channel")
     group_id=owner.settings(ws,"group",{"name":"team"})["id"]
+    onboarding_private=owner.settings(ws,"channel",{"name":"onboarding-private","private":True})["id"]
+    onboarding_public=owner.settings(ws,"channel",{"name":"onboarding-public"})["id"]
+    assert not {onboarding_private,onboarding_public} & {row["id"] for row in member.call(endpoint+"/state")["channels"]}
+    for joined in [onboarding_private,onboarding_public]:
+        owner.settings(ws,"group-channel",{"id":group_id,"channel":joined})
     owner.settings(ws,"group-member",{"id":group_id,"user":mid})
+    assert {onboarding_private,onboarding_public} <= {row["id"] for row in member.call(endpoint+"/state")["channels"]}
+    owner.call(f"{endpoint}/c/{onboarding_public}/details/make-private",{})
+    assert owner.call(f"{endpoint}/c/{onboarding_public}/details/details?fragment=1")
+    assert any(row["kind"]=="private" and row["id"]==onboarding_public for row in member.call(endpoint+"/state")["channels"])
     section=owner.settings(ws,"section",{"name":"Projects"})["id"]
     owner.settings(ws,"place",{"id":section,"channel":general})
     owner.settings(ws,"section",{"section":"channels","sort":"alphabetical","unread_first":True})
@@ -213,10 +235,12 @@ def run(base, database):
     with sqlite3.connect(database) as conn:
         conn.executemany("INSERT INTO channels(workspace_id,name,kind) VALUES(?,?,'public')",
                          ((second,f"pagination-{index}") for index in range(275)))
+        conn.execute("INSERT OR IGNORE INTO channel_members(channel_id,user_id) SELECT id,? FROM channels WHERE workspace_id=?",
+                     (root["me"]["id"],second))
     initial=owner.call(f"/w/{second}/state")
     assert len(initial["channels"])==250 and initial["next_channel"]
     remainder=owner.call(f"/w/{second}/state?channels=1&after={initial['next_channel']}")
-    assert len(remainder["channels"])==26 and not remainder["next_channel"]
+    assert len(remainder["channels"])==27 and not remainder["next_channel"]
 
     owner.settings(ws,"invite",{"email":"sso@example.test","role":"member"})
     sso.call("/auth/sso",code=401)
@@ -279,7 +303,7 @@ def run(base, database):
         conn.executemany("INSERT INTO users(email,name,initials) VALUES(?,?,'TM')",
                          ((f"bulk-{i}@example.test", f"Bulk Member {i:04d}") for i in range(1200)))
         conn.execute("INSERT INTO members(workspace_id,user_id,role) SELECT ?,id,'member' FROM users WHERE id>=?",(ws,last))
-        conn.execute("INSERT INTO channel_members(channel_id,user_id) SELECT ?,user_id FROM members WHERE workspace_id=? AND user_id>=?",(general,ws,last))
+        conn.execute("INSERT OR IGNORE INTO channel_members(channel_id,user_id) SELECT ?,user_id FROM members WHERE workspace_id=? AND user_id>=?",(general,ws,last))
         conn.execute("INSERT INTO group_members(group_id,user_id) SELECT ?,user_id FROM members WHERE workspace_id=? AND user_id>=?",(group_id,ws,last))
         conn.executemany("INSERT INTO channels(workspace_id,name,topic,kind) VALUES(?,?,'Directory batch','public')",
                          ((ws, f"directory-{i:02d}") for i in range(41)))
@@ -411,8 +435,43 @@ def run(base, database):
     assert owner.call(bot_route,bot_post,headers=bearer,code=201)["id"]==posted
     assert owner.call(bot_route,headers=bearer)["messages"][0]["author"]=="Build Agent"
     owner.call(f"{bot_base}/{private}/messages",headers=bearer,code=404)
+    web_api=lambda method, data=None, **kwargs: outsider.call("/api/"+method,data,headers=bearer,**kwargs)
+    assert web_api("auth.test")["team_id"]==f"T{ws}"
+    assert web_api("conversations.list")["channels"][0]["id"]==f"C{general}"
+    assert web_api(f"conversations.info?channel=C{private}")["error"]=="channel_not_found"
+    form=parse.urlencode({"channel":f"C{general}","text":"*Slack-compatible* message","unfurl_links":"false"}).encode()
+    slack_post=web_api("chat.postMessage",form,mime="application/x-www-form-urlencoded")
+    assert slack_post["ok"], slack_post
+    ts=slack_post["ts"]
+    assert b"<strong>Slack-compatible</strong>" in owner.call(chat+"/timeline")
+    slack_reply=web_api("chat.postMessage",{"channel":f"C{general}","thread_ts":ts,
+        "blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Block Kit text"}}]})
+    assert slack_reply["ok"] and slack_reply["message"]["thread_ts"]==ts
+    rep=web_api(f"conversations.replies?channel=C{general}&ts={ts}")
+    assert rep["ok"] and [m["ts"] for m in rep["messages"]]==[ts,slack_reply["ts"]]
+    assert web_api("reactions.add",{"channel":f"C{general}","timestamp":ts,"name":"thumbsup"})["ok"]
+    assert web_api("reactions.remove",{"channel":f"C{general}","timestamp":ts,"name":"thumbsup"})["ok"]
+    assert web_api("chat.update",{"channel":f"C{general}","ts":ts,"text":"Edited by Web API"})["ok"]
+    assert web_api("chat.delete",{"channel":f"C{general}","ts":slack_reply["ts"]})["ok"]
+    webhook=owner.settings(ws,"integration",{"name":"Slack Webhook","kind":"inbound","channel":general})
+    assert outsider.call("/hooks/slack/"+webhook["token"],{"text":"Hello from compatible webhook"})==b"ok"
+    assert b"Hello from compatible webhook" in owner.call(chat+"/timeline")
+    assert owner.call(chat+"/command",{"text":"/unconfigured command"})["handled"] is False
+    assert owner.call("/account/appearance",{"theme":"device","font":"default","corner_radius":"full"})["corner_radius"]=="full"
+    member.call(chat+"/messages/pin",{"id":root_message})
+    assert b"Subscribe to this discussion" in owner.call(chat+"/resources?view=pins")
+    member.call(chat+"/messages/unpin",{"id":root_message})
+    assert b"No pinned messages yet" in owner.call(chat+"/resources?view=pins")
+    member.call(chat+"/resources",{"action":"save","kind":"folder","title":"Project links"})
+    with sqlite3.connect(database) as conn:
+        folder=conn.execute("SELECT id FROM channel_bookmarks WHERE title='Project links'").fetchone()[0]
+    member.call(chat+"/resources",{"action":"save","kind":"link","url":"https://example.com/docs","title":"A handbook","parent":folder})
+    assert b"A handbook" in owner.call(chat+"/resources")
+    guest.call(f"{endpoint}/c/{onboarding_private}/resources",code=404)
+    assert b"Files" in member.call(endpoint+"/files")
     owner.call(endpoint+"/bots",{"action":"disable","id":bot["id"]})
     owner.call(bot_route,headers=bearer,code=401)
+    assert web_api("auth.test")["error"]=="invalid_auth"
 
     owner_change=owner.call(update_path)
     member_change=member.call(update_path)

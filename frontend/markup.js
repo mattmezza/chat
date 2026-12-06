@@ -73,10 +73,9 @@ function presentation(doc) {
       const end = close && doc.lineAt(close.from).from > start ? doc.lineAt(close.from).from - 1 : node.to;
       const body = close && doc.lineAt(close.from).from <= start ? "" : source.slice(start, end);
       const info = node.getChild("CodeInfo");
-      if (close && body.trim()) {
-        hide(open.from, open.to);
-        hide(close.from, close.to);
-        if (info) mark(info.from, info.to, "markup-language");
+      if (body.trim()) {
+        hide(open.from, line.to);
+        if (close) hide(close.from, close.to);
       }
       for (let number = line.number + 1; number <= doc.lineAt(end).number; number++) {
         const row = doc.line(number);

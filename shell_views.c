@@ -324,6 +324,7 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     bool dm = !strcmp(str(channel, "kind"), "dm"), priv = !strcmp(str(channel, "kind"), "private");
     bool display = flag(details,"show_display");
     bool manage = flag(details, "can_manage"), guest = !strcmp(c->role, "guest");
+    bool joined=flag(channel,"joined"), locked=val(channel,"auto_join")==1, archived=val(channel,"archived")!=0;
     const char *icon = dm ? "messages-square" : channel_icon(channel);
     const char *kind = dm ? (flag(channel, "group_dm") ? "Group message" : "Direct message") :
                        priv ? "Private channel" : "Public channel";
@@ -351,6 +352,21 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     }
     if (members) buf(&b, "<button type=\"button\" class=\"face-count\" data-do=\"details\" title=\"Channel members\" "
         "aria-label=\"Channel members\">%lld</button>", members);
+    buf(&b, "</template><template data-slot=\"channel-preview\">");
+    if (!dm && !joined && !archived) {
+        buf(&b,"<div class=\"channel-preview-banner\"><span class=\"directory-channel-icon\">");
+        view_icon(&b,icon);
+        buf(&b,"</span><div><strong>You’re previewing #");
+        escape(&b,str(channel,"name"));
+        buf(&b,"</strong><p>");
+        const char *topic=str(channel,"topic");
+        escape(&b,*topic ? topic : "Read the conversation and see if it’s a good fit.");
+        buf(&b,"</p><small>%s · %lld %s</small></div>",kind,members,members==1?"member":"members");
+        if (!priv && !guest) view_button(&b,"data-do","join-channel","primary","plus","Join channel");
+        buf(&b,"</div>");
+    }
+    buf(&b, "</template><template data-slot=\"channel-resources\">");
+    if (joined && !archived) view_channel_resources(&b,c);
     buf(&b, "</template><template data-slot=\"drawer-title\">%s</template>"
            "<template data-slot=\"drawer-body\"%s><div class=\"drawer-cover\"><span class=\"channel-badge\">",
         dm ? "Conversation details" : "Channel details", manage ? " data-can-manage" : "");
@@ -380,17 +396,21 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
     }
     if (!view_count(people)) buf(&b, "<p class=\"form-caption\">No members yet.</p>");
     if (manage && !dm) drawer_link(&b, "users", "Manage members", "channel-members", NULL);
-    else if (!dm && !guest && !flag(channel, "joined")) drawer_link(&b, "plus", "Join channel", "join-channel", NULL);
+    else if (!dm && !priv && !guest && !joined && !archived) drawer_link(&b, "plus", "Join channel", "join-channel", NULL);
     else if (members > (Id)view_count(people)) drawer_link(&b, "users", "View members", "channel-members", NULL);
     buf(&b, "</section><section class=\"drawer-block\"><h3>Conversation</h3>");
-    if (!val(channel,"archived"))
+    if (!archived && joined)
         drawer_link(&b, "folder-open", "Move to section", "move-channel", NULL);
     drawer_link(&b, "check", "Mark conversation as read", "mark-read", NULL);
     if (dm) drawer_link(&b,"x","Close direct message","hide-chat",NULL);
     else if (manage && val(channel,"archived")) {
         drawer_link(&b,"rotate-ccw","Restore channel","restore-chat",NULL);
         if (admin(c)) drawer_link(&b,"trash","Delete channel","delete-chat",NULL);
-    } else if (manage) drawer_link(&b,"folder-open","Archive channel","archive-chat",NULL);
+    } else if (manage && !locked) drawer_link(&b,"folder-open","Archive channel","archive-chat",NULL);
+    if (!dm && !archived && !locked && joined)
+        drawer_link(&b,"x","Leave channel","leave-channel",NULL);
+    if (!dm && !priv && !archived && !locked && admin(c))
+        drawer_link(&b,"lock","Make channel private","make-channel-private",NULL);
     if (manage) {
         char url[100];
         snprintf(url, sizeof(url), "/w/%lld/c/%lld/export", c->workspace, c->channel);

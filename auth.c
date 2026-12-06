@@ -296,8 +296,9 @@ static bool onboarding(sqlite3 *db, Id user, const char *name)
     bool result =
         run_sql(db, "INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,'owner')", "ii", ws, user) &&
         run_sql(db,
-                "INSERT INTO channels(workspace_id,name,topic,kind,created_by) VALUES(?,'general','A place for "
-                "everyone.','public',?)",
+                "INSERT INTO channels(workspace_id,name,topic,kind,created_by,auto_join) VALUES"
+                "(?1,'general','A place for everyone.','public',?2,1),"
+                "(?1,'random','Off-topic conversations and everything in between.','public',?2,2)",
                 "ii", ws, user);
     if (result)
         audit(db, ws, user, "workspace.created", name);
