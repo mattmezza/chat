@@ -7,18 +7,23 @@
 
 #define MEMBER_PAGE 40
 
+#define MEMBER_FIELDS \
+    "u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.display_name,u.job_title," \
+    "u.profile_key,u.status_emoji,u.status_text,u.status_until,m.role,m.seen,"
+#define MEMBER_SEARCH \
+    "(?3='' OR instr(lower(u.name),lower(?3))>0 OR instr(lower(u.display_name),lower(?3))>0"
+
 static const char *const member_query =
-    "SELECT u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.display_name,u.job_title,u.profile_key,u.status_emoji,u.status_text,u.status_until,m.role,m.seen,"
+    "SELECT " MEMBER_FIELDS
     "CASE WHEN ?7='permissions' THEN u.email ELSE '' END email,coalesce(cm.manager,0) manager "
     "FROM members m JOIN users u ON u.id=m.user_id "
     "LEFT JOIN channel_members cm ON cm.channel_id=?5 AND cm.user_id=u.id "
     "WHERE m.workspace_id=?1 AND m.user_id>?2 "
-    "AND (?3='' OR instr(lower(u.name),lower(?3))>0 OR instr(lower(u.display_name),lower(?3))>0 OR "
+    "AND " MEMBER_SEARCH " OR "
     "(?7='permissions' AND instr(lower(u.email),lower(?3))>0)) "
     "AND CASE ?7 "
     "WHEN 'channel' THEN cm.user_id IS NOT NULL "
     "WHEN 'channel-add' THEN cm.user_id IS NULL "
-    "WHEN 'group' THEN EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=?5 AND gm.user_id=u.id) "
     "WHEN 'group-add' THEN NOT EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=?5 AND gm.user_id=u.id) "
     "WHEN 'people' THEN (u.id<>?4 AND (?6<>'guest' OR EXISTS(SELECT 1 FROM channel_members mine "
     "JOIN channels c ON c.id=mine.channel_id JOIN channel_members other ON other.channel_id=c.id "
@@ -26,6 +31,12 @@ static const char *const member_query =
     "WHEN 'dm' THEN (u.id<>?4 AND m.role<>'guest' AND ?6<>'guest') "
     "ELSE 1 END "
     "ORDER BY m.user_id LIMIT 41";
+
+static const char *const group_query =
+    "SELECT " MEMBER_FIELDS "'' email,0 manager "
+    "FROM group_members gm CROSS JOIN members m ON m.workspace_id=?1 AND m.user_id=gm.user_id "
+    "JOIN users u ON u.id=gm.user_id WHERE gm.group_id=?4 AND gm.user_id>?2 AND " MEMBER_SEARCH ") "
+    "ORDER BY gm.user_id LIMIT 41";
 
 static void storage_usage(sqlite3 *db, Id workspace, Json *page)
 {
@@ -81,6 +92,8 @@ bare_response *member_list(bare_request *r)
                           "expires>unixepoch() AND accepted IS NULL AND rowid>? AND "
                           "(?='' OR instr(lower(email),lower(?))>0) ORDER BY rowid LIMIT 41",
                     "iiss", workspace, after, needle, needle);
+    } else if (!strcmp(view, "group")) {
+        page = rows(c.db, group_query, "iisi", workspace, after, needle, target);
     } else {
         page = rows(c.db, member_query, "iisiiss", workspace, after, needle, c.actor->id, target, c.role, view);
     }

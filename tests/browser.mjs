@@ -273,6 +273,17 @@ try {
     await owner.locator('#composer .composer-format').waitFor({state:'hidden'});
     await thread.getByRole('button',{name:'Toggle formatting toolbar'}).click();
     await thread.locator('.composer-format').waitFor(timeout);
+    for (const [setting,radius] of [['square',0],['small',7],['medium',12],['large',22],['full',26]]) {
+        await owner.locator('html').evaluate((root,radius)=>root.dataset.radius=radius,setting);
+        for (const form of [owner.locator('#composer'),thread]) {
+            const corners=await form.evaluate(form=>[
+                getComputedStyle(form).borderTopLeftRadius,
+                getComputedStyle(form.querySelector('.composer-format')).borderTopLeftRadius,
+            ]);
+            assert.deepEqual(corners,[`${radius}px`,`${Math.max(0,radius-1)}px`]);
+        }
+    }
+    await owner.locator('html').evaluate(root=>root.dataset.radius='medium');
     await writeEditor(replyField,'thread formatting');
     await replyField.press('ControlOrMeta+a');
     await replyField.press('Control+b');
@@ -538,9 +549,48 @@ try {
     await owner.getByLabel('Group handle').fill('browser-design');
     await openRole(owner,'Create group').click();
     await owner.getByText('@browser-design',{exact:true}).waitFor(timeout);
+    const groupRow=owner.locator('.group-directory .feature-row').filter({hasText:'@browser-design'});
+    await groupRow.getByRole('button',{name:'Auto-join channels'}).click();
+    const autoJoin=owner.getByRole('dialog',{name:'Auto-join channels'});
+    await autoJoin.getByText('No auto-join channels yet.',{exact:false}).waitFor(timeout);
+    await openRole(autoJoin,'Add channels').click();
+    await autoJoin.getByRole('searchbox',{name:'Find a channel'}).fill('group-browser');
+    const addChannel=autoJoin.getByRole('button',{name:'Add group-browser'});
+    await addChannel.click();
+    await autoJoin.getByRole('status').getByText('Added group-browser.').waitFor(timeout);
+    await openRole(autoJoin,'Auto-join list').click();
+    await autoJoin.getByText('Private channel',{exact:true}).waitFor(timeout);
+    await openRole(autoJoin,'Close').click();
+    await groupRow.getByRole('button',{name:'Manage members'}).click();
+    const groupMembers=owner.getByRole('dialog',{name:'Group members'});
+    await groupMembers.getByText('No one has joined this group yet.').waitFor(timeout);
+    await openRole(groupMembers,'Add people').click();
+    await groupMembers.getByRole('searchbox',{name:'Find someone to add'}).fill('Browser Member');
+    await openRole(groupMembers,'Add Browser Member').click();
+    await groupMembers.getByRole('status').getByText('Added Browser Member.').waitFor(timeout);
+    await openRole(groupMembers,'Current members').click();
+    await openRole(groupMembers,'Remove Browser Member').click();
+    await groupMembers.getByText('No one has joined this group yet.').waitFor(timeout);
+    await openRole(groupMembers,'Close').click();
+    await groupRow.getByRole('button',{name:'Auto-join channels'}).click();
+    await openRole(autoJoin,'Remove group-browser').click();
+    await autoJoin.getByText('No auto-join channels yet.',{exact:false}).waitFor(timeout);
+    await openRole(autoJoin,'Close').click();
     await member.goto(owner.url());
     await member.getByText('@browser-design',{exact:true}).waitFor(timeout);
     assert.equal(await openRole(member,'New group').count(),0);
+    const groupUrl=new URL(owner.url());
+    const workspaceHome=groupUrl.pathname.replace(/\/groups$/,'');
+    for (const [target,status,title] of [
+        ['/missing-page',404,'Page not found'],
+        [workspaceHome+'/missing-page',404,'Page not found'],
+        [workspaceHome+'/channel/99999-missing',404,'Page not found'],
+        [workspaceHome+'/profile/missing',404,'Page not found'],
+        [workspaceHome+'/settings/general',403,'Access denied'],
+    ]) {
+        assert.equal((await member.goto(base+target)).status(),status);
+        await member.getByRole('heading',{name:title}).waitFor(timeout);
+    }
     await owner.getByRole('link',{name:'People',exact:true}).click();
     await owner.getByRole('searchbox',{name:'Search by name or display name'}).fill('Browser Third');
     await owner.locator('[data-person]').getByText('Browser Third').waitFor(timeout);
@@ -653,7 +703,10 @@ try {
     await mobile.reload();
     await mobile.getByRole('heading',{name:'You’re offline.'}).waitFor(timeout);
     await mobile.context().setOffline(false);
-    await mobile.getByRole('link',{name:'Try again'}).click();
+    await Promise.all([
+        mobile.waitForEvent('websocket',timeout),
+        mobile.getByRole('link',{name:'Try again'}).click(),
+    ]);
     await mobile.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
     await mobile.locator('#mobile-sidebar').click();
     await openRole(mobile,'Recent chats').click();

@@ -68,6 +68,8 @@ def run(folder):
             "people_search": prefix + "/members/people?q=09999",
             "channel_members": prefix + f"/members/channel?target={channel}",
             "group_members": prefix + f"/members/group?target={group}",
+            "group_members_fragment": prefix + f"/members/group?target={group}&fragment=1",
+            "group_members_search_fragment": prefix + f"/members/group?target={group}&fragment=1&q=09999",
             "permissions": prefix + "/members/permissions",
             "seat_storage": prefix + "/members/storage",
             "people_fragment": prefix + "/members/people?fragment=1",

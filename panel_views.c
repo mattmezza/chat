@@ -8,6 +8,61 @@ bool fragment_requested(bare_request *r)
     return !strcmp(query(r, "fragment"), "1");
 }
 
+bool document_requested(bare_request *r)
+{
+    bare_method method = bare_request_method(r);
+    if (method != BARE_GET && method != BARE_HEAD) return false;
+    const bare_route *route = bare_request_route(r);
+    bare_str dest = bare_request_header(r, "Sec-Fetch-Dest");
+    if ((route && route->api) || (dest.len && !matching(dest, "document") && !matching(dest, "empty")) ||
+        bare_request_header(r, "HX-Request").len || fragment_requested(r)) return false;
+    if (!strstr(request_string(r, bare_request_header(r, "Accept")), "text/html")) return false;
+    const char *path = request_string(r, bare_request_path(r));
+    return strncmp(path, "/api/", 5) && strncmp(path, "/hooks/", 7);
+}
+
+bare_response *view_error_page(bare_request *r, int status)
+{
+    static const struct { int status; const char *title, *description; } pages[] = {
+        {400, "Invalid request", "Check the link and try again."},
+        {401, "Sign in to continue", "Your session may have expired. Sign in to open Chat."},
+        {403, "Access denied", "Ask a workspace admin if you need access."},
+        {404, "Page not found", "This link may be out of date, or you may need an invitation to open it."},
+        {405, "Action unavailable", "Open the workspace and try the action again."},
+        {409, "Something changed", "Return to the workspace and try again."},
+        {410, "This link has expired", "Ask for a new link if you still need access."},
+        {413, "File too large", "Choose a smaller file or ask a workspace admin about the upload limit."},
+        {422, "Check your request", "Review the link or return to the workspace and try again."},
+        {429, "Too many requests", "Wait a moment and try again."},
+        {500, "Something went wrong", "Chat hit an unexpected error. Try again in a moment."},
+        {503, "Chat is temporarily unavailable", "Give it a moment, then try again."},
+        {504, "This is taking too long", "The request timed out. Try again in a moment."},
+    };
+    const char *title = "This page is unavailable", *description = "Return to Chat and try again.";
+    for (size_t i = 0; i < sizeof(pages) / sizeof(*pages); ++i)
+        if (pages[i].status == status) {
+            title = pages[i].title;
+            description = pages[i].description;
+            break;
+        }
+    bool retry = status >= 500 || status == 429;
+    const char *action = status == 401 ? "Sign in" : retry ? "Try again" : "Go to Chat";
+    const char *destination = status == 401 ? "/login" : retry ? "" : "/";
+    char code[16];
+    snprintf(code, sizeof(code), "%d", status);
+    const bare_html_field fields[] = {
+        {.name = "status", .value = {code, strlen(code)}},
+        {.name = "title", .value = {title, strlen(title)}},
+        {.name = "description", .value = {description, strlen(description)}},
+        {.name = "action", .value = {action, strlen(action)}},
+        {.name = "destination", .value = {destination, strlen(destination)}},
+    };
+    extern const bare_templates app_templates;
+    bare_response *response = bare_html(r, status, &app_templates, "error", fields, sizeof(fields) / sizeof(*fields));
+    bare_response_header(response, "Cache-Control", "private, no-store");
+    return response;
+}
+
 size_t view_count(Json *array) { return array ? json_object_array_length(array) : 0; }
 Json *view_row(Json *array, size_t i) { return array ? json_object_array_get_idx(array, i) : NULL; }
 
@@ -111,11 +166,8 @@ static void box(Buffer *b, const char *title)
     buf(b, "</h2>");
 }
 
-void view_browser(Buffer *b, const Context *c, const char *view, Id target, const char *label)
+static void browser_controls(Buffer *b, const char *label, bool channels)
 {
-    bool channels = !strcmp(view, "channels");
-    if (channels) buf(b, "<div data-browser=\"/w/%lld/channels\">", c->workspace);
-    else buf(b, "<div data-browser=\"/w/%lld/members/%s\" data-target=\"%lld\">", c->workspace, view, target);
     buf(b, "<div class=\"%s\"><div class=\"dialog-search\">", channels ? "directory-filters" : "member-filters");
     view_icon(b, "search");
     buf(b, "<input type=\"search\" maxlength=\"80\" data-focus aria-label=\"");
@@ -135,6 +187,14 @@ void view_browser(Buffer *b, const Context *c, const char *view, Id target, cons
            "<div class=\"member-pagination\" hidden><button class=\"secondary\" type=\"button\" "
            "data-member-prev>Previous</button><span data-member-page-label></span><button class=\"secondary\" "
            "type=\"button\" data-member-next>Next</button></div></div>");
+}
+
+void view_browser(Buffer *b, const Context *c, const char *view, Id target, const char *label)
+{
+    bool channels = !strcmp(view, "channels");
+    if (channels) buf(b, "<div data-browser=\"/w/%lld/channels\">", c->workspace);
+    else buf(b, "<div data-browser=\"/w/%lld/members/%s\" data-target=\"%lld\">", c->workspace, view, target);
+    browser_controls(b, label, channels);
 }
 
 static void person_button(Buffer *b, const Context *c, Json *p, const char *action, const char *icon, bool display)
@@ -177,18 +237,54 @@ static void named_control(Buffer *b, Json *p, const char *tag, const char *class
     buf(b, "\">");
 }
 
+static void group_row_action(Buffer *b, Id id, const char *name, bool add, const char *icon)
+{
+    const char *label = add ? "Add" : "Remove";
+    buf(b, "<button type=\"button\" class=\"%s\" data-group-action=\"%lld\" data-group-name=\"",
+        add ? "secondary" : "group-remove", id);
+    escape(b, name);
+    buf(b, "\" aria-label=\"%s ", label);
+    escape(b, name);
+    buf(b, "\">");
+    view_icon(b, icon);
+    buf(b, "<span>%s</span></button>", label);
+}
+
+static void group_people(Buffer *b, Json *page, bool add, bool display)
+{
+    buf(b, "<ul class=\"group-rows\">");
+    for (size_t i = 0; i < view_count(page); ++i) {
+        Json *person = view_row(page, i);
+        const char *title = str(person, "job_title"), *role = str(person, "role");
+        buf(b, "<li>");
+        view_avatar(b, person, person_presence(person, "seen"));
+        buf(b, "<div class=\"group-row-label\"><b>");
+        view_person_name(b, person, display, true);
+        buf(b, "</b><small>");
+        escape(b, *title ? title : !strcmp(role, "guest") ? "Guest" : "Workspace member");
+        if (*title && !strcmp(role, "guest")) buf(b, " · Guest");
+        buf(b, "</small></div>");
+        group_row_action(b, val(person, "id"), person_name(person, display), add, add ? "user-plus" : "x");
+        buf(b, "</li>");
+    }
+    buf(b, "</ul>");
+}
+
 bare_response *view_members(Context *c, Json *page, const char *view, bool manager, bool display, Id next)
 {
     const bool people = !strcmp(view, "people"), dm = !strcmp(view, "dm"),
-               add = !strcmp(view, "channel-add") || !strcmp(view, "group-add"),
-               channel = !strcmp(view, "channel"), group = !strcmp(view, "group"),
+               add = !strcmp(view, "channel-add"), group_add = !strcmp(view, "group-add"),
+               channel = !strcmp(view, "channel"), group = !strcmp(view, "group") || group_add,
                invites = !strcmp(view, "invites"), storage = !strcmp(view, "storage");
     size_t count = view_count(page);
     Buffer b = {0};
     buf(&b, "<div data-member-page data-next=\"%lld\">", next);
     if (!count)
-        caption(&b, people || dm ? "No teammates found." : add ? "No eligible teammates found." :
+        caption(&b, group && !group_add && !*query(c->req, "q") && !integer(query(c->req, "after"))
+                 ? "No one has joined this group yet." :
+                 people || dm ? "No teammates found." : add || group_add ? "No eligible teammates found." :
                  invites ? "No matching invitations." : "No matching members.");
+    else if (group) group_people(&b, page, group_add, display);
     else if (people || dm || add) {
         for (size_t i = 0; i < count; ++i)
             person_button(&b, c, view_row(page, i), dm ? "pick" : add ? "add-member" : "person",
@@ -220,9 +316,7 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
         }
         buf(&b,"</ul>");
     } else {
-        if (group)
-            table_head(&b, (const char *[]){"Member", "Action"}, 2);
-        else if (invites)
+        if (invites)
             table_head(&b, (const char *[]){"Email", "Role", "Expires"}, 3);
         else if (storage)
             table_head(&b, (const char *[]){"Teammate", "Role", "Messages in history", "Files", "Message text", "Total"}, 6);
@@ -250,7 +344,7 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
                 size_cell(&b, val(p, "bytes"));
                 size_cell(&b, val(p, "text_bytes"));
                 size_cell(&b, val(p, "bytes") + val(p, "text_bytes"));
-            } else if (!group) {
+            } else {
                 bool owner = !strcmp(c->role, "owner");
                 bool edit = !mine && strcmp(role, "owner") && (owner || strcmp(role, "admin"));
                 td(&b, str(p, "email"));
@@ -268,13 +362,6 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
                     td(&b, role);
                     td(&b, "");
                 }
-            }
-            if (group) {
-                buf(&b, "<td>");
-                named_control(&b, p, "button", "icon-button", "data-remove", "Remove",display);
-                view_icon(&b, "x");
-                buf(&b, "</button>");
-                buf(&b, "</td>");
             }
             buf(&b, "</tr>");
         }
@@ -683,6 +770,67 @@ bare_response *view_channel_directory(bare_request *r)
     return html(r,&b,200);
 }
 
+#define GROUP_CHANNEL_VISIBLE "AND (c.kind='public' OR c.members_only=0 OR EXISTS(" \
+    "SELECT 1 FROM channel_members WHERE channel_id=c.id AND user_id=?3)) " \
+    "AND (?4='' OR instr(lower(c.name),lower(?4))>0) "
+
+bare_response *view_group_channels(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c, r, false)) return problem(r, 403, "Workspace access is required.");
+    Id group = integer(param(r, "group")), after = integer(query(r, "after"));
+    const char *view = param(r, "view"), *needle = query(r, "q");
+    bool available = !strcmp(view, "available");
+    Json *channels = NULL;
+    int status = 200;
+    if (!admin(&c) || !number(c.db, "SELECT 1 FROM user_groups WHERE workspace_id=? AND id=?",
+                             "ii", c.workspace, group))
+        status = 403;
+    else if (after < 0 || strlen(needle) > 160 || (!available && strcmp(view, "current")))
+        status = 422;
+    else if (available)
+        channels = rows(c.db,
+            "SELECT c.id,c.name,c.kind,c.archived FROM channels c "
+            "WHERE c.workspace_id=?1 AND c.id>?2 AND c.kind<>'dm' AND c.archived IS NULL "
+            GROUP_CHANNEL_VISIBLE "AND NOT EXISTS(SELECT 1 FROM group_channels "
+            "WHERE group_id=?5 AND channel_id=c.id) ORDER BY c.id LIMIT 41",
+            "iiisi", c.workspace, after, c.actor->id, needle, group);
+    else
+        channels = rows(c.db,
+            "SELECT c.id,c.name,c.kind,c.archived FROM group_channels gc JOIN channels c ON c.id=gc.channel_id "
+            "WHERE c.workspace_id=?1 AND gc.channel_id>?2 AND c.kind<>'dm' AND gc.group_id=?5 "
+            GROUP_CHANNEL_VISIBLE "ORDER BY gc.channel_id LIMIT 41",
+            "iiisi", c.workspace, after, c.actor->id, needle, group);
+    sqlite3_close(c.db);
+    if (status != 200) return problem(r, status, "Cannot load group channels.");
+    size_t count = view_count(channels);
+    Buffer b = {0};
+    buf(&b, "<div data-member-page data-next=\"%lld\">", count > 40 ? val(view_row(channels, 39), "id") : 0);
+    if (!count)
+        caption(&b, *needle ? "No channels match your search." : available ? "No more channels are available." :
+                "No auto-join channels yet. Use Add channels to set one up.");
+    else {
+        buf(&b, "<ul class=\"group-rows\">");
+        for (size_t i = 0; i < count && i < 40; ++i) {
+            Json *ch = view_row(channels, i);
+            const char *name = str(ch, "name");
+            bool private = !strcmp(str(ch, "kind"), "private"), archived = val(ch, "archived") != 0;
+            buf(&b, "<li><span class=\"directory-channel-icon\">");
+            view_icon(&b, private ? "lock" : "hash");
+            buf(&b, "</span><div class=\"group-row-label\"><b>");
+            escape(&b, name);
+            buf(&b, "</b><small>%s%s</small></div>", private ? "Private channel" : "Public channel",
+                archived ? " · Archived, auto-join paused" : "");
+            group_row_action(&b, val(ch, "id"), name, available, available ? "plus" : "x");
+            buf(&b, "</li>");
+        }
+        buf(&b, "</ul>");
+    }
+    buf(&b, "</div>");
+    json_object_put(channels);
+    return html(r, &b, 200);
+}
+
 static void groups_page(Buffer *b, const Context *c, Id after)
 {
     bool manage=admin(c);
@@ -703,7 +851,7 @@ static void groups_page(Buffer *b, const Context *c, Id after)
         view_icon(b,"users");
         buf(b,"</span><div class=\"group-title\"><strong>@");
         escape(b,str(group,"name"));
-        buf(b,"</strong><small>%lld %s</small></div>",count,count==1?"member":"members");
+        buf(b,"</strong><small data-group-size=\"%lld\">%lld %s</small></div>",id,count,count==1?"member":"members");
         if (manage) {
             buf(b,"<div class=\"group-row-actions\">");
             setting_row_button(b,id,"group-members","Manage members",NULL);
@@ -833,6 +981,43 @@ static void dialog_submit(Buffer *b, const char *label)
     buf(b, "<p class=\"form-error\" role=\"alert\" hidden></p><div class=\"dialog-buttons\">"
            "<button type=\"button\" class=\"secondary\" data-close-dialog>Cancel</button>"
            "<button type=\"submit\" class=\"primary\">%s</button></div></form>", label);
+}
+
+static void group_dialog(Buffer *b, const Context *c, Id group, const char *name, bool channels)
+{
+    dialog_head(b, channels ? "Auto-join channels" : "Group members", NULL);
+    buf(b, "<div class=\"group-settings\" data-group-settings><div class=\"group-settings-intro\">"
+           "<span class=\"group-settings-icon\">");
+    view_icon(b, channels ? "hash" : "users");
+    buf(b, "</span><div><strong>@");
+    escape(b, name);
+    buf(b, "</strong>");
+    caption(b, channels ? "New group members automatically join the channels listed here. Private channels "
+            "give new members access to their history. Changes apply to future group members." :
+            "Members can be mentioned together using this group’s handle.");
+    buf(b, "</div></div><div class=\"group-settings-modes\" role=\"group\" aria-label=\"%s\">"
+           "<button type=\"button\" data-group-mode=\"current\" aria-controls=\"group-current\" aria-pressed=\"true\">",
+        channels ? "Channel lists" : "Member lists");
+    view_icon(b, channels ? "check" : "users");
+    buf(b, "<span>%s</span></button>"
+           "<button type=\"button\" data-group-mode=\"available\" aria-controls=\"group-available\" aria-pressed=\"false\">",
+        channels ? "Auto-join list" : "Current members");
+    view_icon(b, channels ? "plus" : "user-plus");
+    buf(b, "<span>%s</span></button></div>", channels ? "Add channels" : "Add people");
+
+    for (size_t i = 0; i < 2; ++i) {
+        const char *mode = i ? "available" : "current";
+        const char *label = channels ? (i ? "Find a channel" : "Search auto-join channels")
+                                     : (i ? "Find someone to add" : "Search group members");
+        buf(b, "<div id=\"group-%s\" data-group-list=\"%s\"%s>", mode, mode, i ? " hidden" : "");
+        if (channels) {
+            buf(b, "<div data-browser=\"/w/%lld/groups/%lld/channels/%s\">", c->workspace, group, mode);
+            browser_controls(b, label, false);
+        } else view_browser(b, c, i ? "group-add" : "group", group, label);
+        buf(b, "</div>");
+    }
+    buf(b, "<div class=\"group-feedback\"><div role=\"status\" data-group-feedback></div>"
+           "<div role=\"alert\" data-group-error></div></div></div>");
 }
 
 static void channel_options(Buffer *b, Context *c, bool optional)
@@ -980,32 +1165,8 @@ bare_response *view_dialog(bare_request *r)
             dialog_form(&b, target ? "Rename user group" : "Create user group");
             field(&b, "name", "Group handle", str(record, "name"), slug);
             dialog_submit(&b, target ? "Save name" : "Create group");
-        } else if (record && !strcmp(view,"group-channels")) {
-            dialog_form(&b,"Auto-join channels");
-            caption(&b,"New members of this group automatically join these channels, including any private channels listed here. They can see the channel’s history.");
-            Json *channels=rows(c.db,"SELECT c.id,c.name,c.kind,EXISTS(SELECT 1 FROM group_channels gc "
-                "WHERE gc.group_id=? AND gc.channel_id=c.id) AS selected FROM channels c "
-                "WHERE c.workspace_id=? AND c.kind<>'dm' AND c.archived IS NULL AND "
-                "(c.kind='public' OR c.members_only=0 OR EXISTS(SELECT 1 FROM channel_members "
-                "WHERE channel_id=c.id AND user_id=?)) ORDER BY c.name","iii",target,c.workspace,c.actor->id);
-            if (view_count(channels)) {
-                buf(&b,"<label>Channel<select name=\"channel\" required><option value=\"\">Choose a channel</option>");
-                for (size_t i=0;i<view_count(channels);i++) {
-                    Json *ch=view_row(channels,i);
-                    buf(&b,"<option value=\"%lld\">#",val(ch,"id"));
-                    escape(&b,str(ch,"name"));
-                    buf(&b,"%s%s</option>",!strcmp(str(ch,"kind"),"private")?" (private)":"",
-                        flag(ch,"selected")?" · Auto-join on":"");
-                }
-                buf(&b,"</select></label><label>Automatic enrollment<select name=\"enrollment\">"
-                    "<option value=\"on\">On</option><option value=\"off\">Off</option></select></label>");
-            } else caption(&b,"No channels are available.");
-            json_object_put(channels);
-            dialog_submit(&b,"Save channel setting");
         } else if (record) {
-            dialog_head(&b, str(record, "name"), "@");
-            view_browser(&b, &c, "group-add", target, "Find someone to add");
-            view_browser(&b, &c, "group", target, "Search members");
+            group_dialog(&b, &c, target, str(record, "name"), !strcmp(view, "group-channels"));
         } else status = 404;
     } else if (!strcmp(view, "section-form") || !strcmp(view, "section-menu") || !strcmp(view, "move-channel")) {
         const char *builtin=query(r,"section");

@@ -3,6 +3,10 @@
 #include "chat.h"
 
 bool fragment_requested(bare_request *);
+bool document_requested(bare_request *);
+bare_response *view_error_page(bare_request *, int);
+bool profile_link_visible(const Context *, const char *);
+bool preference_tab_exists(const char *);
 size_t view_count(Json *);
 Json *view_row(Json *, size_t);
 void view_icon(Buffer *, const char *);
@@ -20,6 +24,7 @@ bare_response *view_members(Context *, Json *, const char *, bool, bool, Id);
 bare_response *view_insights(Context *, Json *, const char *, Id days);
 bare_response *view_panel(bare_request *);
 bare_response *view_channel_directory(bare_request *);
+bare_response *view_group_channels(bare_request *);
 bare_response *view_dialog(bare_request *);
 bare_response *view_sidebar(Context *, Json *state);
 bare_response *view_recent_chats(bare_request *);

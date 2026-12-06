@@ -63,6 +63,17 @@ static bare_response *alpine(bare_request *r)
 static bare_response *before(bare_request *r, void *unused)
 {
     (void)unused;
+#ifdef APP_HTML
+    if (!bare_request_route(r) && document_requested(r)) {
+        const char *path = request_string(r, bare_request_path(r));
+        const char *const service_paths[] = {"/api/", "/hooks/", "/w/", "/assets/", "/health/", "/auth/",
+            "/authenticate/", "/account/", "/notifications/", "/profile/avatar"};
+        bool service = false;
+        for (size_t i = 0; i < sizeof(service_paths) / sizeof(*service_paths); ++i)
+            if (!strncmp(path, service_paths[i], strlen(service_paths[i]))) service = true;
+        if (!service) return view_error_page(r, 404);
+    }
+#endif
     /* Public authentication transitions use JSON with an Origin or a trusted broker. */
     if (bare_request_method(r) == BARE_POST &&
         matching(bare_request_header(r, "Sec-Fetch-Site"), "cross-site") &&
@@ -140,6 +151,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/scheduled/{scheduled}", BARE_SESSION, scheduled_edit_fields),
     ROUTE(BARE_GET, "/w/{workspace}/panels/{view}", BARE_SESSION, view_panel),
     ROUTE(BARE_GET, "/w/{workspace}/channels", BARE_SESSION, view_channel_directory),
+    ROUTE(BARE_GET, "/w/{workspace}/groups/{group}/channels/{view}", BARE_SESSION, view_group_channels),
     ROUTE(BARE_GET, "/w/{workspace}/files", BARE_SESSION, files_overview),
     ROUTE(BARE_GET, "/w/{workspace}/dialogs/{view}", BARE_SESSION, view_dialog),
 #ifdef BARE_DEV

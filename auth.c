@@ -1,5 +1,8 @@
 #include "chat.h"
 #include "bare_identity.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
 #ifdef BARE_DEV
 #include "dev.h"
 #endif
@@ -125,6 +128,71 @@ static bare_response *render_page(bare_request *r, const char *view, bare_html_f
     bare_response_header(response, "Cache-Control", "private, no-store");
     return response;
 }
+
+static bool path_choice(const char *value, const char *const *choices)
+{
+    for (; *choices; ++choices)
+        if (!strcmp(value, *choices)) return true;
+    return false;
+}
+
+static Id conversation_link(const char *selection, bool dm)
+{
+    size_t digits = strspn(selection, "0123456789");
+    if (!digits || digits > 18) return 0;
+    if (selection[digits] && (dm || selection[digits] != '-' || !slug_ok(selection + digits + 1))) return 0;
+    return strtoll(selection, NULL, 10);
+}
+
+static bool workspace_route_exists(const char *screen, const char *selection)
+{
+    if (!strcmp(screen, "channel")) return conversation_link(selection, false) > 0;
+    if (!strcmp(screen, "dm")) return !*selection || conversation_link(selection, true) > 0;
+    if (!strcmp(screen, "profile")) return slug_ok(selection);
+    if (!*selection)
+        return path_choice(screen, (const char *const[]){"", "people", "channels", "groups", "files", "activity",
+            "preferences", "analytics", "settings", "search", "scheduled", "archived", "saved", "threads", NULL});
+    if (!strcmp(screen, "preferences")) return preference_tab_exists(selection);
+    if (!strcmp(screen, "settings")) return path_choice(selection,
+        (const char *const[]){"general", "people", "groups", "apps", "bots", "data", "audit", NULL});
+    return !strcmp(screen, "analytics") &&
+        path_choice(selection, (const char *const[]){"workspace", "organization", "channel", "storage", NULL});
+}
+
+static int workspace_page_status(bare_request *r, const Actor *actor, const char *key,
+                                 const char *screen, const char *selection)
+{
+    Context c = {.req = r, .actor = actor, .db = chat_db(bare_request_app_context(r))};
+    if (!c.db) return 503;
+    sqlite3_stmt *scope = sql(c.db, "SELECT w.id,m.role FROM workspaces w JOIN members m ON m.workspace_id=w.id "
+        "WHERE w.url_key=? AND m.user_id=?", "si", key, actor->id);
+    char role[12] = "";
+    if (scope && sqlite3_step(scope) == SQLITE_ROW) {
+        c.workspace = sqlite3_column_int64(scope, 0);
+        snprintf(role, sizeof(role), "%s", col(scope, 1));
+    }
+    sqlite3_finalize(scope);
+    c.role = role;
+    int status = c.workspace ? 200 : 404;
+    if (status == 200 && *selection && (!strcmp(screen, "channel") || !strcmp(screen, "dm"))) {
+        bool dm = !strcmp(screen, "dm");
+        Id channel = conversation_link(selection, dm), actual = 0;
+        if (!channel_access(c.db, channel, actor->id, &actual, NULL) || actual != c.workspace ||
+            !number(c.db, "SELECT 1 FROM channels WHERE id=? AND (kind='dm')=?", "ii", channel, (Id)dm))
+            status = 404;
+    } else if (status == 200 && !strcmp(screen, "profile") && !profile_link_visible(&c, selection)) {
+        status = 404;
+    } else if (status == 200 && !strcmp(screen, "analytics") && !strcmp(selection, "channel")) {
+        Id actual = 0;
+        c.channel = integer(query(r, "c"));
+        if (!channel_access(c.db, c.channel, actor->id, &actual, NULL) || actual != c.workspace) status = 404;
+        else if (!channel_manage(&c)) status = 403;
+    } else if (status == 200 && (!strcmp(screen, "settings") || !strcmp(screen, "analytics")) && !admin(&c)) {
+        status = 403;
+    }
+    sqlite3_close(c.db);
+    return status;
+}
 #endif
 
 static const char *login_redirect(bare_request *r, const char *page)
@@ -151,7 +219,13 @@ bare_response *home(bare_request *r)
     const char *key = param(r, "key");
     if (*key && (strlen(key) != 10 || strspn(key, "0123456789abcdef") != 10))
         return problem(r, 404, "Workspace unavailable.");
-    if (chat_authorize(r, BARE_SESSION) != BARE_OK) {
+#ifdef APP_HTML
+    const char *screen = param(r, "screen"), *selection = param(r, "selection");
+    if (*key && !workspace_route_exists(screen, selection)) return problem(r, 404, "Page unavailable.");
+#endif
+    bare_status access = chat_authorize(r, BARE_SESSION);
+    if (access != BARE_OK) {
+        if (access != BARE_UNAUTHENTICATED) return problem(r, 503, "Chat is temporarily unavailable.");
         bare_str query = bare_request_query(r);
         if (query.len > 2048 || (query.len && (memchr(query.data, '\n', query.len) || memchr(query.data, '\r', query.len) ||
             memchr(query.data, '\\', query.len))))
@@ -172,12 +246,8 @@ bare_response *home(bare_request *r)
     const Actor *a = bare_request_actor(r);
 #ifdef APP_HTML
     if (*key) {
-        sqlite3 *db = chat_db(bare_request_app_context(r));
-        if (!db) return problem(r, 503, "Workspace unavailable.");
-        bool member = number(db, "SELECT 1 FROM workspaces w JOIN members m ON m.workspace_id=w.id "
-            "WHERE w.url_key=? AND w.url_key<>'' AND m.user_id=?", "si", key, a->id);
-        sqlite3_close(db);
-        if (!member) return problem(r, 404, "Workspace unavailable.");
+        int status = workspace_page_status(r, a, key, screen, selection);
+        if (status != 200) return problem(r, status, status == 403 ? "This page requires permission." : "Page unavailable.");
     }
     bare_html_field fields[] = {
         {.name = "csrf", .value = {a->csrf, 64}},
@@ -194,6 +264,7 @@ bare_response *login_page(bare_request *r)
 {
 #ifdef APP_HTML
     sqlite3 *db = chat_db(bare_request_app_context(r));
+    if (!db) return problem(r, 503, "Chat is temporarily unavailable.");
     bool first = !number(db, "SELECT count(*) FROM members", "");
     bool member_preview = local_demo(r) && demo_member(db);
     sqlite3_close(db);

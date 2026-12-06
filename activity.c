@@ -494,6 +494,14 @@ bare_response *mention_picker(bare_request *r)
 }
 
 #ifdef APP_HTML
+bool profile_link_visible(const Context *c, const char *key)
+{
+    return number(c->db,
+        "SELECT u.id FROM users u JOIN members m ON m.user_id=u.id WHERE m.workspace_id=?1 "
+        "AND u.profile_key=?2 AND u.profile_key<>'' AND " VISIBLE_CONTACT,
+        "isii", c->workspace, key, (Id)!strcmp(c->role, "guest"), c->actor->id) > 0;
+}
+
 static void profile_actions(Buffer *b, bool self, bool direct, Id id)
 {
     if (self) view_button(b,"data-do","edit-own-profile","primary","square-pen","Edit profile");

@@ -1,5 +1,5 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=8";
+import { createPanels } from "/assets/chat/panels.js?v=9";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js?v=2";
 import { resizePanels } from "/assets/chat/layout.js";
 import { liveUpdates } from "/assets/chat/live.js";

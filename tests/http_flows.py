@@ -135,6 +135,13 @@ def run(base, database):
     assert not {onboarding_private,onboarding_public} & {row["id"] for row in member.call(endpoint+"/state")["channels"]}
     for joined in [onboarding_private,onboarding_public]:
         owner.settings(ws,"group-channel",{"id":group_id,"channel":joined})
+    group_channels=endpoint+f"/groups/{group_id}/channels"
+    current=owner.call(group_channels+"/current")
+    assert b"onboarding-private" in current and b"Private channel" in current
+    assert b"onboarding-public" in current and b"Public channel" in current
+    assert b"onboarding" not in owner.call(group_channels+"/available")
+    member.call(group_channels+"/current",code=403)
+    owner.call(endpoint+f"/groups/{group_id+9000}/channels/available",code=403)
     owner.settings(ws,"group-member",{"id":group_id,"user":mid})
     assert {onboarding_private,onboarding_public} <= {row["id"] for row in member.call(endpoint+"/state")["channels"]}
     owner.call(f"{endpoint}/c/{onboarding_public}/details/make-private",{})
@@ -328,6 +335,20 @@ def run(base, database):
         assert owner.call(route+"&q=zola")["members"][0]["id"]==last
     assert not owner.call(endpoint+f"/members/channel-add?target={general}&q=zola")["members"]
     assert not owner.call(endpoint+f"/members/group-add?target={group_id}&q=zola")["members"]
+    group_fragment=endpoint+f"/members/group?target={group_id}&fragment=1"
+    first=owner.call(group_fragment)
+    assert len(re.findall(rb'data-group-action="(\d+)"', first))==40
+    cursor=int(re.search(rb'data-next="(\d+)"', first)[1])
+    assert cursor and f'data-group-action="{last}"'.encode() in owner.call(group_fragment+"&q=zola")
+    assert not set(re.findall(rb'data-group-action="(\d+)"', first)) & set(
+        re.findall(rb'data-group-action="(\d+)"', owner.call(group_fragment+f"&after={cursor}")))
+    selection=group_channels+"/available?q=directory"
+    first=owner.call(selection)
+    cursor=int(re.search(rb'data-next="(\d+)"', first)[1])
+    assert cursor and len(re.findall(rb'data-group-action="(\d+)"', first))==40
+    assert b"directory-40" in owner.call(selection+f"&after={cursor}")
+    assert b"Sign in to continue" in Client(base).call("/activity",code=401,headers={"Accept":"text/html"})
+    assert Client(base).call("/activity?fragment=1",code=401,headers={"Accept":"text/html"})["error"]
     assert "email" not in member.call(endpoint+"/members/people")["members"][0] or not member.call(endpoint+"/members/people")["members"][0]["email"]
     assert not guest.call(endpoint+"/members/dm")["members"]
     guest.call(endpoint+"/members/permissions",code=403)

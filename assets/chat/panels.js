@@ -68,17 +68,21 @@ export function createPanels(ui) {
         filter.value = location.filter;
     }
 
-    async function load(page = index, push = false) {
+    async function load(page = index, push = false, backIfEmpty = false) {
+      clearTimeout(timer);
       pending?.abort();
       const request = new AbortController();
       pending = request;
       prev.disabled = next.disabled = true;
+      results.setAttribute("aria-busy", "true");
       try {
         const params = { q: field.value.trim(), after: cursors[page] };
         if (root.dataset.target) params.target = root.dataset.target;
         if (filter) params.filter = filter.value;
         const content = await fragment(url(root.dataset.browser, params), request.signal);
         if (request.signal.aborted || !root.isConnected) return;
+        if (backIfEmpty && page && !content.querySelector("[data-group-action]"))
+          return load(page - 1, false, true);
         if (location) setViewUrl(push, { ...params, filter: filter?.value === "all" ? "" : filter?.value });
         index = page;
         nextCursor = +$("[data-member-page]", content).dataset.next;
@@ -88,12 +92,15 @@ export function createPanels(ui) {
         prev.textContent = firstCursor && index === 1 ? "First page" : "Previous";
         next.disabled = !nextCursor;
         $("[data-member-page-label]", root).textContent = location ? "" : `Page ${index + 1}`;
+        if (push) results.scrollTop = 0;
         afterLoad?.();
       } catch (reason) {
         if (!request.signal.aborted && root.isConnected) {
           results.textContent = reason.message;
           prev.disabled = !index;
         }
+      } finally {
+        if (pending === request) results.removeAttribute("aria-busy");
       }
     }
 
@@ -116,6 +123,62 @@ export function createPanels(ui) {
     };
     load();
     return { load, results };
+  }
+
+  async function manageGroup(view, id, base) {
+    const root = await dialogView(view, { target: id });
+    if (!root) return;
+    const section = $("[data-group-settings]", root);
+    const modes = [...section.querySelectorAll("[data-group-mode]")];
+    const lists = [...section.querySelectorAll("[data-group-list]")];
+    const status = $("[data-group-feedback]", section), feedback = $("[data-group-error]", section);
+    const browsers = new Map();
+    const channels = view === "group-channels";
+    let current, saving = false;
+
+    function show(mode) {
+      current = mode;
+      for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.groupMode === mode));
+      for (const list of lists) list.hidden = list.dataset.groupList !== mode;
+      const browser = browsers.get(mode);
+      if (browser) browser.load();
+      else browsers.set(mode, memberBrowser($(`[data-group-list="${mode}"] [data-browser]`, section)));
+    }
+    show("current");
+
+    section.onclick = async (event) => {
+      const mode = event.target.closest("[data-group-mode]");
+      if (mode) {
+        if (current !== mode.dataset.groupMode) show(mode.dataset.groupMode);
+        return;
+      }
+      const button = event.target.closest("[data-group-action]");
+      if (!button || saving) return;
+      const source = current, remove = source === "current";
+      const name = button.dataset.groupName, target = +button.dataset.groupAction;
+      const key = channels ? "channel" : "user";
+      const position = [...browsers.get(source).results.querySelectorAll("[data-group-action]")].indexOf(button);
+      status.textContent = feedback.textContent = "";
+      saving = button.disabled = true;
+      try {
+        const result = await wsAction(channels ? "group-channel" : "group-member", { id, [key]: target, remove }, base);
+        const count = $(`[data-group-size="${id}"]`, panel);
+        if (!channels && count && base === workspacePath())
+          count.textContent = `${result.members} ${result.members === 1 ? "member" : "members"}`;
+        if (!section.isConnected || !dialog.open) return;
+        status.textContent = `${remove ? "Removed" : "Added"} ${name}.`;
+        const active = browsers.get(current);
+        await active.load(undefined, false, true);
+        if (source === current && document.activeElement === document.body && section.isConnected && dialog.open) {
+          const remaining = active.results.querySelectorAll("[data-group-action]");
+          (remaining[Math.min(position, remaining.length - 1)] || $("input", lists.find((list) => !list.hidden))).focus();
+        }
+      } catch (reason) {
+        feedback.textContent = reason.message;
+      } finally {
+        saving = button.disabled = false;
+      }
+    };
   }
 
   async function openDM(users) {
@@ -599,14 +662,8 @@ export function createPanels(ui) {
     const actions = {
       "group-new": () => groupForm(),
       "group-rename": (id) => groupForm(id),
-      "group-channels": (id) => dialogView("group-channels", { target: id }, async (fields) => {
-        await write("group-channel", { id, channel: +fields.get("channel"), remove: fields.get("enrollment") === "off" });
-        toast("Auto-join setting saved.");
-      }),
-      "group-members": (id) => manageMembers("group-members", { target: id }, async (action, user) => {
-        await write("group-member", { id, user, remove: action === "remove" });
-        await reload();
-      }),
+      "group-channels": (id) => manageGroup("group-channels", id, base),
+      "group-members": (id) => manageGroup("group-members", id, base),
       "group-delete": (id) => confirmAction("Delete user group", "This removes the group and its member list.", "Delete group", async () => {
         await write("group-delete", { id });
         await refresh();

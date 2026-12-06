@@ -1,4 +1,7 @@
 #include "chat.h"
+#ifdef APP_HTML
+#include "views.h"
+#endif
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <ctype.h>
@@ -373,6 +376,9 @@ bare_response *reply(bare_request *r, Json *j, int status)
 }
 bare_response *problem(bare_request *r, int status, const char *message)
 {
+#ifdef APP_HTML
+    if (document_requested(r)) return view_error_page(r, status);
+#endif
     Json *j = json_object_new_object();
     add_text(j, "error", message);
     return reply(r, j, status);

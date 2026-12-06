@@ -303,6 +303,8 @@ bare_response *workspace_action(bare_request *r)
                                   flag(p, "remove") ? "DELETE FROM group_members WHERE group_id=? AND user_id=?"
                                                     : "INSERT OR IGNORE INTO group_members VALUES(?,?)",
                                   "ii", id, user);
+                if (success)
+                    add_int(out, "members", number(c.db, "SELECT count(*) FROM group_members WHERE group_id=?", "i", id));
             }
         }
     } else if (!strcmp(action, "retention")) {

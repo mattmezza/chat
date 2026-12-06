@@ -320,6 +320,13 @@ static const PreferenceTab tabs[] = {
     {"advanced","Advanced","Adjust keyboard behavior and the message composer."}
 };
 
+bool preference_tab_exists(const char *name)
+{
+    for (size_t i = 0; i < sizeof(tabs) / sizeof(*tabs); ++i)
+        if (!strcmp(name, tabs[i].id)) return true;
+    return false;
+}
+
 static void field(Buffer *b, const char *label, const char *name, const char *value, const char *attrs)
 {
     buf(b,"<label>%s<input name=\"%s\" value=\"",label,name);
