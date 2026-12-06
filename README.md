@@ -28,6 +28,15 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 </details>
 
 <details>
+<summary>User group administration</summary>
+
+<img src="docs/media/group-members.webp" width="580" alt="Group members dialog with a searchable roster and an Add people tab">
+
+<img src="docs/media/group-auto-join.webp" width="580" alt="Auto-join channels dialog showing which channels new group members will join">
+
+</details>
+
+<details>
 <summary>Profiles, contact cards, and scheduled messages</summary>
 
 ![Demo profile with a bio, pronouns, location, and the teammate’s local time](docs/media/profile.webp)
@@ -50,12 +59,12 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.5.0/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.5.1/install.sh | sudo sh
 ```
 
 The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, and attachment storage. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
 
-For automation pass `--non-interactive`. Use `--version v0.5.0` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
+For automation pass `--non-interactive`. Use `--version v0.5.1` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
 
 <details>
 <summary>Run with Docker</summary>
@@ -68,7 +77,7 @@ docker run -d --name chat --restart unless-stopped --read-only \
   -p 127.0.0.1:8080:8080 \
   -v chat-data:/data \
   -e CHAT_BLOB_DIR=/data/objects \
-  ghcr.io/mattmezza/chat:v0.5.0
+  ghcr.io/mattmezza/chat:v0.5.1
 ```
 
 Open [http://localhost:8080](http://localhost:8080). If you use a bind mount, give UID/GID 65532 write access to the data directory. For production, pass the S3 settings with `--env-file`. Set `BARE_HOST=chat.example.com` and `BARE_ORIGIN=https://chat.example.com` when using a public reverse proxy. Keep the backend port private.
@@ -150,7 +159,7 @@ The example [Caddyfile](deploy/Caddyfile) connects Chat to an OIDC provider thro
 - Use **People** to find teammates and their profiles. Open **User groups** from People to browse mention handles. Workspace admins can create, rename, and manage group membership there. **Channels** searches channel names and topics and filters joined, public, and private channels. Share a bookmark such as `/app/4502b2ca2a/profile/maya`, `/app/4502b2ca2a/groups`, or `/app/4502b2ca2a/preferences/appearance`. Workspace permissions apply to shared links.
 - Click a sidebar section’s name to sort it alphabetically or by recent activity, with an option to keep unread conversations at the top. Use the chevron to collapse or expand the section.
 - New non-guest members automatically join **#general** and **#random**. Only joined channels appear in the sidebar. Open another public channel from **Channels**, then use **Join channel** above the conversation. Leave through conversation details. Workspace owners and admins can make a public channel private.
-- In **People → User groups**, admins can set **Auto-join channels** for each group. Adding someone to that group grants access to the selected public and private channels, including their history. Changes to the setting apply to future group additions.
+- In **People → User groups**, admins can search the current roster or choose **Add people** to find eligible teammates. **Auto-join channels** shows which public and private channels are configured for the group. Use **Add channels** to search for more. New group members get access to those channels and their history. Removing a channel from the list leaves existing channel memberships intact.
 - Use the channel’s bookmark bar to add links and folders. Drag a bookmark to reorder it or move it into a folder. The edit dialog also has move controls. Chat looks up page titles and icons automatically. Pin messages from their action bar, and open **Pins** to jump back to them.
 - Open **Files** in the sidebar for attachments shared across your channels and DMs. You can search by filename, switch to items you shared, and jump to the original message. Chat previews links in new and edited messages. Change link previews in **Preferences → Messages & media** and corner radius in **Preferences → Appearance**.
 - Select text and use the formatting toolbar to style it in place. Use **Ctrl+B** or **⌘B** for bold. With no selection, a formatting button inserts Markdown and places the caret where you can start typing. Completed formatting hides the delimiters in both the main composer and thread replies.
@@ -245,9 +254,9 @@ Visible tabs receive conversation, active call, scheduled message, and unread ac
 
 Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The WebRTC module loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.5.0 server used 18.6 MiB RSS after initial owner setup and peaked at 36.1 MiB. An idle HTTP change check took 66 ms at p95 with an empty response body. A full workspace snapshot took 130 ms at p95 and returned 2,313 bytes in this fixture.
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.5.1 server used 19.0 MiB RSS after initial owner setup and peaked at 36.2 MiB. An idle HTTP fallback check took 87 ms at p95 with an empty response body. A full workspace snapshot took 174 ms at p95 and returned 2,313 bytes in this fixture.
 
-Directory and permissions HTML pages took 72 and 71 ms at p95. A directory substring search took 241 ms, the timeline took 87 ms, and the indexed mention picker and selective message search took 68 and 74 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Directory, permissions, and group roster HTML pages took 92, 90, and 88 ms at p95. A group roster search for a teammate near the end of the roster took 270 ms at p95. The timeline, indexed mention picker, and selective message search took 104, 88, and 93 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -281,6 +290,6 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. To ve
 
 ## Release
 
-With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.5.0`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
+With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.5.1`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)
