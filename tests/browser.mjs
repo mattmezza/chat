@@ -591,6 +591,8 @@ try {
         assert.equal((await member.goto(base+target)).status(),status);
         await member.getByRole('heading',{name:title}).waitFor(timeout);
     }
+    await member.goto(groupUrl.href);
+    await member.getByText('@browser-design',{exact:true}).waitFor(timeout);
     await owner.getByRole('link',{name:'People',exact:true}).click();
     await owner.getByRole('searchbox',{name:'Search by name or display name'}).fill('Browser Third');
     await owner.locator('[data-person]').getByText('Browser Third').waitFor(timeout);
