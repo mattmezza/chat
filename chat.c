@@ -310,25 +310,21 @@ static bool workspace_stamp(const Context *c, char out[17])
     return status==SQLITE_DONE;
 }
 
-bare_response *workspace_changes(bare_request *r)
+Json *workspace_update(const Context *c, Id channel)
 {
-    Context c;
-    if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
     char workspace[17];
-    if (!workspace_stamp(&c,workspace)) {
-        sqlite3_close(c.db);
-        return problem(r,503,"Workspace changes are temporarily unavailable.");
-    }
-    Id channel=integer(query(r,"channel")), scope=0, revision=0;
+    if (!workspace_stamp(c,workspace)) return NULL;
+    Id scope=0, revision=0;
     char room[65]="";
     uint64_t scheduled=0;
-    if (channel && channel_access(c.db,channel,c.actor->id,&scope,NULL) && scope==c.workspace) {
-        revision=number(c.db,"SELECT revision FROM channels WHERE id=?","i",channel);
-        sqlite3_stmt *active=sql(c.db,"SELECT id FROM rooms WHERE channel_id=? AND ended IS NULL","i",channel);
+    bool available=channel && channel_access(c->db,channel,c->actor->id,&scope,NULL) && scope==c->workspace;
+    if (available) {
+        revision=number(c->db,"SELECT revision FROM channels WHERE id=?","i",channel);
+        sqlite3_stmt *active=sql(c->db,"SELECT id FROM rooms WHERE channel_id=? AND ended IS NULL","i",channel);
         if (active && sqlite3_step(active)==SQLITE_ROW) snprintf(room,sizeof(room),"%s",col(active,0));
         sqlite3_finalize(active);
-        sqlite3_stmt *s=sql(c.db,"SELECT id,generation,state FROM scheduled_messages "
-            "WHERE user_id=? AND channel_id=? AND state<>'sent' ORDER BY id","ii",c.actor->id,channel);
+        sqlite3_stmt *s=sql(c->db,"SELECT id,generation,state FROM scheduled_messages "
+            "WHERE user_id=? AND channel_id=? AND state<>'sent' ORDER BY id","ii",c->actor->id,channel);
         if (s) {
             while (sqlite3_step(s)==SQLITE_ROW) {
                 scheduled=change_number(scheduled,sqlite3_column_int64(s,0));
@@ -338,22 +334,34 @@ bare_response *workspace_changes(bare_request *r)
         }
         sqlite3_finalize(s);
     }
-    Id unread=activity_count(c.db,c.actor->id);
-    sqlite3_close(c.db);
+    Id unread=activity_count(c->db,c->actor->id);
     char schedule[17], cursor[17];
     snprintf(schedule,sizeof(schedule),"%016llx",(unsigned long long)scheduled);
     uint64_t stamp=change_text(change_text(scheduled,workspace),room);
-    stamp=change_number(change_number(change_number(stamp,channel),revision),unread);
+    stamp=change_number(change_number(change_number(change_number(stamp,channel),revision),unread),available);
     snprintf(cursor,sizeof(cursor),"%016llx",(unsigned long long)stamp);
-    if (!strcmp(cursor,query(r,"known"))) return bare_reply(r,204,"text/plain",BARE_STR(""));
     Json *out=json_object_new_object();
     add_text(out,"cursor",cursor);
     add_text(out,"workspace",workspace);
+    add_int(out,"channel",channel);
+    add(out,"channel_available",json_object_new_boolean(available));
     add_int(out,"channel_revision",revision);
     add_text(out,"room",room);
     add_text(out,"scheduled",schedule);
     add_int(out,"unread",unread);
-    return reply(r,out,200);
+    return out;
+}
+
+bare_response *workspace_changes(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
+    Json *out=workspace_update(&c,integer(query(r,"channel")));
+    sqlite3_close(c.db);
+    if (!out) return problem(r,503,"Workspace changes are temporarily unavailable.");
+    if (strcmp(str(out,"cursor"),query(r,"known"))) return reply(r,out,200);
+    json_object_put(out);
+    return bare_reply(r,204,"text/plain",BARE_STR(""));
 }
 
 #ifdef APP_HTML

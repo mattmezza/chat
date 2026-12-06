@@ -2,6 +2,7 @@ import htmx from "/assets/htmx.js";
 import { createPanels } from "/assets/chat/panels.js?v=8";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js?v=2";
 import { resizePanels } from "/assets/chat/layout.js";
+import { liveUpdates } from "/assets/chat/live.js";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
@@ -90,8 +91,8 @@ let initialized = false;
 let modalOptions = {};
 let sidebarSignature, sidebarRequest, detailRequest, channelFragments;
 let scheduleVersion, scheduleRequest;
-let lastWorkspaceRefresh = 0;
-let updateTarget, updateCursor, checkingUpdates = false;
+let updateTarget, updateCursor, pendingUpdate, applyingUpdate = false, catchingUp = false;
+const live = liveUpdates(queueUpdate, checkUpdates);
 
 async function api(url, data, options = {}) {
   const method = options.method || (data === undefined ? "GET" : "POST");
@@ -715,6 +716,7 @@ function showChat() {
   $(".rail-button[data-do=chat]").classList.add("active");
   $(".side-primary [aria-current]")?.removeAttribute("aria-current");
   highlightChannel();
+  watchLive();
 }
 function showPanel(nav, content, { history: updateHistory = true, params } = {}) {
   ++viewEpoch;
@@ -742,6 +744,7 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
     heading.focus();
   }
   highlightChannel();
+  watchLive();
 }
 async function selectChannel(
   id,
@@ -821,7 +824,6 @@ async function switchWorkspace(id, target = 0, push = true) {
   if (navigation !== workspaceNavigation) return;
   state.data = dataset;
   state.workspace = id;
-  lastWorkspaceRefresh = Date.now();
   if (target && !dataset.channels.some((row) => row.id === target)) {
     try {
       const [channel] = await api(`/w/${id}/state?conversation=${target}`);
@@ -870,7 +872,6 @@ async function refreshWorkspace(ws) {
   state.data = fresh;
   await syncSidebar();
   if (ws !== state.workspace) return;
-  lastWorkspaceRefresh = Date.now();
   if (state.view === "chat" && state.channel && !selected()) {
     if (fresh.channels.length) await selectChannel(fresh.channels[0].id, { force: true });
     else {
@@ -900,42 +901,87 @@ async function refreshTimelines() {
     await loadTimeline({ section: state.thread });
 }
 
-async function checkUpdates() {
-  if (checkingUpdates || refreshTask || !state.workspace || !navigator.onLine || document.hidden) return;
-  checkingUpdates = true;
-  const ws = state.workspace, channel = state.view === "chat" ? state.channel : 0, epoch = viewEpoch;
+const liveChannel = () => state.view === "chat" ? state.channel : 0;
+const currentScope = (ws, channel) => ws === state.workspace && channel === liveChannel();
+
+function watchLive() {
+  if (!initialized) return;
+  const ws = state.workspace, channel = liveChannel();
   const target = `/w/${ws}/changes?channel=${channel}`;
   if (target !== updateTarget) {
     updateTarget = target;
     updateCursor = "";
   }
+  live.watch(ws, channel);
+}
+
+async function checkUpdates(ws, channel, fallback) {
+  if (catchingUp || !currentScope(ws, channel)) return;
+  catchingUp = true;
   try {
-    if (Date.now() - lastWorkspaceRefresh > 45000) await refreshState();
-    if (ws !== state.workspace || epoch !== viewEpoch) return;
-    const update = await api(target + (updateCursor ? "&known=" + updateCursor : ""));
-    if (ws !== state.workspace || epoch !== viewEpoch) return;
-    if (!update.cursor) {
-      await refreshTimelines();
-      return;
-    }
-    const current = selected();
-    if (update.workspace !== state.data.sync_stamp ||
-        (channel && (update.channel_revision !== current?.revision || update.room !== (current?.room || ""))))
-      await refreshState();
-    if (ws !== state.workspace || epoch !== viewEpoch) return;
-    const now = Date.now() / 1000;
-    if (update.unread !== state.data.activity_unread) {
-      state.data.activity_unread = update.unread;
-      updateActivity(update.unread,state.data.me.snoozed_until > now);
-    }
-    if (channel && scheduleVersion !== update.scheduled) {
-      scheduleVersion = update.scheduled;
-      await loadScheduled();
-      if (scheduleVersion === undefined) return;
-    }
-    updateCursor = update.cursor;
+    const update = await api(updateTarget + (updateCursor ? "&known=" + updateCursor : ""));
+    if (fallback() && currentScope(ws, channel)) queueUpdate(ws, channel, update);
+  } catch (error) {
+    if (error.status === 403 && fallback()) queueUpdate(ws, channel, { access: 403 });
   } finally {
-    checkingUpdates = false;
+    catchingUp = false;
+  }
+}
+
+async function handleLiveUpdate(ws, channel, update) {
+  if (!currentScope(ws, channel)) return;
+  if (update.access === 401) {
+    location.href = "/login?" + new URLSearchParams({ next: location.pathname + location.search });
+    return;
+  }
+  if (update.access === 403) {
+    const root = await api("/state");
+    if (ws !== state.workspace || root.workspaces.some(({ id }) => id === ws)) return;
+    state.data = root;
+    if (root.workspaces.length) await switchWorkspace(root.workspaces[0].id, 0, false);
+    else {
+      state.workspace = state.channel = state.thread = 0;
+      await syncSidebar();
+      showPanel("chat", template("no-workspaces"));
+      history.replaceState(null, "", "/");
+    }
+    return;
+  }
+  if (!update.cursor) {
+    await refreshTimelines();
+    return;
+  }
+  const current = selected();
+  if (update.workspace !== state.data.sync_stamp ||
+      (channel && (update.channel_available === false || update.channel_revision !== current?.revision ||
+        update.room !== (current?.room || ""))))
+    await refreshState();
+  if (!currentScope(ws, channel)) return;
+  if (update.unread !== state.data.activity_unread) {
+    state.data.activity_unread = update.unread;
+    updateActivity(update.unread, state.data.me.snoozed_until > Date.now() / 1000);
+  }
+  if (channel && scheduleVersion !== update.scheduled) {
+    scheduleVersion = update.scheduled;
+    await loadScheduled();
+    if (scheduleVersion === undefined) return;
+  }
+  if (currentScope(ws, channel)) updateCursor = update.cursor;
+}
+
+async function queueUpdate(ws, channel, update) {
+  if (!currentScope(ws, channel)) return;
+  pendingUpdate = { ws, channel, update };
+  if (applyingUpdate) return;
+  applyingUpdate = true;
+  try {
+    while (pendingUpdate) {
+      const next = pendingUpdate;
+      pendingUpdate = undefined;
+      await handleLiveUpdate(next.ws, next.channel, next.update).catch(() => {});
+    }
+  } finally {
+    applyingUpdate = false;
   }
 }
 async function openThread(id, jump = 0) {
@@ -1030,9 +1076,16 @@ function queued() {
     return [];
   }
 }
-let flushing = false;
+let flushing = false, flushRetry;
+function retryQueue() {
+  if (flushRetry || !navigator.onLine || document.hidden) return;
+  flushRetry = setTimeout(() => {
+    flushRetry = undefined;
+    flushQueue().catch(showError);
+  }, 2200);
+}
 async function flushQueue() {
-  if (flushing || !initialized || !navigator.onLine) return;
+  if (flushing || !initialized || !navigator.onLine || document.hidden) return;
   flushing = true;
   try {
     const rows = queued();
@@ -1050,7 +1103,10 @@ async function flushQueue() {
         );
         await afterWrite(job.channel);
       } catch (reason) {
-        if (!reason.status || reason.status >= 500) break;
+        if (!reason.status || reason.status >= 500) {
+          retryQueue();
+          break;
+        }
         local.set(
           queueKey(),
           JSON.stringify(
@@ -1117,6 +1173,7 @@ $("#composer").addEventListener("submit", async (event) => {
           throw Error(
             "Device storage is full. Your draft is still in the composer.",
           );
+        retryQueue();
         toast("Message queued. Chat will send it when you reconnect.");
       }
     }
@@ -1887,16 +1944,20 @@ window.addEventListener("popstate", () => {
 });
 function connectivity() {
   onlineLabel.hidden = navigator.onLine;
-  if (navigator.onLine) {
-    flushQueue().catch(showError);
-    checkUpdates().catch(() => {});
-  }
+  watchLive();
+  if (navigator.onLine && !document.hidden) flushQueue().catch(showError);
 }
 window.addEventListener("online", connectivity);
 window.addEventListener("offline", connectivity);
-document.addEventListener("visibilitychange", () => {
-  if (initialized && !document.hidden) connectivity();
-});
+window.addEventListener("pagehide", live.stop);
+window.addEventListener("pageshow", connectivity);
+document.addEventListener("visibilitychange", connectivity);
+let scrollRefresh;
+scroller.addEventListener("scroll", () => {
+  if (!state.timelineVersion || selected()?.revision === state.timelineVersion.revision) return;
+  clearTimeout(scrollRefresh);
+  scrollRefresh = setTimeout(() => refreshTimelines().catch(() => {}), 180);
+}, { passive: true });
 async function boot() {
   const root = await api("/state");
   state.data = root;
@@ -1921,11 +1982,11 @@ async function boot() {
     if (!document.hidden && state.data?.me?.message_time === "relative") messageTimes(document);
   }, 15000);
   setInterval(() => {
-    if (!document.hidden) {
-      checkUpdates().catch(() => {});
+    if (!document.hidden && navigator.onLine) {
+      refreshState().catch(() => {});
       flushQueue().catch(() => {});
     }
-  }, 2200);
+  }, 45000);
 }
 navigator.serviceWorker?.addEventListener("message", (event) => {
   if (event.data?.type === "chat-open-activity") {

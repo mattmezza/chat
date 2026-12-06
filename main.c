@@ -77,8 +77,12 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     if (pthread_sigmask(SIG_BLOCK, &signals, NULL)) return BARE_IO;
 
     bare_server *server;
+    if (!live_start(app->context)) fputs("Live updates unavailable. Clients can use HTTP fallback.\n",stderr);
     bare_status status = bare_server_start(app, options, &server);
-    if (status != BARE_OK) return status;
+    if (status != BARE_OK) {
+        live_stop(app->context);
+        return status;
+    }
     pthread_t maintenance;
     bool maintained = pthread_create(&maintenance, NULL, chat_maintenance, app->context) == 0;
     pthread_t link_thread;
@@ -93,8 +97,8 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     do {
         status = bare_server_stop(server, 5000);
     } while (status == BARE_DEADLINE);
-    if (status != BARE_OK) return status;
-    status = bare_server_destroy(server);
+    if (status == BARE_OK) status = bare_server_destroy(server);
+    live_stop(app->context);
     return wait_error ? BARE_IO : status;
 }
 
@@ -180,9 +184,10 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         .exposure = !strcmp(standalone, "1") ? BARE_STANDALONE : BARE_LOOPBACK_ONLY,
         .tls_certificate = setting("BARE_TLS_CERT", NULL),
         .tls_private_key = setting("BARE_TLS_KEY", NULL),
-        .workers = 8, .max_body = 128 * 1024, .max_response = 1024 * 1024,
+        .workers = 8, .max_connections = 2048, .max_inflight = 1280, .max_websockets = 1024,
+        .max_body = 128 * 1024, .max_response = 1024 * 1024,
         .upload_directory = uploads, .upload_bytes = upload_limit(state) + 8192, .upload_slots = 4, .file_io = true,
-        .handler_ms = 60000, .receive_ms = 60000, .send_ms = 60000,
+        .timeout_ms = 60000, .handler_ms = 60000, .receive_ms = 60000, .send_ms = 60000,
     };
     if (!valid_runtime(state, &options)) return BARE_INVALID;
 #ifdef APP_DATABASE

@@ -4,6 +4,7 @@
 #endif
 #include "contracts.gen.h"
 #include "embedded.h"
+#include <stdio.h>
 #include <string.h>
 
 #ifdef APP_HTML
@@ -80,11 +81,21 @@ static void headers(bare_request *r, bare_response *response, void *unused)
     bare_response_header(response, "X-Frame-Options", "DENY");
     bare_response_header(response, "Permissions-Policy",
                          "camera=(self), microphone=(self), display-capture=(self)");
-    bare_response_header(
-        response, "Content-Security-Policy",
+    const char *policy=
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; "
-        "base-uri 'none'; form-action 'self'; worker-src 'self'");
+        "base-uri 'none'; form-action 'self'; worker-src 'self'";
+    bare_str host=bare_request_header(r,"Host");
+    const char *host_chars="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]";
+    char socket_policy[880];
+    /* Some browsers require the WebSocket scheme explicitly even for this host. */
+    if (host.len && host.len<=261 && !memchr(host.data,0,host.len) &&
+        strspn(request_string(r,host),host_chars)==host.len) {
+        snprintf(socket_policy,sizeof(socket_policy),"%s; connect-src 'self' ws://%.*s wss://%.*s",
+                 policy,(int)host.len,host.data,(int)host.len,host.data);
+        policy=socket_policy;
+    }
+    bare_response_header(response,"Content-Security-Policy",policy);
     bare_str path=bare_request_path(r);
     if (bare_request_actor(r) || (path.len>=5 && !memcmp(path.data,"/api/",5)) ||
         (path.len>=7 && !memcmp(path.data,"/hooks/",7)))
@@ -161,6 +172,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/state", BARE_SESSION, state_view),
     ROUTE(BARE_GET, "/w/{workspace}/state", BARE_SESSION, state_view),
     ROUTE(BARE_GET, "/w/{workspace}/changes", BARE_SESSION, workspace_changes),
+    ROUTE(BARE_GET, "/w/{workspace}/live", BARE_SESSION, live_connect),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/timeline", BARE_SESSION, timeline),
     ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/command", BARE_SESSION, slash_command),
     {.method = BARE_POST,

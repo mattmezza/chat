@@ -107,25 +107,43 @@ async function connected(page,count) {
 
 try {
     const owner=await pageFor(), member=await pageFor(), guest=await pageFor();
+    const ownerLive=owner.waitForEvent('websocket',{predicate:socket=>socket.url().endsWith('/live'),...timeout})
+        .then(socket=>socket.waitForEvent('framereceived',{predicate:frame=>String(frame.payload).includes('"cursor"'),...timeout}));
     await register(owner,'Browser Owner','owner@example.test');
     const root=await json(owner,'/state');
     const ws=root.workspaces[0].id;
     const channel=(await json(owner,`/w/${ws}/state`)).channels[0].id;
-    const idle=response=>new URL(response.url()).pathname===`/w/${ws}/changes` && response.status()===204;
-    await owner.waitForResponse(idle,timeout);
+    assert.equal(JSON.parse((await ownerLive).payload).channel,channel);
     const observed=[];
     const logRequest=request=>observed.push(new URL(request.url()));
     owner.on('request',logRequest);
-    const response=await owner.waitForResponse(idle,timeout);
+    await new Promise(resolve=>setTimeout(resolve,4800));
     owner.off('request',logRequest);
-    assert.equal(Number(response.headers()['content-length']||0),0);
-    assert.ok(!observed.some(url=>url.pathname===`/w/${ws}/state` || url.searchParams.has('scheduled_for')));
+    assert.ok(!observed.some(url=>url.pathname===`/w/${ws}/changes` || url.searchParams.has('scheduled_for')),
+        `Unexpected polling requests: ${observed.join(', ')}`);
     const endpoint=`/w/${ws}/settings`;
     const invite=await json(owner,endpoint+'/invite',{email:'member@example.test',role:'member'});
     const guestInvite=await json(owner,endpoint+'/invite',{email:'guest@example.test',role:'guest',channel});
     await register(member,'Browser Member','member@example.test',invite.url);
     await register(guest,'Browser Guest','guest@example.test',guestInvite.url);
     assert.equal(await guest.getByRole('button',{name:'Create channel',exact:true}).count(),0);
+
+    // A proxy blocking the upgrade still delivers updates over HTTP until the socket reconnects.
+    const fallback=await owner.context().newPage();
+    let blockSocket=true;
+    await fallback.routeWebSocket(`**/w/${ws}/live`,route=>{
+        if (blockSocket) route.close({code:1013});
+        else route.connectToServer();
+    });
+    const fallbackPath=response=>new URL(response.url()).pathname===`/w/${ws}/changes`;
+    const recovery=fallback.waitForResponse(fallbackPath,timeout);
+    await fallback.goto(owner.url());
+    assert.equal((await recovery).status(),200);
+    blockSocket=false;
+    const restored=fallback.waitForEvent('websocket',{predicate:socket=>socket.url().endsWith('/live'),...timeout})
+        .then(socket=>socket.waitForEvent('framereceived',{predicate:frame=>String(frame.payload).includes('"cursor"'),...timeout}));
+    assert.equal(JSON.parse((await restored).payload).channel,channel);
+    await fallback.close();
 
     const sidebar=owner.getByRole('separator',{name:'Resize channel sidebar'});
     const drawer=owner.getByRole('separator',{name:'Resize details panel'});

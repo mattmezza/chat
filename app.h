@@ -3,8 +3,11 @@
 #include "bare_db.h"
 #include "bare_drivers.h"
 
+typedef struct live_updates LiveUpdates;
+
 typedef struct {
     bare_db *db;
+    LiveUpdates *live;
     bare_s3_options s3_options;
     bare_blob_driver local, s3;
     bare_local_blobs *local_blobs;
