@@ -15,13 +15,13 @@ from http_flows import Client, app
 
 
 @contextmanager
-def running(env, include_process=False):
+def running(env, include_process=False, executable=app):
     with socket.socket() as handle:
         handle.bind(("127.0.0.1", 0))
         address = f"127.0.0.1:{handle.getsockname()[1]}"
     base = "http://" + address
     args = dict(env, BARE_LISTEN=address, BARE_HOST=address, BARE_ORIGIN=base, BARE_STANDALONE="1")
-    proc = subprocess.Popen([app, "start"], stdout=subprocess.PIPE, env=args)
+    proc = subprocess.Popen([executable, "start"], stdout=subprocess.PIPE, env=args)
     try:
         while b"listening" not in (line := proc.stdout.readline()):
             assert line, f"Chat exited with status {proc.poll()}"
@@ -31,7 +31,8 @@ def running(env, include_process=False):
         proc.wait(timeout=40)
 
 
-def run(folder):
+@contextmanager
+def minio(folder):
     certs = folder / "certs"
     certs.mkdir()
     cert = certs / "public.crt"
@@ -47,11 +48,23 @@ def run(folder):
         "server", "--certs-dir", "/certs", "/data"], text=True).strip()
     try:
         address = subprocess.check_output(["docker", "port", cid, "9000/tcp"], text=True).strip()
-        endpoint = f"https://{address}/chat-media"
+        endpoint = f"https://{address}"
         curl = ["curl", "--silent", "--show-error", "--fail", "--cacert", cert,
                 "--aws-sigv4", "aws:amz:us-east-1:s3", "--user", f"{access}:{secret}"]
-        subprocess.run(curl + ["--retry", "12", "--retry-all-errors", "--retry-delay", "1",
-                               "--request", "PUT", endpoint], check=True)
+        yield endpoint, access, secret, cert, curl
+    finally:
+        subprocess.run(["docker", "stop", "--time", "3", cid], check=False, stdout=subprocess.DEVNULL)
+
+
+def bucket(curl, endpoint):
+    subprocess.run(curl + ["--retry", "12", "--retry-all-errors", "--retry-delay", "1",
+                           "--request", "PUT", endpoint], check=True)
+
+
+def run(folder):
+    with minio(folder) as (endpoint, access, secret, cert, curl):
+        endpoint += "/chat-media"
+        bucket(curl, endpoint)
         env = dict(os.environ, BARE_DB=str(folder / "chat.db"), CHAT_UPLOAD_DIR=str(folder / "spool"),
                    CHAT_BLOB_DIR=str(folder / "objects"))
         local = b"audio originally stored on disk"
@@ -109,8 +122,6 @@ def run(folder):
             else:
                 raise RuntimeError("Deleted S3 object was never reclaimed")
         print("S3 upload, retry deduplication, range playback, migration, export and deletion passed")
-    finally:
-        subprocess.run(["docker", "stop", "--time", "3", cid], check=False, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

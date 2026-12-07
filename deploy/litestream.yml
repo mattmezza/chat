@@ -1,0 +1,11 @@
+# Keep this bucket separate from CHAT_S3_ENDPOINT. Use a distinct prefix per database.
+dbs:
+  - path: "${BARE_DB}"
+    replica:
+      url: "${CHAT_LITESTREAM_URL}"
+      endpoint: "${CHAT_LITESTREAM_ENDPOINT}"
+      ca-file: "${CHAT_LITESTREAM_CA_FILE}"
+      sync-interval: 1s
+
+validation:
+  interval: 5m

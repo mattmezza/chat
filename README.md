@@ -59,12 +59,12 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.5.1/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.5.2/install.sh | sudo sh
 ```
 
 The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, and attachment storage. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
 
-For automation pass `--non-interactive`. Use `--version v0.5.1` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
+For automation pass `--non-interactive`. Use `--version v0.5.2` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
 
 <details>
 <summary>Run with Docker</summary>
@@ -77,7 +77,7 @@ docker run -d --name chat --restart unless-stopped --read-only \
   -p 127.0.0.1:8080:8080 \
   -v chat-data:/data \
   -e CHAT_BLOB_DIR=/data/objects \
-  ghcr.io/mattmezza/chat:v0.5.1
+  ghcr.io/mattmezza/chat:v0.5.2
 ```
 
 Open [http://localhost:8080](http://localhost:8080). If you use a bind mount, give UID/GID 65532 write access to the data directory. For production, pass the S3 settings with `--env-file`. Set `BARE_HOST=chat.example.com` and `BARE_ORIGIN=https://chat.example.com` when using a public reverse proxy. Keep the backend port private.
@@ -108,6 +108,8 @@ chat.example.com {
 | Setting | Example or purpose |
 | --- | --- |
 | `BARE_DB` | `/var/lib/chat/chat.db` |
+| `CHAT_WORKSPACE_KEY` | Optional startup check for a dedicated workspace database. Set it to the ten-character key in the workspace URL. |
+| `CHAT_RESTORE_DRILL` | Set to `1` on a private restored instance to pause scheduled work, notification delivery, object cleanup, and link fetching. |
 | `BARE_LISTEN` | `127.0.0.1:8080` |
 | `BARE_HOST` | `chat.example.com` |
 | `BARE_ORIGIN` | `https://chat.example.com` |
@@ -133,6 +135,57 @@ Create a private bucket and give Chat credentials with permission to `PutObject`
 When S3 is configured, new attachments, voice and video messages, meeting recordings, and profile avatars use the bucket. Chat checks conversation access before serving each download. SQLite records the filename, size, author, and object key. Retention and message deletion schedule object cleanup with retry. On versioned buckets, configure lifecycle rules for noncurrent versions if your retention policy requires physical deletion.
 
 Run `chat storage-migrate` with the same database, spool, bucket settings, and previous `CHAT_BLOB_DIR` to copy disk attachments and avatars and legacy database attachments to S3. The command is safe to rerun. Back up both SQLite and the bucket, or the local object directory. `chat backup /path/to/backup.db` snapshots SQLite. A workspace ZIP export includes the original files accessible to the exporting account.
+
+### Continuous backup and point-in-time restore
+
+Run [Litestream](https://litestream.io/) beside Chat to replicate `BARE_DB` to a private S3-compatible backup bucket. Use a distinct backup prefix per database and retain attachment versions for at least as long as you intend to restore database history. SQLite stores attachment references. A point-in-time restore can reference an object deleted after that time, so test media recovery alongside the database.
+
+Copy [the Litestream configuration](deploy/litestream.yml) to `/etc/chat/litestream.yml`. Set `CHAT_LITESTREAM_URL` to a URL such as `s3://chat-backups/eu/chat.db`. For a compatible provider, set `CHAT_LITESTREAM_ENDPOINT` to its HTTPS service endpoint and `CHAT_LITESTREAM_CA_FILE` to the PEM bundle if it uses a private CA. Supply AWS credentials or an IAM role to Litestream. Keep backup credentials restricted to the backup bucket or prefix.
+
+For the systemd installation, use Litestream 0.5.19 or newer. Put the backup settings and any credentials in `/etc/chat/litestream.env` with mode `0600`. Install [the systemd drop-in](deploy/litestream.service.conf) in `/etc/systemd/system/chat.service.d/`, then run `systemctl daemon-reload` and restart `chat`. The drop-in assumes `/usr/local/bin/chat` and `/usr/local/bin/litestream`. The wrapper inherits `BARE_DB` and runs under Chat's service identity, giving replication access to the database and WAL. With Docker, run Litestream as a sidecar with the same writable data volume and file ownership. [Litestream container setup](https://litestream.io/guides/docker/)
+
+Run a restore drill in a private test directory with access to the backed-up media. Load the Chat and Litestream environment files in a shell that can read them. `BARE_DB` in the commands below is the database path in the replication configuration. Omit `-timestamp` to restore the latest replicated state.
+
+```sh
+set -a
+. /etc/chat/chat.env
+. /etc/chat/litestream.env
+set +a
+
+restore_dir=$(mktemp -d)
+litestream restore -config /etc/chat/litestream.yml -integrity-check full \
+  -timestamp 2026-12-07T08:00:00Z -o "$restore_dir/chat.db" "$BARE_DB"
+BARE_DB="$restore_dir/chat.db" chat migrate status
+```
+
+To bring up the restored database for a drill, use a separate private port, spool, and copy of the media storage. Set `CHAT_RESTORE_DRILL=1` to pause background delivery and cleanup while you check history, permissions, attachments, and scheduled work. To promote a restore, stop the previous writer, preserve the previous database and sidecars, and point Chat at the verified recovery file with the drill setting cleared. Review changes made after the restore point, including revoked access and pending jobs. The replication interval is a target. Monitor the last successful sync and measure both recoverable data age and time to bring Chat back during drills. [Litestream restore reference](https://litestream.io/reference/restore/)
+
+### Dedicated workspaces and regional placement
+
+The default installation keeps every workspace in one local SQLite database. To give a workspace an independent writer lock, backup, and home region, move it to a dedicated Chat process with its own database and media storage. Run the process and its WebSocket and job workers in the same region as the database. Give each home an HTTPS hostname such as `chat-eu.example.com` or `chat-us.example.com`, set `BARE_HOST` and `BARE_ORIGIN` for that instance, and point its reverse proxy at that Chat process. A shared OIDC provider can handle sign-in across hosts. Each instance manages its own Chat sessions, activity, and organization analytics.
+
+For a cutover, stop the original Chat process and leave it stopped until both new databases are ready. Apply the current migrations to the source. Get the key from the workspace URL, then create a dedicated snapshot and, if other workspaces are staying on the original host, a remainder database. Run the commands against the same stopped source. They create new files and refuse to overwrite an existing path. Allow disk space for a full temporary backup of the source during each extraction.
+
+```sh
+export BARE_DB=/var/lib/chat/chat.db
+key=abc123def4
+mkdir -m 700 /srv/chat-move
+chat migrate apply
+chat workspace snapshot "$key" /srv/chat-move/workspace.db
+chat workspace remainder "$key" /srv/chat-move/remaining.db
+BARE_DB=/srv/chat-move/workspace.db chat workspace objects > /srv/chat-move/objects.tsv
+```
+
+Each line of `objects.tsv` contains a storage backend, object key, and byte count. Copy the listed objects with the same keys to the dedicated instance's media bucket or local object directory. Verify the sizes and leave the old media in place for rollback. Separate media stores also allow a person who belongs to both installations to change their avatar independently. Point the dedicated process at `workspace.db`, set `CHAT_WORKSPACE_KEY` to its key, and give that database a distinct Litestream prefix. Point the original process at `remaining.db` and take a new backup under a fresh prefix. Keep the original database for rollback before opening the new locations to writes. Reconfigure any external bot or webhook URLs that pointed to the old origin.
+
+To keep bookmarks working, add a redirect on the original Caddy host before its fallback proxy handler. Each moved workspace can redirect to its own home.
+
+```caddyfile
+@moved_workspace path /app/abc123def4 /app/abc123def4/*
+redir @moved_workspace https://chat-eu.example.com{uri} 307
+```
+
+The dedicated database preserves conversation URLs under the new hostname, invites, member credentials, and pending scheduled sends. Users sign in again and re-enable browser push on the dedicated host. Past authors who are only present in history retain their display identity. The remainder database keeps existing sessions and the other workspaces. SQLite stays on local disk in each region. This setup assigns one writable home per workspace.
 
 ### Single sign-on
 
@@ -254,12 +307,24 @@ Visible tabs receive conversation, active call, scheduled message, and unread ac
 
 Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The WebRTC module loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.5.1 server used 19.0 MiB RSS after initial owner setup and peaked at 36.2 MiB. An idle HTTP fallback check took 87 ms at p95 with an empty response body. A full workspace snapshot took 174 ms at p95 and returned 2,313 bytes in this fixture.
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.5.2 server used 19.1 MiB RSS after initial owner setup and peaked at 36.5 MiB. An idle HTTP fallback check took 83 ms at p95 with an empty response body. A full workspace snapshot took 148 ms at p95 and returned 2,313 bytes in this fixture.
 
-Directory, permissions, and group roster HTML pages took 92, 90, and 88 ms at p95. A group roster search for a teammate near the end of the roster took 270 ms at p95. The timeline, indexed mention picker, and selective message search took 104, 88, and 93 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Directory, permissions, and group roster HTML pages took 90, 89, and 87 ms at p95. A group roster search for a teammate near the end of the roster took 259 ms at p95. The timeline, indexed mention picker, and selective message search took 101, 85, and 91 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
+```
+
+The write benchmark sent concurrent `@all` messages to 128 members in a busy workspace while sending 40 messages and measuring WebSocket delivery in a quiet workspace. Both had 10,000 historical messages. The two dedicated Chat processes ran on the same Linux host as the shared configuration. Each run uses an independent SQLite writer-lock probe in the quiet workspace's database. [Write benchmark results](docs/write-benchmark.json)
+
+| Quiet workspace p95 | Shared, idle | Shared, busy neighbor | Dedicated, busy neighbor |
+| --- | ---: | ---: | ---: |
+| Send response | 11 ms | 240 ms | 11 ms |
+| Writer lock probe | 0.09 ms | 430 ms | 0.51 ms |
+| Send to WebSocket update | 210 ms | 409 ms | 210 ms |
+
+```sh
+uv run --no-project --with websockets python tests/write_benchmark.py
 ```
 
 ## Build and test
@@ -282,6 +347,8 @@ npm ci
 npx playwright install chromium
 npm run test:browser
 python3 tests/s3_flows.py
+python3 tests/workspace_placement.py
+python3 tests/litestream_restore.py   # requires Docker and Litestream 0.5.19+
 python3 tests/oidc_flow.py
 python3 tests/outbound_flow.py
 ```
@@ -290,6 +357,6 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. To ve
 
 ## Release
 
-With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.5.1`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
+With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.5.2`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)

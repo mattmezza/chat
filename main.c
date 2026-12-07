@@ -83,10 +83,12 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
         live_stop(app->context);
         return status;
     }
+    bool drill=!strcmp(setting("CHAT_RESTORE_DRILL","0"),"1");
+    if (drill) fputs("Restore drill mode is active. Background work is paused.\n",stderr);
     pthread_t maintenance;
-    bool maintained = pthread_create(&maintenance, NULL, chat_maintenance, app->context) == 0;
+    bool maintained = !drill && pthread_create(&maintenance, NULL, chat_maintenance, app->context) == 0;
     pthread_t link_thread;
-    bool links=getenv("CHAT_LINK_FETCH") && !strcmp(getenv("CHAT_LINK_FETCH"),"0") ? false :
+    bool links=!drill && strcmp(setting("CHAT_LINK_FETCH","1"),"0") &&
         pthread_create(&link_thread,NULL,link_worker,app->context)==0;
     printf("listening %s://%s\n", options->tls_certificate ? "https" : "http", bare_server_address(server));
     fflush(stdout);
@@ -117,6 +119,17 @@ static bare_status migrate(bare_db *db, const char *command)
     else if (!strcmp(command, "apply")) mode = BARE_MIGRATE_APPLY;
     else return BARE_INVALID;
     return bare_db_migrate(db, app_migrations, app_migration_count, mode, migration_line, NULL);
+}
+
+static bare_status check_migrations(bare_db *db)
+{
+    bool pending=false;
+    bare_status status=bare_db_migrate(db,app_migrations,app_migration_count,
+                                      BARE_MIGRATE_STATUS,migration_line,&pending);
+    if (status!=BARE_OK) return status;
+    if (!pending) return BARE_OK;
+    fputs("Pending migrations. Run chat migrate apply.\n",stderr);
+    return BARE_CONFLICT;
 }
 #endif
 
@@ -149,6 +162,16 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
     if (argc == 2 && !strcmp(argv[1], "seed")) return chat_seed(state);
     if (argc == 3 && !strcmp(argv[1], "migrate")) return migrate(state->db, argv[2]);
     if (argc == 3 && !strcmp(argv[1], "backup")) return bare_db_backup(state->db, argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "workspace") && !strcmp(argv[2], "objects")) {
+        bare_status status=workspace_db_check(state,setting("CHAT_WORKSPACE_KEY",NULL));
+        return status==BARE_OK ? workspace_db_objects(state) : status;
+    }
+    if (argc == 5 && !strcmp(argv[1], "workspace") &&
+        (!strcmp(argv[2], "snapshot") || !strcmp(argv[2], "remainder"))) {
+        bare_status status=check_migrations(state->db);
+        if (status!=BARE_OK) return status;
+        return workspace_db_snapshot(state,argv[3],argv[4],!strcmp(argv[2],"remainder"));
+    }
 #endif
     bool start = argc == 2 && !strcmp(argv[1], "start");
     bool move_storage = argc == 2 && !strcmp(argv[1], "storage-migrate");
@@ -156,7 +179,8 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
     if (!doctor && !start && !move_storage && argc != 1 && (argc != 2 || strcmp(argv[1], "serve"))) {
         fputs("Usage: chat start | serve | check | openapi | version --json | doctor | push-keygen"
 #ifdef APP_DATABASE
-              " | migrate status|plan|apply | backup FILE | seed | storage-migrate"
+              " | migrate status|plan|apply | backup FILE | workspace snapshot|remainder KEY FILE | workspace objects"
+              " | seed | storage-migrate"
 #endif
               "\n", stderr);
         return BARE_INVALID;
@@ -195,14 +219,10 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         bare_status updated = migrate(state->db, "apply");
         if (updated != BARE_OK) return updated;
     }
-    bool pending = false;
-    bare_status status = bare_db_migrate(state->db, app_migrations, app_migration_count,
-                                         BARE_MIGRATE_STATUS, migration_line, &pending);
+    bare_status status=check_migrations(state->db);
     if (status != BARE_OK) return status;
-    if (pending) {
-        fputs("Pending migrations. Run chat migrate apply.\n", stderr);
-        return BARE_CONFLICT;
-    }
+    status=workspace_db_check(state,setting("CHAT_WORKSPACE_KEY",NULL));
+    if (status!=BARE_OK) return status;
 #endif
     if (!storage_open(state)) return BARE_INVALID;
     if (move_storage) {

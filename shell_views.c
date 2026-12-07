@@ -201,7 +201,8 @@ bare_response *view_sidebar(Context *c, Json *state)
         escape(&b, str(work, "name"));
         buf(&b, "</button>");
     }
-    if (c->workspace && !strcmp(c->role, "owner"))
+    const app_state *app=bare_request_app_context(c->req);
+    if (!app->dedicated_workspace && c->workspace && !strcmp(c->role, "owner"))
         view_button(&b, "data-do", "new-workspace", "", "plus", "Create workspace");
     buf(&b, "</template><template data-slot=\"sidebar-groups\">");
     if (c->workspace) {

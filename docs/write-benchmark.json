@@ -1,0 +1,87 @@
+{
+  "fixture": {
+    "history_per_workspace": 10000,
+    "hot_channel_other_members": 128,
+    "hot_concurrent_senders": 6,
+    "quiet_probes": 40,
+    "platform": "x86_64",
+    "kernel": "7.2.11-arch1-1"
+  },
+  "shared_idle": {
+    "quiet_send": {
+      "p50_ms": 8.06,
+      "p95_ms": 11.17,
+      "p99_ms": 14.68
+    },
+    "quiet_send_to_websocket": {
+      "p50_ms": 200.19,
+      "p95_ms": 210.2,
+      "p99_ms": 210.75
+    },
+    "quiet_writer_lock_probe": {
+      "samples": 160,
+      "busy": 0,
+      "p50_ms": 0.06,
+      "p95_ms": 0.09,
+      "p99_ms": 0.78
+    },
+    "hot_completed": 0,
+    "hot_http_errors": {},
+    "hot_sends_per_second": 0.0,
+    "hot_send": {}
+  },
+  "shared_under_load": {
+    "quiet_send": {
+      "p50_ms": 18.65,
+      "p95_ms": 240.42,
+      "p99_ms": 1447.12
+    },
+    "quiet_send_to_websocket": {
+      "p50_ms": 200.5,
+      "p95_ms": 409.27,
+      "p99_ms": 1634.13
+    },
+    "quiet_writer_lock_probe": {
+      "samples": 77,
+      "busy": 1,
+      "p50_ms": 8.33,
+      "p95_ms": 429.56,
+      "p99_ms": 730.5
+    },
+    "hot_completed": 776,
+    "hot_http_errors": {},
+    "hot_sends_per_second": 76.7,
+    "hot_send": {
+      "p50_ms": 24.44,
+      "p95_ms": 256.03,
+      "p99_ms": 1250.23
+    }
+  },
+  "dedicated_under_load": {
+    "quiet_send": {
+      "p50_ms": 7.62,
+      "p95_ms": 11.29,
+      "p99_ms": 17.04
+    },
+    "quiet_send_to_websocket": {
+      "p50_ms": 200.37,
+      "p95_ms": 210.36,
+      "p99_ms": 210.76
+    },
+    "quiet_writer_lock_probe": {
+      "samples": 160,
+      "busy": 0,
+      "p50_ms": 0.07,
+      "p95_ms": 0.51,
+      "p99_ms": 8.29
+    },
+    "hot_completed": 678,
+    "hot_http_errors": {},
+    "hot_sends_per_second": 82.4,
+    "hot_send": {
+      "p50_ms": 24.43,
+      "p95_ms": 347.41,
+      "p99_ms": 747.33
+    }
+  }
+}

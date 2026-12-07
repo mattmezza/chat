@@ -1,0 +1,137 @@
+"""Move a populated workspace to its own database and verify both copies."""
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+from urllib.parse import parse_qs, urlparse
+
+from http_flows import Client, app
+from s3_flows import running
+
+
+def login(base, email):
+    client = Client(base)
+    client.call("/authenticate/login", {"email": email, "password": "chat-test-pwd"})
+    client.session()
+    return client
+
+
+def invite(owner, workspace, email):
+    url = owner.settings(workspace, "invite", {"email": email, "role": "member"})["url"]
+    return parse_qs(urlparse(url).query)["invite"][0]
+
+
+def run(folder):
+    env = dict(os.environ, BARE_DB=str(folder / "source.db"), CHAT_UPLOAD_DIR=str(folder / "spool"),
+               CHAT_BLOB_DIR=str(folder / "objects"), CHAT_OPEN_SIGNUP="1", CHAT_LINK_FETCH="0")
+    destination = folder / "dedicated.db"
+    remainder = folder / "remaining.db"
+    sample = b"attachment from the selected workspace"
+    with running(env, executable=os.environ.get("CHAT_TEST_PREVIOUS_APP", app)) as base:
+        owner = Client(base)
+        owner.register("owner@example.test", "Owner One")
+        original = owner.call("/state")["workspaces"][0]
+        other = owner.settings(original["id"], "workspace", {"name": "Other workspace"})["id"]
+        channel = owner.call(f"/w/{original['id']}/state")["channels"][0]["id"]
+        other_channel = owner.call(f"/w/{other}/state")["channels"][0]["id"]
+        chat, other_chat = f"/w/{original['id']}/c/{channel}", f"/w/{other}/c/{other_channel}"
+        old_member = Client(base)
+        old_member.register("former@example.test", "Former Writer", invite(owner, original["id"], "former@example.test"))
+        former_id = old_member.call("/state")["me"]["id"]
+        old_member.call(chat + "/messages/send", {"body": "Preserved searchable history"})
+        owner.settings(original["id"], "remove", {"user": former_id})
+        outsider = Client(base)
+        outsider.register("other@example.test", "Other Writer", invite(owner, other, "other@example.test"))
+        outsider.call(other_chat + "/messages/send", {"body": "Other workspace private marker"})
+        owner.call(chat + "/media?name=sample.webm", sample, mime="audio/webm", code=201)
+        owner.call(other_chat + "/media?name=other.webm", b"other object", mime="audio/webm", code=201)
+        due = int(time.time()) + 600
+        queued = owner.call(chat + "/scheduled", {"body": "Migrated scheduled send", "due": due, "nonce": "keep"}, code=201)["id"]
+        owner.call(other_chat + "/scheduled", {"body": "Other scheduled send", "due": due, "nonce": "drop"}, code=201)
+        token = invite(owner, original["id"], "new@example.test")
+        cookie = next(cookie.value for handler in owner.http.handlers if hasattr(handler, "cookiejar")
+                      for cookie in handler.cookiejar if cookie.name == "chat")
+
+        assert b"Other workspace private marker" in owner.call(other_chat + "/timeline")
+
+    subprocess.run([app, "migrate", "apply"], env=env, check=True, stdout=subprocess.DEVNULL)
+    snapshot = [app, "workspace", "snapshot"]
+    key = original["url_key"]
+    failed = subprocess.run(snapshot + ["0000000000", destination], env=env, capture_output=True)
+    assert failed.returncode and not destination.exists()
+    subprocess.run(snapshot + [key, destination], env=env, check=True)
+    assert destination.stat().st_mode & 0o777 == 0o600
+    duplicate = subprocess.run(snapshot + [key, destination], env=env, capture_output=True)
+    assert duplicate.returncode and not list(folder.glob(".chat-workspace-*"))
+    subprocess.run([app, "workspace", "remainder", key, remainder], env=env, check=True)
+
+    with sqlite3.connect(destination) as db:
+        assert db.execute("SELECT id FROM workspaces").fetchall() == [(original["id"],)]
+        assert db.execute("SELECT name,password,issuer,email FROM users WHERE id=?", (former_id,)).fetchone()[:3] == (
+            "Former Writer", None, None)
+        assert db.execute("SELECT 1 FROM users WHERE email IN ('other@example.test','former@example.test')").fetchone() is None
+        assert db.execute("SELECT payload FROM bare_jobs").fetchall() == [(f"{queued}:1",)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM blob_gc").fetchone() == (0,)
+        file_id, = db.execute("SELECT id FROM files").fetchone()
+        db.execute("UPDATE scheduled_messages SET due=unixepoch()+1")
+        db.execute("UPDATE bare_jobs SET available_at=unixepoch()+1")
+
+    with sqlite3.connect(env["BARE_DB"]) as db:
+        assert db.execute("SELECT count(*) FROM workspaces").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM files").fetchone() == (2,)
+    assert b"Other workspace private marker" not in destination.read_bytes()
+    env.update(BARE_DB=str(destination), CHAT_WORKSPACE_KEY=key)
+    inventory = subprocess.check_output([app, "workspace", "objects"], env=env, text=True).splitlines()
+    assert len(inventory) == 1
+    backend, blob_key, length = inventory[0].split("\t")
+    assert backend == "local" and int(length) == len(sample)
+    independent = folder / "isolated-objects"
+    independent.mkdir()
+    shutil.copyfile(Path(env["CHAT_BLOB_DIR"]) / blob_key, independent / blob_key)
+    wrong = dict(env, CHAT_WORKSPACE_KEY="0000000000")
+    assert subprocess.run([app, "doctor"], env=wrong, capture_output=True).returncode
+    with running(dict(env, CHAT_BLOB_DIR=str(independent))) as base:
+        Client(base).call("/state", headers={"Cookie": f"chat={cookie}"}, code=401)
+        owner = login(base, "owner@example.test")
+        owner.settings(original["id"], "workspace", {"name": "Denied"}, code=403)
+        owner.call(f"/w/{other}/state", code=403)
+        assert owner.call(f"/files/{file_id}") == sample
+        assert "Preserved searchable history" in str(owner.call(f"/w/{original['id']}/insights/search?q=searchable"))
+        Client(base).call("/authenticate/login", {"email": "other@example.test", "password": "chat-test-pwd"}, code=401)
+        Client(base).call("/authenticate/register", {"email": "bad@example.test", "name": "Bad",
+                    "password": "chat-test-pwd"}, code=422)
+        Client(base).register("new@example.test", "New Member", token)
+        until = time.monotonic() + 8
+        while b"Migrated scheduled send" not in owner.call(chat + "/timeline"):
+            assert time.monotonic() < until
+            time.sleep(.25)
+        assert b"Other scheduled send" not in owner.call(chat + "/timeline")
+    remaining = dict(env, BARE_DB=str(remainder))
+    del remaining["CHAT_WORKSPACE_KEY"]
+    with running(remaining) as base:
+        authenticated = Client(base).call("/state", headers={"Cookie": f"chat={cookie}"})
+        assert [w["id"] for w in authenticated["workspaces"]] == [other]
+        owner = login(base, "owner@example.test")
+        assert b"Other workspace private marker" in owner.call(other_chat + "/timeline")
+        owner.call(f"/w/{original['id']}/state", code=403)
+        owner.call(f"/files/{file_id}", code=404)
+    with sqlite3.connect(remainder) as db:
+        assert db.execute("SELECT payload FROM bare_jobs WHERE kind='scheduled_message'").fetchall() == [("2:1",)]
+        assert db.execute("SELECT count(*) FROM blob_gc").fetchone() == (0,)
+    with sqlite3.connect(folder / "source.db") as db:
+        db.execute("CREATE TABLE unclassified_data(secret TEXT)")
+    blocked = folder / "blocked.db"
+    rejected = subprocess.run(snapshot + [key, blocked], env=dict(env, BARE_DB=str(folder / "source.db")),
+                              capture_output=True)
+    assert rejected.returncode and b"unclassified_data" in rejected.stderr and not blocked.exists()
+    print("Dedicated workspace snapshot, isolation, authentication, search, attachment and durable send verified")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="chat-workspace-") as temporary:
+        run(Path(temporary))

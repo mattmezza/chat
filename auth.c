@@ -269,7 +269,8 @@ bare_response *login_page(bare_request *r)
     bool member_preview = local_demo(r) && demo_member(db);
     sqlite3_close(db);
     const char *invite = query(r, "invite");
-    bool create = *invite || first || enabled("CHAT_OPEN_SIGNUP");
+    const app_state *app=bare_request_app_context(r);
+    bool create = *invite || (!app->dedicated_workspace && (first || enabled("CHAT_OPEN_SIGNUP")));
     const char *title = create ? "Make yourself at home." : "Welcome back.";
     const char *setup = create ? "Create account" : "Sign in";
     const char *mode = create ? "register" : "login";
@@ -429,7 +430,12 @@ bare_response *auth_write(bare_request *r)
         json_object_put(j);
         return problem(r, 422, "Enter a valid email and password. New passwords need at least 10 characters.");
     }
-    sqlite3 *db = chat_db(bare_request_app_context(r));
+    const app_state *app=bare_request_app_context(r);
+    if (signup && app->dedicated_workspace && !*invite) {
+        json_object_put(j);
+        return problem(r,422,"An invitation is required to join this workspace.");
+    }
+    sqlite3 *db = chat_db(app);
     if (!db) {
         json_object_put(j);
         return problem(r, 503, "Sign-in is temporarily unavailable.");

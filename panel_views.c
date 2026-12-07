@@ -1090,6 +1090,7 @@ bare_response *view_dialog(bare_request *r)
     Context c;
     if (!context_open(&c, r, false) || !c.workspace)
         return problem(r, 403, "Workspace access is required.");
+    const app_state *app=bare_request_app_context(r);
     const char *view = param(r, "view");
     Id target = integer(query(r, "target"));
     Id channel = integer(query(r, "channel")), actual = 0;
@@ -1114,7 +1115,7 @@ bare_response *view_dialog(bare_request *r)
         view_icon(&b, "search");
         buf(&b, "<input type=\"search\" data-focus aria-label=\"Search query\" placeholder=\"Search messages or teammates\">"
                "</div><div id=\"search-result\" aria-live=\"polite\"></div>");
-    } else if (!strcmp(view, "new-workspace") && owner) {
+    } else if (!strcmp(view, "new-workspace") && owner && !app->dedicated_workspace) {
         dialog_form(&b, "Create workspace");
         field(&b, "name", "Workspace name", "", "data-focus maxlength=\"80\" required");
         dialog_submit(&b, "Create workspace");

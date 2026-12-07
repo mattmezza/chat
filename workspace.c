@@ -317,7 +317,8 @@ bare_response *workspace_action(bare_request *r)
         if (!denied && valid_palette(color) && name_ok(name, 80))
             success = run_sql(c.db, "UPDATE workspaces SET name=?,color=? WHERE id=?", "ssi", name, color, ws);
     } else if (!strcmp(action, "workspace")) {
-        denied = strcmp(c.role, "owner") != 0;
+        const app_state *app=bare_request_app_context(r);
+        denied = app->dedicated_workspace || strcmp(c.role, "owner") != 0;
         char slug[17];
         if (!denied && name_ok(name, 80) && random_hex(slug, 8) &&
             run_sql(c.db,
