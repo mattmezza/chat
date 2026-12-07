@@ -1,4 +1,5 @@
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked } from "marked";
@@ -6,6 +7,7 @@ import { about, dpaEmail, description, escape, home, icon, notFound, origin, pri
 
 const base = dirname(fileURLToPath(import.meta.url));
 const dist = join(base, "dist");
+const assets = {};
 
 const docs = [
   ["", "Documentation", "The installation and operations guide for Super Simple Chat, written and maintained by Matteo Merola."],
@@ -64,7 +66,7 @@ function navigation(pages, directory, current) {
 async function emit(url, page) {
   const file = join(dist, url.slice(1), url.endsWith("/") ? "index.html" : "");
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, shell({ ...page, url }));
+  await writeFile(file, shell({ ...page, url, assets }));
 }
 
 const business = {
@@ -80,6 +82,12 @@ const business = {
 await rm(dist, { recursive: true, force: true });
 await cp(join(base, "static"), dist, { recursive: true });
 await cp(join(base, "../install.sh"), join(dist, "install.sh"));
+for (const type of ["css", "js"]) {
+  const original = join(dist, "assets", `site.${type}`);
+  const hash = createHash("sha256").update(await readFile(original)).digest("hex").slice(0, 16);
+  assets[type] = `/assets/site.${hash}.${type}`;
+  await rename(original, join(dist, assets[type].slice(1)));
+}
 
 await emit("/", {
   title: "Super Simple Chat | Self-hosted team chat",

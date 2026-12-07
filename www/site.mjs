@@ -163,7 +163,7 @@ export function notFound() {
   return `<section class="wrap page-intro not-found"><p class="eyebrow">404</p><h1>Page not found.</h1><p>Find your way back to Super Simple Chat or go straight to the docs.</p><div class="actions">${link("Go home", "/", "button lime")}${link("Read the docs", "/docs/", "button outline")}</div></section>`;
 }
 
-export function shell({ title, summary, url, html, type = "website", noindex = false, alternate = "", language = "en", schema = null }) {
+export function shell({ title, summary, url, html, assets, type = "website", noindex = false, alternate = "", language = "en", schema = null }) {
   const section = url.split("/")[1];
   const menu = [
     ["Features", "/#features", ""],
@@ -187,7 +187,7 @@ ${noindex ? '<meta name="robots" content="noindex">' : `<link rel="canonical" hr
 ${alternate}
 <link rel="icon" href="/assets/brand-mark.png" type="image/png">
 <link rel="preload" href="/assets/geist.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/assets/site.css">
+<link rel="stylesheet" href="${assets.css}">
 <meta property="og:type" content="${type}">
 <meta property="og:site_name" content="Super Simple Chat">
 <meta property="og:title" content="${escape(fullTitle)}">
@@ -199,7 +199,7 @@ ${alternate}
 <meta property="og:image:alt" content="Super Simple Chat team messaging on desktop and mobile">
 <meta name="twitter:card" content="summary_large_image">
 ${schema ? `<script type="application/ld+json">${JSON.stringify(schema).replaceAll("<", "\\u003c")}</script>` : ""}
-<script src="/assets/site.js" defer></script>
+<script src="${assets.js}" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
