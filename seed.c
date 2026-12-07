@@ -21,7 +21,7 @@ bare_status chat_seed(const app_state *app)
         "(5,'demi@studio.example','Demi Wilkinson','DW','blue'),"
         "(6,'drew@studio.example','Drew Cano','DC','peach');"
         "INSERT INTO organizations VALUES(1,'Studio North');"
-        "INSERT INTO workspaces(id,org_id,name,slug) VALUES(1,1,'Studio North','studio-north');"
+        "INSERT INTO workspaces(id,org_id,name,slug,color) VALUES(1,1,'Studio North','studio-north','harbor');"
         "INSERT INTO members(workspace_id,user_id,role,seen) SELECT 1,id,CASE WHEN id=1 THEN 'owner' ELSE "
         "'member' END,unixepoch() FROM users;"
         "INSERT INTO channels(id,workspace_id,name,topic,kind,created_by,auto_join) VALUES"

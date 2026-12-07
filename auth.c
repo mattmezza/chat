@@ -376,7 +376,7 @@ static bool onboarding(sqlite3 *db, Id user, const char *name)
     if (!run_sql(db, "INSERT INTO organizations(name) VALUES(?)", "s", name))
         return false;
     Id org = sqlite3_last_insert_rowid(db);
-    if (!run_sql(db, "INSERT INTO workspaces(org_id,name,slug) VALUES(?,?,?)", "iss", org, name, slug))
+    if (!run_sql(db, "INSERT INTO workspaces(org_id,name,slug,color) VALUES(?,?,?,'harbor')", "iss", org, name, slug))
         return false;
     Id ws = sqlite3_last_insert_rowid(db);
     bool result =

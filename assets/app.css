@@ -21,29 +21,41 @@
 }
 :root {
   color-scheme: light;
+  --rail: #142749;
+  --rail-solid: #1d345d;
+  --rail-tint: #2b4779;
+  --rail-fg: #d2def7;
+  --rail-line: #3c5380;
+  --canvas: #ffffff;
+  --sidebar: #f3f6fc;
+  --soft: #f3f6fc;
+  --soft-2: #eaf0fa;
+  --line: #e2e9f4;
+  --line-strong: #d2dced;
+  --text: #192943;
+  --muted: #52647d;
+  --muted-2: #64738a;
+  --brand: #2854d1;
+  --brand-dark: #2044b0;
+  --brand-soft: #e6edff;
+  --brand-ink: #2047b5;
+  --brand-line: #c7d6ff;
+  --green: #2aa676;
+  --danger: #b92d5a;
+  --shadow: 0 10px 28px #16295319;
+  --message-hover: #f7faff;
+}
+:root[data-accent="violet"] {
   --rail: #251641;
   --rail-solid: #301d50;
   --rail-tint: #38265a;
   --rail-fg: #cfc2e6;
   --rail-line: #442d64;
-  --canvas: #fff;
-  --sidebar: #f7f5fb;
-  --soft: #f7f5fa;
-  --soft-2: #f0edf7;
-  --line: #eae6f0;
-  --line-strong: #e1dbe9;
-  --text: #262034;
-  --muted: #72697f;
-  --muted-2: #857b93;
   --brand: #7142cc;
   --brand-dark: #5e32b1;
   --brand-soft: #efe7fe;
   --brand-ink: #6338b8;
   --brand-line: #dfd1f5;
-  --green: #2aa676;
-  --danger: #b92d5a;
-  --shadow: 0 10px 28px #23123817;
-  --message-hover: #fbf9fe;
 }
 :root[data-accent="ocean"] {
   --rail: #142847;
@@ -148,6 +160,24 @@
   --shadow: 0 10px 28px #0b071345;
   --message-hover: #281f35;
   --danger: #ff9cbc;
+}
+:root[data-theme="dark"]:is([data-accent="harbor"], :not([data-accent])) {
+  --canvas: #111c2f;
+  --sidebar: #15223a;
+  --soft: #1a2942;
+  --soft-2: #243856;
+  --line: #293c58;
+  --line-strong: #3a5278;
+  --text: #eaf1fd;
+  --muted: #b7cae6;
+  --muted-2: #a5bad8;
+  --brand: #90b1ff;
+  --brand-dark: #b1c8ff;
+  --brand-soft: #253e69;
+  --brand-ink: #b9ceff;
+  --brand-line: #4264a1;
+  --shadow: 0 10px 28px #070f2145;
+  --message-hover: #182741;
 }
 :root[data-theme="dark"][data-accent="ocean"] {
   --brand: #8aafff;
@@ -2418,11 +2448,11 @@ a {
   font-display: swap;
   unicode-range: U+0021-002F, U+0030-0040, U+005B-0060, U+007B-007E, U+2000-206F, U+2190-21FF, U+2200-22FF;
 }
-:root[data-font="geist"], :root[data-font="geist"] body,
-:root[data-font="geist"] :is(h1,h2,h3,button,input,select,textarea,summary,.brand,.workspace-title,.channel-name) {
+:root:not([data-font="classic"]), :root:not([data-font="classic"]) body,
+:root:not([data-font="classic"]) :is(h1,h2,h3,button,input,select,textarea,summary,.brand,.workspace-title,.channel-name) {
   font-family: "Geist Symbols", Geist, system-ui, sans-serif;
 }
-:root[data-font="geist"] :is(code,kbd,pre,time,.count,[data-activity-count]) {
+:root:not([data-font="classic"]) :is(code,kbd,pre,time,.count,[data-activity-count]) {
   font-family: "Geist Mono", ui-monospace, monospace;
 }
 :root[data-format="false"] .composer-format { display: none; }
@@ -2596,6 +2626,7 @@ button.mention:hover { text-decoration: underline; }
 .palette-option:has(:checked) { border-color: var(--brand); color: var(--brand-ink); }
 .preference-card .palette-option input { width: 13px; height: 13px; margin: 0; flex: none; accent-color: var(--brand); }
 .palette-swatch { width: 18px; height: 18px; flex: none; border-radius: 6px; background: var(--swatch, var(--brand)); }
+[data-swatch="harbor"] { --swatch: #2854d1; }
 [data-swatch="violet"] { --swatch: #9568e5; }
 [data-swatch="ocean"] { --swatch: #5583df; }
 [data-swatch="rose"] { --swatch: #c95c9c; }
@@ -2803,7 +2834,7 @@ button.mention:hover { text-decoration: underline; }
 .markup-italic { font-style: italic; }
 .markup-strike { text-decoration: line-through; }
 .markup-code { font-family: ui-monospace, monospace; background: var(--brand-soft); border-radius: 3px; }
-:root[data-font="geist"] .markup-code, :root[data-font="geist"] .markup-language { font-family: "Geist Mono", ui-monospace, monospace; }
+:root:not([data-font="classic"]) .markup-code, :root:not([data-font="classic"]) .markup-language { font-family: "Geist Mono", ui-monospace, monospace; }
 .cm-line.markup-code { background: var(--soft); }
 .markup-language, .markup-list-marker { color: var(--muted); }
 .markup-language { font: 0.85em ui-monospace, monospace; }

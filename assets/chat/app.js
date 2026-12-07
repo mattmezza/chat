@@ -217,7 +217,7 @@ function messageTimes(target) {
 function applyPreferences(me = {}) {
   const root = document.documentElement;
   setTheme(me.theme && me.theme !== "device" ? me.theme : "light");
-  root.dataset.accent = me.accent && me.accent !== "workspace" ? me.accent : workspace()?.color || "violet";
+  root.dataset.accent = me.accent && me.accent !== "workspace" ? me.accent : workspace()?.color || "harbor";
   local.set("chat-accent", root.dataset.accent);
   root.dataset.font = me.font || "default";
   root.dataset.radius = me.corner_radius || "medium";

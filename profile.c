@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 const char *const chat_palettes[][2] = {
-    {"violet", "Violet"}, {"ocean", "Ocean"}, {"rose", "Rose"}, {"forest", "Forest"},
+    {"harbor", "Harbor"}, {"violet", "Violet"}, {"ocean", "Ocean"}, {"rose", "Rose"}, {"forest", "Forest"},
     {"plum", "Plum"}, {"teal", "Teal"}, {"amber", "Amber"}, {"slate", "Slate"},
 };
 const size_t chat_palette_count = sizeof(chat_palettes) / sizeof(*chat_palettes);
@@ -95,7 +95,7 @@ static bool update_settings(Context *c, Json *p, const char *tab)
         const char *theme = str(p, "theme"), *font = str(p, "font"), *accent = str(p, "accent");
         const char *radius=str(p,"corner_radius");
         return one_of(theme, (const char *const[]){"light","dark","system","device",NULL}) &&
-            one_of(font, (const char *const[]){"default","geist",NULL}) &&
+            one_of(font, (const char *const[]){"default","geist","classic",NULL}) &&
             (!item(p, "accent") || !strcmp(accent, "workspace") || valid_palette(accent)) &&
             (!item(p, "gradient") || json_object_is_type(item(p, "gradient"), json_type_boolean)) &&
             (!item(p,"corner_radius") || one_of(radius,(const char *const[]){"square","small","medium","large","full",NULL})) &&
@@ -443,7 +443,9 @@ bare_response *preferences_view(bare_request *r)
                     chat_palettes[i][0], chat_palettes[i][1]);
             buf(&b,"</fieldset>");
             check(&b,"gradient","Add a subtle gradient to the workspace header and sidebar",p,false);
-            choices(&b,"font","Font",str(p,"font"),(const char *const[]){"default","Inter and Manrope","geist","Geist and Geist Mono",NULL});
+            const char *font = str(p,"font");
+            choices(&b,"font","Font",!strcmp(font,"default") ? "geist" : font,
+                    (const char *const[]){"geist","Geist and Geist Mono","classic","Inter and Manrope",NULL});
             choices(&b,"corner_radius","Corner radius",str(p,"corner_radius"),(const char *const[]){
                 "square","Square","small","Small","medium","Medium","large","Large","full","Fully rounded",NULL});
         } else if (!strcmp(tab,"messages")) {

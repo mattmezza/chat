@@ -322,7 +322,7 @@ bare_response *workspace_action(bare_request *r)
         char slug[17];
         if (!denied && name_ok(name, 80) && random_hex(slug, 8) &&
             run_sql(c.db,
-                    "INSERT INTO workspaces(org_id,name,slug) SELECT org_id,?,? FROM workspaces WHERE id=?",
+                    "INSERT INTO workspaces(org_id,name,slug,color) SELECT org_id,?,?,'harbor' FROM workspaces WHERE id=?",
                     "ssi", name, slug, ws)) {
             id = sqlite3_last_insert_rowid(c.db);
             success = run_sql(c.db, "INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,'owner')", "ii",

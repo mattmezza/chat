@@ -826,7 +826,7 @@ workflows: try {
     await owner.waitForFunction(()=>document.documentElement.dataset.font==='geist',{},timeout);
     assert.equal(await owner.locator('html').getAttribute('data-accent'),'teal');
     assert.match(await owner.locator('.top').evaluate(el=>getComputedStyle(el).backgroundImage),/^linear-gradient/);
-    assert.equal(await member.locator('html').getAttribute('data-accent'),'violet');
+    assert.equal(await member.locator('html').getAttribute('data-accent'),'harbor');
     await owner.reload();
     await owner.getByRole('radio',{name:'Teal',exact:true}).waitFor(timeout);
     assert.equal(await owner.getByLabel('Add a subtle gradient to the workspace header and sidebar').isChecked(),true);
