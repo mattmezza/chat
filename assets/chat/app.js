@@ -427,7 +427,7 @@ async function syncSidebar() {
   const snoozing = data.me.snoozed_until > now;
   applyPreferences(data.me);
   updateActivity(data.activity_unread, snoozing);
-  const name = work?.name || "Chat";
+  const name = work?.name || "Super Simple Chat";
   $(".workspace-title span").textContent = name;
   $("#mobile-workspace-name").textContent = name;
   $("#rail-workspace").textContent = initials(name);
@@ -475,7 +475,7 @@ function refreshHeader() {
   $("#composer-area").hidden = !channel.joined || !!channel.archived;
   if ($("#thread-form")) $("#thread-form").hidden = !channel.joined || !!channel.archived;
   $("#archived-notice").hidden = !channel.archived;
-  $("#call-button").hidden = !channel.joined || !!channel.archived;
+  $("#call-button").hidden = !state.data.calls || !channel.joined || !!channel.archived;
   const warning = $("#timezone-notice");
   warning.hidden = true;
   if (dm && state.data.me.timezone_warning !== 0) {
@@ -511,7 +511,7 @@ function refreshHeader() {
   $("#call-button").setAttribute("aria-label", callLabel);
   $("#call-banner").hidden = !channel.joined || !channel.room;
   if (state.view === "chat")
-    document.title = `${dm ? "" : "#"}${channel.name} · ${workspace()?.name || "Chat"}`;
+    document.title = `${dm ? "" : "#"}${channel.name}${workspace()?.name ? " · " + workspace().name : ""} · Super Simple Chat`;
 }
 function sidebarOpen(open) {
   grid.classList.toggle("side-open", open);
@@ -740,7 +740,7 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
   }
   const heading = $("h1", panel);
   if (heading) {
-    document.title = `${heading.textContent} · ${workspace()?.name || "Chat"}`;
+    document.title = `${heading.textContent}${workspace()?.name ? " · " + workspace().name : ""} · Super Simple Chat`;
     heading.focus();
   }
   highlightChannel();
@@ -1174,7 +1174,7 @@ $("#composer").addEventListener("submit", async (event) => {
             "Device storage is full. Your draft is still in the composer.",
           );
         retryQueue();
-        toast("Message queued. Chat will send it when you reconnect.");
+        toast("Message queued. Super Simple Chat will send it when you reconnect.");
       }
     }
     if (state.channel === current.channel) {
@@ -1375,7 +1375,7 @@ async function recordMessage(mode) {
 let meeting;
 async function runMeeting(action, value) {
   const version = selectedGeneration;
-  meeting ??= import("/assets/chat/meeting.js?v=2").then(({ createMeeting }) =>
+  meeting ??= import("/assets/chat/meeting.js?v=3").then(({ createMeeting }) =>
     createMeeting({ api, path, upload, toast, icon, esc, avatar, getState: () => state, refresh: refreshState }),
   ).catch((reason) => {
     meeting = undefined;
@@ -1724,7 +1724,7 @@ const operations = {
     else if (state.channel) return selectChannel(state.channel, { push: false });
     else showPanel("chat", template("empty-workspace"));
   },
-  help: () => popup("Using Chat", template("help")),
+  help: () => popup("Using Super Simple Chat", template("help")),
   details: () => {
     if (!grid.classList.contains("no-drawer")) closeDrawer();
     else {
@@ -1782,7 +1782,7 @@ const operations = {
         return;
       } catch {}
     }
-    popup("Install Chat", template("install"));
+    popup("Install Super Simple Chat", template("install"));
   },
   signout: async () => {
     await configurePush(api, false).catch(() => {});

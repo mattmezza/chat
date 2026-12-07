@@ -98,12 +98,14 @@ static void headers(bare_request *r, bare_response *response, void *unused)
         "base-uri 'none'; form-action 'self'; worker-src 'self'";
     bare_str host=bare_request_header(r,"Host");
     const char *host_chars="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]";
-    char socket_policy[880];
+    char socket_policy[1200];
+    const app_state *app=bare_request_app_context(r);
+    const char *call_signal=app->call_signal ? app->call_signal : "";
     /* Some browsers require the WebSocket scheme explicitly even for this host. */
     if (host.len && host.len<=261 && !memchr(host.data,0,host.len) &&
         strspn(request_string(r,host),host_chars)==host.len) {
-        snprintf(socket_policy,sizeof(socket_policy),"%s; connect-src 'self' ws://%.*s wss://%.*s",
-                 policy,(int)host.len,host.data,(int)host.len,host.data);
+        snprintf(socket_policy,sizeof(socket_policy),"%s; connect-src 'self' ws://%.*s wss://%.*s %s",
+                 policy,(int)host.len,host.data,(int)host.len,host.data,call_signal);
         policy=socket_policy;
     }
     bare_response_header(response,"Content-Security-Policy",policy);

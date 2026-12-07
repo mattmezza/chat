@@ -1,10 +1,12 @@
-![Chat · Self-hosted team chat](docs/media/banner.jpg)
+# Super Simple Chat
 
-Chat is a free, MIT-licensed progressive web app for work and communities. It runs on your infrastructure, keeps your workspace in SQLite, and stores attachments in an S3-compatible bucket. The Linux executable bundles the interface, migrations, and server.
+![Super Simple Chat · Team chat you can host yourself](docs/media/banner.jpg)
 
-[Download Chat](https://github.com/mattmezza/chat/releases/latest) · [Container image](https://github.com/mattmezza/chat/pkgs/container/chat)
+Super Simple Chat is a free, MIT-licensed progressive web app for work and communities. It runs on your infrastructure, keeps your workspace in SQLite, and stores attachments in an S3-compatible bucket. The Linux executable bundles the interface, migrations, and server.
 
-![Chat desktop showing bookmarks, pins, and a shared file in Studio North](docs/media/desktop.webp)
+[supersimple.chat](https://supersimple.chat) · [Download Super Simple Chat](https://github.com/mattmezza/supersimplechat/releases/latest) · [Container image](https://github.com/mattmezza/supersimplechat/pkgs/container/supersimplechat)
+
+![Super Simple Chat desktop showing bookmarks, pins, and a shared file in Studio North](docs/media/desktop.webp)
 
 <details>
 <summary>Files screen</summary>
@@ -16,7 +18,7 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 <details>
 <summary>Mobile screenshot</summary>
 
-<img src="docs/media/mobile.webp" alt="Chat in dark mode on a phone, with the compact header and conversation" width="390">
+<img src="docs/media/mobile.webp" alt="Super Simple Chat in dark mode on a phone, with the compact header and conversation" width="390">
 
 </details>
 
@@ -59,34 +61,39 @@ Chat is a free, MIT-licensed progressive web app for work and communities. It ru
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mattmezza/chat/v0.5.2/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/mattmezza/supersimplechat/main/install.sh | sudo sh
 ```
 
-The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, and attachment storage. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
+The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, attachment storage, and optional Videocalls connection. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Super Simple Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
 
-For automation pass `--non-interactive`. Use `--version v0.5.2` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `CHAT_HOSTNAME`, `CHAT_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
+For automation pass `--non-interactive`. Use `--version TAG` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `SSC_HOSTNAME`, `SSC_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
 
 <details>
 <summary>Run with Docker</summary>
 
-The scratch image contains the static Chat executable, CA certificates, and IANA timezone data. It runs as UID/GID 65532 and applies migrations at startup.
+The scratch image contains the static Super Simple Chat executable, CA certificates, and IANA timezone data. It runs as UID/GID 65532 and applies migrations at startup.
 
 ```sh
-docker volume create chat-data
-docker run -d --name chat --restart unless-stopped --read-only \
+RELEASE_TAG=v0.6.0
+docker volume create supersimplechat-data
+docker run -d --name supersimplechat --restart unless-stopped --read-only \
   -p 127.0.0.1:8080:8080 \
-  -v chat-data:/data \
-  -e CHAT_BLOB_DIR=/data/objects \
-  ghcr.io/mattmezza/chat:v0.5.2
+  -v supersimplechat-data:/data \
+  -e SSC_BLOB_DIR=/data/objects \
+  ghcr.io/mattmezza/supersimplechat:${RELEASE_TAG}
 ```
 
 Open [http://localhost:8080](http://localhost:8080). If you use a bind mount, give UID/GID 65532 write access to the data directory. For production, pass the S3 settings with `--env-file`. Set `BARE_HOST=chat.example.com` and `BARE_ORIGIN=https://chat.example.com` when using a public reverse proxy. Keep the backend port private.
 
 </details>
 
+### Upgrading an existing Chat installation
+
+Back up the database and attachments before updating. The installer recognizes an existing `chat.env`, copies it to the new configuration directory, and keeps its database and attachments in place. On systemd it switches to `supersimplechat.service` and carries forward existing unit drop-ins. For a user install, stop the old process before starting the new executable. For Docker, attach your existing data volume to the new image and keep the same environment file. The binary opens a legacy `chat.db` in its working directory when a new database and an explicit `BARE_DB` are both absent. Existing `CHAT_*` settings, integration headers, sessions, and exports remain compatible. Any live calls in progress end during the upgrade. New settings use the `SSC_` prefix and take precedence.
+
 ## Deploy behind HTTPS
 
-Run Chat on loopback behind an HTTPS proxy. Keep the database and upload spool on writable storage. Spooling keeps large transfers off the application heap.
+Run Super Simple Chat on loopback behind an HTTPS proxy. Keep the database and upload spool on writable storage. Spooling keeps large transfers off the application heap.
 
 ```caddyfile
 chat.example.com {
@@ -107,76 +114,76 @@ chat.example.com {
 
 | Setting | Example or purpose |
 | --- | --- |
-| `BARE_DB` | `/var/lib/chat/chat.db` |
-| `CHAT_WORKSPACE_KEY` | Optional startup check for a dedicated workspace database. Set it to the ten-character key in the workspace URL. |
-| `CHAT_RESTORE_DRILL` | Set to `1` on a private restored instance to pause scheduled work, notification delivery, object cleanup, and link fetching. |
+| `BARE_DB` | `/var/lib/supersimplechat/supersimplechat.db` |
+| `SSC_WORKSPACE_KEY` | Optional startup check for a dedicated workspace database. Set it to the ten-character key in the workspace URL. |
+| `SSC_RESTORE_DRILL` | Set to `1` on a private restored instance to pause scheduled work, notification delivery, object cleanup, call reconciliation, and link fetching. |
 | `BARE_LISTEN` | `127.0.0.1:8080` |
 | `BARE_HOST` | `chat.example.com` |
 | `BARE_ORIGIN` | `https://chat.example.com` |
 | `BARE_STANDALONE` | `1` when serving a public origin or publishing a container port |
-| `CHAT_LINK_FETCH` | Set to `0` to disable server-side fetching of link previews and bookmark metadata. Each user can also hide link previews in Preferences. |
-| `CHAT_UPLOAD_MAX_BYTES` | Maximum request attachment size in bytes. Defaults to `33554432` (32 MiB). Allowed range is `1`–`67100672` (bare reserves 8 KiB for the multipart envelope). Match your proxy limit to the envelope size. |
-| `CHAT_UPLOAD_DIR` | `/var/lib/chat/uploads`, a private temporary spool for requests and exports |
-| `CHAT_BLOB_DIR` | Optional file-based backend for local deployments, or the previous local store when migrating to S3 |
+| `SSC_LINK_FETCH` | Set to `0` to disable server-side fetching of link previews and bookmark metadata. Each user can also hide link previews in Preferences. |
+| `SSC_UPLOAD_MAX_BYTES` | Maximum request attachment size in bytes. Defaults to `33554432` (32 MiB). Allowed range is `1`–`67100672` (bare reserves 8 KiB for the multipart envelope). Match your proxy limit to the envelope size. |
+| `SSC_UPLOAD_DIR` | `/var/lib/supersimplechat/uploads`, a private temporary spool for requests and exports |
+| `SSC_BLOB_DIR` | Optional file-based backend for local deployments, or the previous local store when migrating to S3 |
 
-Chat defaults to invitation-only signup after the first owner registers. Keep demo mode on loopback. Voice, video, installation, and screen capture need HTTPS outside localhost. For calls across restricted networks, configure coturn with `CHAT_TURN` and `CHAT_TURN_SECRET`, or set `CHAT_TURN_USER` and `CHAT_TURN_PASSWORD` with `CHAT_TURN`. Use `CHAT_STUN` to change the STUN URL or set it to `off` for isolated deployments.
+Super Simple Chat defaults to invitation-only signup after the first owner registers. Keep demo mode on loopback. Installation, camera, microphone, and screen capture require HTTPS on public hosts.
 
 ### S3-compatible attachments
 
-Create a private bucket and give Chat credentials with permission to `PutObject`, `GetObject`, and `DeleteObject` inside it. Chat uses Signature Version 4 and verifies TLS. Use a dedicated bucket or endpoint path for this installation.
+Create a private bucket and give Super Simple Chat credentials with permission to `PutObject`, `GetObject`, and `DeleteObject` inside it. Super Simple Chat uses Signature Version 4 and verifies TLS. Use a dedicated bucket or endpoint path for this installation.
 
 | Setting | Example or purpose |
 | --- | --- |
-| `CHAT_S3_ENDPOINT` | HTTPS bucket URL without a trailing slash, such as `https://s3.example.com/chat-media` |
-| `CHAT_S3_REGION` | Signing region, defaults to `us-east-1` |
-| `CHAT_S3_ACCESS_KEY`, `CHAT_S3_SECRET_KEY` | Credentials for the private bucket |
-| `CHAT_S3_CA_FILE` | PEM trust bundle for an endpoint signed by a private CA |
+| `SSC_S3_ENDPOINT` | HTTPS bucket URL without a trailing slash, such as `https://s3.example.com/chat-media` |
+| `SSC_S3_REGION` | Signing region, defaults to `us-east-1` |
+| `SSC_S3_ACCESS_KEY`, `SSC_S3_SECRET_KEY` | Credentials for the private bucket |
+| `SSC_S3_CA_FILE` | PEM trust bundle for an endpoint signed by a private CA |
 
-When S3 is configured, new attachments, voice and video messages, meeting recordings, and profile avatars use the bucket. Chat checks conversation access before serving each download. SQLite records the filename, size, author, and object key. Retention and message deletion schedule object cleanup with retry. On versioned buckets, configure lifecycle rules for noncurrent versions if your retention policy requires physical deletion.
+When S3 is configured, new attachments, voice and video messages, meeting recordings, and profile avatars use the bucket. Super Simple Chat checks conversation access before serving each download. SQLite records the filename, size, author, and object key. Retention and message deletion schedule object cleanup with retry. On versioned buckets, configure lifecycle rules for noncurrent versions if your retention policy requires physical deletion.
 
-Run `chat storage-migrate` with the same database, spool, bucket settings, and previous `CHAT_BLOB_DIR` to copy disk attachments and avatars and legacy database attachments to S3. The command is safe to rerun. Back up both SQLite and the bucket, or the local object directory. `chat backup /path/to/backup.db` snapshots SQLite. A workspace ZIP export includes the original files accessible to the exporting account.
+Run `supersimplechat storage-migrate` with the same database, spool, bucket settings, and previous `SSC_BLOB_DIR` to copy disk attachments and avatars and legacy database attachments to S3. The command is safe to rerun. Back up both SQLite and the bucket, or the local object directory. `supersimplechat backup /path/to/backup.db` snapshots SQLite. A workspace ZIP export includes the original files accessible to the exporting account.
 
 ### Continuous backup and point-in-time restore
 
-Run [Litestream](https://litestream.io/) beside Chat to replicate `BARE_DB` to a private S3-compatible backup bucket. Use a distinct backup prefix per database and retain attachment versions for at least as long as you intend to restore database history. SQLite stores attachment references. A point-in-time restore can reference an object deleted after that time, so test media recovery alongside the database.
+Run [Litestream](https://litestream.io/) beside Super Simple Chat to replicate `BARE_DB` to a private S3-compatible backup bucket. Use a distinct backup prefix per database and retain attachment versions for at least as long as you intend to restore database history. SQLite stores attachment references. A point-in-time restore can reference an object deleted after that time, so test media recovery alongside the database.
 
-Copy [the Litestream configuration](deploy/litestream.yml) to `/etc/chat/litestream.yml`. Set `CHAT_LITESTREAM_URL` to a URL such as `s3://chat-backups/eu/chat.db`. For a compatible provider, set `CHAT_LITESTREAM_ENDPOINT` to its HTTPS service endpoint and `CHAT_LITESTREAM_CA_FILE` to the PEM bundle if it uses a private CA. Supply AWS credentials or an IAM role to Litestream. Keep backup credentials restricted to the backup bucket or prefix.
+Copy [the Litestream configuration](deploy/litestream.yml) to `/etc/supersimplechat/litestream.yml`. Set `CHAT_LITESTREAM_URL` to a URL such as `s3://chat-backups/eu/chat.db`. For a compatible provider, set `CHAT_LITESTREAM_ENDPOINT` to its HTTPS service endpoint and `CHAT_LITESTREAM_CA_FILE` to the PEM bundle if it uses a private CA. Supply AWS credentials or an IAM role to Litestream. Keep backup credentials restricted to the backup bucket or prefix.
 
-For the systemd installation, use Litestream 0.5.19 or newer. Put the backup settings and any credentials in `/etc/chat/litestream.env` with mode `0600`. Install [the systemd drop-in](deploy/litestream.service.conf) in `/etc/systemd/system/chat.service.d/`, then run `systemctl daemon-reload` and restart `chat`. The drop-in assumes `/usr/local/bin/chat` and `/usr/local/bin/litestream`. The wrapper inherits `BARE_DB` and runs under Chat's service identity, giving replication access to the database and WAL. With Docker, run Litestream as a sidecar with the same writable data volume and file ownership. [Litestream container setup](https://litestream.io/guides/docker/)
+For the systemd installation, use Litestream 0.5.19 or newer. Put the backup settings and any credentials in `/etc/supersimplechat/litestream.env` with mode `0600`. Install [the systemd drop-in](deploy/litestream.service.conf) in `/etc/systemd/system/supersimplechat.service.d/`, then run `systemctl daemon-reload` and restart `supersimplechat`. The drop-in assumes `/usr/local/bin/supersimplechat` and `/usr/local/bin/litestream`. The wrapper inherits `BARE_DB` and runs under Super Simple Chat's service identity, giving replication access to the database and WAL. With Docker, run Litestream as a sidecar with the same writable data volume and file ownership. [Litestream container setup](https://litestream.io/guides/docker/)
 
-Run a restore drill in a private test directory with access to the backed-up media. Load the Chat and Litestream environment files in a shell that can read them. `BARE_DB` in the commands below is the database path in the replication configuration. Omit `-timestamp` to restore the latest replicated state.
+Run a restore drill in a private test directory with access to the backed-up media. Load the Super Simple Chat and Litestream environment files in a shell that can read them. `BARE_DB` in the commands below is the database path in the replication configuration. Omit `-timestamp` to restore the latest replicated state.
 
 ```sh
 set -a
-. /etc/chat/chat.env
-. /etc/chat/litestream.env
+. /etc/supersimplechat/supersimplechat.env
+. /etc/supersimplechat/litestream.env
 set +a
 
 restore_dir=$(mktemp -d)
-litestream restore -config /etc/chat/litestream.yml -integrity-check full \
+litestream restore -config /etc/supersimplechat/litestream.yml -integrity-check full \
   -timestamp 2026-12-07T08:00:00Z -o "$restore_dir/chat.db" "$BARE_DB"
-BARE_DB="$restore_dir/chat.db" chat migrate status
+BARE_DB="$restore_dir/chat.db" supersimplechat migrate status
 ```
 
-To bring up the restored database for a drill, use a separate private port, spool, and copy of the media storage. Set `CHAT_RESTORE_DRILL=1` to pause background delivery and cleanup while you check history, permissions, attachments, and scheduled work. To promote a restore, stop the previous writer, preserve the previous database and sidecars, and point Chat at the verified recovery file with the drill setting cleared. Review changes made after the restore point, including revoked access and pending jobs. The replication interval is a target. Monitor the last successful sync and measure both recoverable data age and time to bring Chat back during drills. [Litestream restore reference](https://litestream.io/reference/restore/)
+To bring up the restored database for a drill, use a separate private port, spool, and copy of the media storage. Set `SSC_RESTORE_DRILL=1` to pause background delivery and cleanup while you check history, permissions, attachments, and scheduled work. To promote a restore, stop the previous writer, preserve the previous database and sidecars, and point Super Simple Chat at the verified recovery file with the drill setting cleared. Review changes made after the restore point, including revoked access and pending jobs. The replication interval is a target. Monitor the last successful sync and measure both recoverable data age and time to bring Super Simple Chat back during drills. [Litestream restore reference](https://litestream.io/reference/restore/)
 
 ### Dedicated workspaces and regional placement
 
-The default installation keeps every workspace in one local SQLite database. To give a workspace an independent writer lock, backup, and home region, move it to a dedicated Chat process with its own database and media storage. Run the process and its WebSocket and job workers in the same region as the database. Give each home an HTTPS hostname such as `chat-eu.example.com` or `chat-us.example.com`, set `BARE_HOST` and `BARE_ORIGIN` for that instance, and point its reverse proxy at that Chat process. A shared OIDC provider can handle sign-in across hosts. Each instance manages its own Chat sessions, activity, and organization analytics.
+The default installation keeps every workspace in one local SQLite database. To give a workspace an independent writer lock, backup, and home region, move it to a dedicated Super Simple Chat process with its own database and media storage. Run the process and its WebSocket and job workers in the same region as the database. Give each home an HTTPS hostname such as `chat-eu.example.com` or `chat-us.example.com`, set `BARE_HOST` and `BARE_ORIGIN` for that instance, and point its reverse proxy at that Super Simple Chat process. A shared OIDC provider can handle sign-in across hosts. Each instance manages its own Super Simple Chat sessions, activity, and organization analytics.
 
-For a cutover, stop the original Chat process and leave it stopped until both new databases are ready. Apply the current migrations to the source. Get the key from the workspace URL, then create a dedicated snapshot and, if other workspaces are staying on the original host, a remainder database. Run the commands against the same stopped source. They create new files and refuse to overwrite an existing path. Allow disk space for a full temporary backup of the source during each extraction.
+For a cutover, stop the original Super Simple Chat process and leave it stopped until both new databases are ready. Apply the current migrations to the source. Get the key from the workspace URL, then create a dedicated snapshot and, if other workspaces are staying on the original host, a remainder database. Run the commands against the same stopped source. They create new files and refuse to overwrite an existing path. Allow disk space for a full temporary backup of the source during each extraction.
 
 ```sh
-export BARE_DB=/var/lib/chat/chat.db
+export BARE_DB=/var/lib/supersimplechat/supersimplechat.db
 key=abc123def4
 mkdir -m 700 /srv/chat-move
-chat migrate apply
-chat workspace snapshot "$key" /srv/chat-move/workspace.db
-chat workspace remainder "$key" /srv/chat-move/remaining.db
-BARE_DB=/srv/chat-move/workspace.db chat workspace objects > /srv/chat-move/objects.tsv
+supersimplechat migrate apply
+supersimplechat workspace snapshot "$key" /srv/chat-move/workspace.db
+supersimplechat workspace remainder "$key" /srv/chat-move/remaining.db
+BARE_DB=/srv/chat-move/workspace.db supersimplechat workspace objects > /srv/chat-move/objects.tsv
 ```
 
-Each line of `objects.tsv` contains a storage backend, object key, and byte count. Copy the listed objects with the same keys to the dedicated instance's media bucket or local object directory. Verify the sizes and leave the old media in place for rollback. Separate media stores also allow a person who belongs to both installations to change their avatar independently. Point the dedicated process at `workspace.db`, set `CHAT_WORKSPACE_KEY` to its key, and give that database a distinct Litestream prefix. Point the original process at `remaining.db` and take a new backup under a fresh prefix. Keep the original database for rollback before opening the new locations to writes. Reconfigure any external bot or webhook URLs that pointed to the old origin.
+Each line of `objects.tsv` contains a storage backend, object key, and byte count. Copy the listed objects with the same keys to the dedicated instance's media bucket or local object directory. Verify the sizes and leave the old media in place for rollback. Separate media stores also allow a person who belongs to both installations to change their avatar independently. Point the dedicated process at `workspace.db`, set `SSC_WORKSPACE_KEY` to its key, and give that database a distinct Litestream prefix. Point the original process at `remaining.db` and take a new backup under a fresh prefix. Keep the original database for rollback before opening the new locations to writes. Reconfigure any external bot or webhook URLs that pointed to the old origin.
 
 To keep bookmarks working, add a redirect on the original Caddy host before its fallback proxy handler. Each moved workspace can redirect to its own home.
 
@@ -187,65 +194,95 @@ redir @moved_workspace https://chat-eu.example.com{uri} 307
 
 The dedicated database preserves conversation URLs under the new hostname, invites, member credentials, and pending scheduled sends. Users sign in again and re-enable browser push on the dedicated host. Past authors who are only present in history retain their display identity. The remainder database keeps existing sessions and the other workspaces. SQLite stays on local disk in each region. This setup assigns one writable home per workspace.
 
+### Audio and video calls
+
+Deploy [Videocalls](https://github.com/mattmezza/videocalls/tree/v0.1.0) as a separate service using its [deployment guide](https://github.com/mattmezza/videocalls/blob/v0.1.0/docs/deployment.md). Set its `origin` to the exact public URL of your Super Simple Chat instance. Configure the public media address, UDP range, and TURN endpoints on Videocalls. Super Simple Chat serves the [pinned v0.1.0 browser SDK](https://github.com/mattmezza/videocalls/blob/c91775ab7d81a5f68857d154a338a2bef1a74b0b/sdk/videocalls.mjs) from its own origin.
+
+| Setting | Example |
+| --- | --- |
+| `SSC_VIDEOCALLS_URL` | `https://calls.example.com:8443`, the Videocalls control origin |
+| `SSC_VIDEOCALLS_API_KEY` | The Videocalls `apiKey`, kept on the server |
+| `SSC_VIDEOCALLS_SIGNAL_ORIGIN` | `wss://calls.example.com:8443`, the public origin in the node's `signalingUrl` before `/v1/signal` |
+| `SSC_VIDEOCALLS_CA_FILE` | Optional trust bundle for a private control API CA |
+
+Browser clients must be able to connect to the configured signaling origin. The integration currently accepts one signaling origin per installation. Keep the control API restricted to the backend. Super Simple Chat checks channel membership before requesting short-lived join credentials. Call hosts and channel managers can end a call or remove participants. Screen annotations and recording indicators use the app’s authenticated WebSocket, and recordings are saved as attachments. Voice and video messages are available on installations with or without Videocalls.
+
+For a loopback demo, run these commands from the Super Simple Chat checkout with the Videocalls executable on your path.
+
+```sh
+mkdir -p build
+videocalls serve --config deploy/videocalls.dev.json
+```
+
+In another terminal, start Super Simple Chat with the matching local settings.
+
+```sh
+SSC_VIDEOCALLS_URL=http://127.0.0.1:8443 \
+SSC_VIDEOCALLS_API_KEY=development-ssc-control-key-loopback-only \
+SSC_VIDEOCALLS_SIGNAL_ORIGIN=ws://127.0.0.1:8443 make demo
+```
+
+Open `http://127.0.0.1:8080` in two separate browser profiles. Sign in as different demo users and join the same conversation. The included development keys and cleartext signaling are for loopback only.
+
 ### Single sign-on
 
-The example [Caddyfile](deploy/Caddyfile) connects Chat to an OIDC provider through OAuth2 Proxy. Register `https://chat.example.com/oauth2/callback` as the redirect URI. Set `CHAT_SSO_KEY` to the same random value of at least 32 characters on Chat and Caddy, set `CHAT_SSO_ISSUER` on Chat, and set `CHAT_EDGE_HOST` on Caddy. Configure the broker using the [OAuth2 Proxy example](deploy/oauth2-proxy.cfg.example). Chat uses the provider's stable subject and verified email, then applies invitation-based membership.
+The example [Caddyfile](deploy/Caddyfile) connects Super Simple Chat to an OIDC provider through OAuth2 Proxy. Register `https://chat.example.com/oauth2/callback` as the redirect URI. Set `SSC_SSO_KEY` on Super Simple Chat and `CHAT_SSO_KEY` in the included Caddy example to the same random value of at least 32 characters. Set `SSC_SSO_ISSUER` on Super Simple Chat and `CHAT_EDGE_HOST` on Caddy. Configure the broker using the [OAuth2 Proxy example](deploy/oauth2-proxy.cfg.example). Super Simple Chat uses the provider's stable subject and verified email, then applies invitation-based membership.
 
 ## Slack feature coverage
 
-| Area | Chat includes | Current gaps and differences |
+| Area | Super Simple Chat includes | Current gaps and differences |
 | --- | --- | --- |
-| Messaging | Public and private channels, one-to-one and group DMs, private-channel conversion, scheduled sends, live Markdown styling, channel archiving, thread following, full-text search with modifiers, channel bookmarks and folders, pinned messages, automatic link previews, a shared Files screen, quotes, customizable quick reactions, saved messages, custom sidebar sections, and an offline text queue | A group DM supports up to 9 people including you. Chat keeps channels and history without plan limits. Slack Connect, canvases, lists, and native desktop and mobile clients are outside current coverage. |
-| Voice and video | Audio and video messages, one-to-one and group calls, screen sharing, live annotations, and recordings posted to the conversation | Calls use WebRTC mesh with up to 12 simultaneous connections. Uploads and recordings default to 32 MiB and share the configured upload ceiling. Transcription, AI notes, dial-in, and large-room conferencing are outside current coverage. |
-| Migration | Slack JSON ZIP import for messages, authors, timestamps, threads, and file links. Workspace and channel ZIP export includes Chat attachment bytes. | Slack export file links keep their original access rules. Imported DMs require matching workspace accounts for all participants. Slack apps, workflows, and every Slack-specific metadata field are outside ZIP migration coverage. |
+| Messaging | Public and private channels, one-to-one and group DMs, private-channel conversion, scheduled sends, live Markdown styling, channel archiving, thread following, full-text search with modifiers, channel bookmarks and folders, pinned messages, automatic link previews, a shared Files screen, quotes, customizable quick reactions, saved messages, custom sidebar sections, and an offline text queue | A group DM supports up to 9 people including you. Super Simple Chat keeps channels and history without plan limits. Slack Connect, canvases, lists, and native desktop and mobile clients are outside current coverage. |
+| Voice and video | Audio and video messages, one-to-one and group calls, screen sharing, live annotations, and recordings posted to the conversation | Calls require a separately deployed Videocalls service. Media passes through its WebRTC SFU. Uploads and recordings default to 32 MiB and share the configured upload ceiling. Transcription, AI notes, dial-in, and large-room conferencing are outside current coverage. |
+| Migration | Slack JSON ZIP import for messages, authors, timestamps, threads, and file links. Workspace and channel ZIP export includes Super Simple Chat attachment bytes. | Slack export file links keep their original access rules. Imported DMs require matching workspace accounts for all participants. Slack apps, workflows, and every Slack-specific metadata field are outside ZIP migration coverage. |
 | Administration | Workspace roles, guests, user groups with automatic channel enrollment, channel managers, OIDC through a broker, configurable retention, and an audit log | SCIM, custom roles, organization-wide policy enforcement, legal holds, eDiscovery, DLP, and compliance integrations are outside current coverage. |
 | Analytics | 7-, 30-, and 90-day workspace, organization, and channel views. Storage totals by workspace and seat, with search and pagination. | Organization figures cover workspaces the requester administers. Slack's read activity, admin analytics API, and enterprise reporting integrations are outside current coverage. |
-| Activity and preferences | Personal and group mentions, `@all`, `@here`, activity inbox, Web Push, daily email digest, presence overrides, expiring status, avatars, display names, built-in preferences, personal corner radius, Geist and Geist Mono | Chat uses browser Web Push on supported platforms, including installed Home Screen apps on iOS and iPadOS. Preferences and delivery controls cover the Chat PWA. |
+| Activity and preferences | Personal and group mentions, `@all`, `@here`, activity inbox, Web Push, daily email digest, presence overrides, expiring status, avatars, display names, built-in preferences, personal corner radius, Geist and Geist Mono | Super Simple Chat uses browser Web Push on supported platforms, including installed Home Screen apps on iOS and iPadOS. Preferences and delivery controls cover the Super Simple Chat PWA. |
 | Apps and automation | Workspace bot tokens with explicit channel grants, Slack Web API compatibility for common bot operations, incoming webhooks, signed message events, and per-channel slash commands | Slack Marketplace installation, OAuth, Socket Mode, full Block Kit interactivity, Workflow Builder, and vendor-hosted Slack-only apps are outside current coverage. |
 
 [Slack plans and features](https://slack.com/help/articles/115003205446-Slack-plans-and-features) · [Slack JSON export format](https://slack.com/help/articles/220556107-How-to-read-Slack-data-exports)
 
 ### Sending, searching, and activity
 
-- Use the clock beside **Send** to schedule a text message or thread reply up to one year ahead through bare’s durable job queue. Pick a suggested time such as tomorrow at 9 a.m. or enter a date and time. Formatted previews appear above the composer and in **Profile → Scheduled messages**. Edit, reschedule, or cancel them from either place. Attachments, audio, and video send immediately when uploaded. Chat rechecks conversation access at delivery time. A removed parent message or archived channel can make the scheduled message fail.
+- Use the clock beside **Send** to schedule a text message or thread reply up to one year ahead through bare’s durable job queue. Pick a suggested time such as tomorrow at 9 a.m. or enter a date and time. Formatted previews appear above the composer and in **Profile → Scheduled messages**. Edit, reschedule, or cancel them from either place. Attachments, audio, and video send immediately when uploaded. Super Simple Chat rechecks conversation access at delivery time. A removed parent message or archived channel can make the scheduled message fail.
 - **Search** or **Ctrl / ⌘ + K** opens workspace search. Combine words and quoted phrases with `from:`, `in:`, `before:`, `after:`, `on:`, `has:file`, `is:saved`, `is:thread`, and `is:dm`. For example, search for `"launch notes" from:olivia in:general after:2026-01-01`. Dates use UTC boundaries. Search covers text in conversations you can access.
 - Use **People** to find teammates and their profiles. Open **User groups** from People to browse mention handles. Workspace admins can create, rename, and manage group membership there. **Channels** searches channel names and topics and filters joined, public, and private channels. Share a bookmark such as `/app/4502b2ca2a/profile/maya`, `/app/4502b2ca2a/groups`, or `/app/4502b2ca2a/preferences/appearance`. Workspace permissions apply to shared links.
 - Click a sidebar section’s name to sort it alphabetically or by recent activity, with an option to keep unread conversations at the top. Use the chevron to collapse or expand the section.
 - New non-guest members automatically join **#general** and **#random**. Only joined channels appear in the sidebar. Open another public channel from **Channels**, then use **Join channel** above the conversation. Leave through conversation details. Workspace owners and admins can make a public channel private.
 - In **People → User groups**, admins can search the current roster or choose **Add people** to find eligible teammates. **Auto-join channels** shows which public and private channels are configured for the group. Use **Add channels** to search for more. New group members get access to those channels and their history. Removing a channel from the list leaves existing channel memberships intact.
-- Use the channel’s bookmark bar to add links and folders. Drag a bookmark to reorder it or move it into a folder. The edit dialog also has move controls. Chat looks up page titles and icons automatically. Pin messages from their action bar, and open **Pins** to jump back to them.
-- Open **Files** in the sidebar for attachments shared across your channels and DMs. You can search by filename, switch to items you shared, and jump to the original message. Chat previews links in new and edited messages. Change link previews in **Preferences → Messages & media** and corner radius in **Preferences → Appearance**.
+- Use the channel’s bookmark bar to add links and folders. Drag a bookmark to reorder it or move it into a folder. The edit dialog also has move controls. Super Simple Chat looks up page titles and icons automatically. Pin messages from their action bar, and open **Pins** to jump back to them.
+- Open **Files** in the sidebar for attachments shared across your channels and DMs. You can search by filename, switch to items you shared, and jump to the original message. Super Simple Chat previews links in new and edited messages. Change link previews in **Preferences → Messages & media** and corner radius in **Preferences → Appearance**.
 - Select text and use the formatting toolbar to style it in place. Use **Ctrl+B** or **⌘B** for bold. With no selection, a formatting button inserts Markdown and places the caret where you can start typing. Completed formatting hides the delimiters in both the main composer and thread replies.
 - Use the toolbar or type Markdown to create bulleted lists, numbered lists, and code blocks. **Shift+Enter** continues a list. **Enter** adds a line inside a code block. Add a language such as `json`, `python`, or `sql` after the opening backticks to highlight code in drafts, scheduled previews, and sent messages. Unknown language tags display plain code.
-- In **Preferences → Messages & media**, choose a message size, clock or relative timestamps, and three quick reactions. Enable **Prefer display names throughout Chat** to use aliases in conversations, headers, directories, member lists, and calls. Where there’s room, Chat shows the other name in parentheses. Exact times appear when you hover over relative timestamps. Chat warns before sending DMs outside a recipient’s local hours, defined as 08:00 through 18:59.
-- Type `@` followed by a full name, display name, or group handle. Chat resolves unique names when you send. Use suggestions to distinguish teammates with the same name. Click a mention, message author, or a member in conversation details to open their contact card. Use **Message** there to start a DM. Workspace members can share contacts in any conversation. Mention notifications respect access to the original conversation. `@all` targets conversation members, and `@here` targets members who are online. Guests can mention people they share a conversation with. Use the bell on a parent message to follow that thread and the bell in the top bar to open Activity.
+- In **Preferences → Messages & media**, choose a message size, clock or relative timestamps, and three quick reactions. Enable **Prefer display names throughout Super Simple Chat** to use aliases in conversations, headers, directories, member lists, and calls. Where there’s room, Super Simple Chat shows the other name in parentheses. Exact times appear when you hover over relative timestamps. Super Simple Chat warns before sending DMs outside a recipient’s local hours, defined as 08:00 through 18:59.
+- Type `@` followed by a full name, display name, or group handle. Super Simple Chat resolves unique names when you send. Use suggestions to distinguish teammates with the same name. Click a mention, message author, or a member in conversation details to open their contact card. Use **Message** there to start a DM. Workspace members can share contacts in any conversation. Mention notifications respect access to the original conversation. `@all` targets conversation members, and `@here` targets members who are online. Guests can mention people they share a conversation with. Use the bell on a parent message to follow that thread and the bell in the top bar to open Activity.
 - Use **Conversation details** to archive a channel or close a DM. Archived channels keep their history and pause new messages and calls. Workspace admins can delete an archived channel and its history. Closing a one-to-one or group DM hides it from your sidebar. Reopen it from **Profile → Archived conversations** or start a DM with the same recipients to resume its history. A new message from someone else reopens it automatically.
 - **Preferences → Appearance** offers eight palettes, light and dark modes, and an optional gradient for the workspace header and sidebar. Keep the administrator’s palette by selecting **Workspace default**. Appearance settings follow your account across devices.
 - The emoji picker is available for messages, thread replies, reactions, and your profile status. Search by name or aliases such as `:thumbsup:`, browse by category, or press ↓ to move from search into the results. Recent emoji and the selected skin tone are remembered in the browser.
 
 ### Notification delivery
 
-Activity works with the default install. Configure SMTP and Web Push on the server to deliver outside Chat.
+Activity works with the default install. Configure SMTP and Web Push on the server to deliver outside Super Simple Chat.
 
 Choose **Snooze notifications** in Activity to pause push notifications and email digests for a set time. Under **Preferences → Status & availability**, set a status that expires and select **Snooze notifications until my status clears**. Activity still collects unread items. Delivery resumes automatically when the snooze ends, or use **Resume notifications** in Activity to end it early.
 
 | Setting | Example or purpose |
 | --- | --- |
-| `CHAT_VAPID_KEY_FILE` | Path to a persistent P-256 private key in PEM format, readable only by the Chat service |
-| `CHAT_PUSH_SUBJECT` | Contact URI for your push sender, such as `mailto:admin@example.com` |
-| `CHAT_SMTP_URL` | `smtps://smtp.example.com:465` or `smtp://smtp.example.com:587` with mandatory STARTTLS |
-| `CHAT_MAIL_FROM` | Sender address accepted by your SMTP relay, such as `chat@example.com` |
-| `CHAT_SMTP_USER`, `CHAT_SMTP_PASSWORD` | SMTP credentials when required |
-| `CHAT_SMTP_CA_FILE` | PEM trust bundle for a private SMTP CA |
-| `CHAT_ZONEINFO_DIR` | Optional override for `/usr/share/zoneinfo` |
+| `SSC_VAPID_KEY_FILE` | Path to a persistent P-256 private key in PEM format, readable only by the Super Simple Chat service |
+| `SSC_PUSH_SUBJECT` | Contact URI for your push sender, such as `mailto:admin@example.com` |
+| `SSC_SMTP_URL` | `smtps://smtp.example.com:465` or `smtp://smtp.example.com:587` with mandatory STARTTLS |
+| `SSC_MAIL_FROM` | Sender address accepted by your SMTP relay, such as `chat@example.com` |
+| `SSC_SMTP_USER`, `SSC_SMTP_PASSWORD` | SMTP credentials when required |
+| `SSC_SMTP_CA_FILE` | PEM trust bundle for a private SMTP CA |
+| `SSC_ZONEINFO_DIR` | Optional override for `/usr/share/zoneinfo` |
 
 ```sh
-(umask 077 && chat push-keygen > chat-vapid.pem)
+(umask 077 && supersimplechat push-keygen > chat-vapid.pem)
 ```
 
-Keep the key stable across restarts. In Docker, mount it read-only at the configured path and give UID 65532 read access. On a systemd install, set the values in the existing Chat environment file and restart the service. For public deployments, set the HTTPS `BARE_ORIGIN` so email links open the right site.
+Keep the key stable across restarts. In Docker, mount it read-only at the configured path and give UID 65532 read access. On a systemd install, set the values in the existing Super Simple Chat environment file and restart the service. For public deployments, set the HTTPS `BARE_ORIGIN` so email links open the right site.
 
-From **Preferences → Notifications**, enable push on each device. On iOS and iPadOS, add Chat to the Home Screen first. Chat batches unread activity, waits briefly before sending, and delivers at most one push per device per 90 seconds after successful delivery. New Chat activity replaces the previous system notification. Browser settings and device Focus modes still apply. [Apple’s Home Screen Web Push requirements](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
+From **Preferences → Notifications**, enable push on each device. On iOS and iPadOS, add Super Simple Chat to the Home Screen first. Super Simple Chat batches unread activity, waits briefly before sending, and delivers at most one push per device per 90 seconds after successful delivery. New Super Simple Chat activity replaces the previous system notification. Browser settings and device Focus modes still apply. [Apple’s Home Screen Web Push requirements](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
 
 The daily digest is enabled by default when SMTP is configured. It sends when there is unread activity, at the selected local time and IANA timezone. The default is 09:00 in the detected timezone, falling back to UTC. Messages contain a themed HTML version and a plain-text alternative. Disable the digest or pause delivery in **Preferences → Notifications**.
 
@@ -261,7 +298,7 @@ In **Workspace settings → Apps → Manage bots**, create a bot, copy its token
 
 ```sh
 curl -fsS https://chat.example.com/api/v1/workspaces/1/channels/2/messages \
-  -H "Authorization: Bearer $CHAT_BOT_TOKEN" \
+  -H "Authorization: Bearer $SSC_BOT_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"text":"Build finished","nonce":"build-214"}'
 ```
@@ -270,12 +307,12 @@ Ids are numeric. The feed includes bot messages, so agents polling it should avo
 
 ### Slack-compatible apps and bots
 
-Point a self-hosted Slack SDK client at `https://chat.example.com/api/`, supply the Chat bot token, then grant the bot channel access in Chat. The proxy example above supplies the expected Origin for machine clients making credential-only API and webhook requests. For direct connections, send an `Origin` header matching the Chat URL.
+Point a self-hosted Slack SDK client at `https://chat.example.com/api/`, supply the Super Simple Chat bot token, then grant the bot channel access in Super Simple Chat. The proxy example above supplies the expected Origin for machine clients making credential-only API and webhook requests. For direct connections, send an `Origin` header matching the Super Simple Chat URL.
 
 ```js
 import { WebClient } from "@slack/web-api";
 
-const chat = new WebClient(process.env.CHAT_BOT_TOKEN, {
+const chat = new WebClient(process.env.SSC_BOT_TOKEN, {
   slackApiUrl: "https://chat.example.com/api/",
   headers: { Origin: "https://chat.example.com" },
 });
@@ -291,37 +328,37 @@ await chat.chat.postMessage({ channel: channels[0].id, text: "*Build complete*" 
 | Messages | `chat.postMessage`, `chat.update`, `chat.delete` |
 | Reactions | `reactions.add`, `reactions.remove` |
 
-Responses use Slack-style `ok`, `error`, string IDs, message timestamps, and pagination cursors. Use the IDs Chat returns. The API preserves submitted blocks and renders common text, fields, and links in Chat. Use a Chat bot token even if the client previously used a Slack token. Vendor-hosted apps such as GIPHY and Klipy require vendor support to install against Chat. [Slack SDK Web API reference](https://docs.slack.dev/tools/node-slack-sdk/web-api/)
+Responses use Slack-style `ok`, `error`, string IDs, message timestamps, and pagination cursors. Use the IDs Super Simple Chat returns. The API preserves submitted blocks and renders common text, fields, and links in Super Simple Chat. Use a Super Simple Chat bot token even if the client previously used a Slack token. Vendor-hosted apps such as GIPHY and Klipy require vendor support to install against Super Simple Chat. [Slack SDK Web API reference](https://docs.slack.dev/tools/node-slack-sdk/web-api/)
 
-From **Workspace settings → Apps → Add integration**, select **Slack-compatible message events** to receive signed message callbacks for a channel, or **Slack-compatible slash command** to register a command such as `/hello` with a public HTTPS endpoint. Configure the generated signing secret in your app. Slack-style callbacks use `X-Slack-Signature` and `X-Slack-Request-Timestamp`. A command can reply privately in the current tab or post with `response_type: "in_channel"`. Configure `BARE_ORIGIN` so Chat can generate a `response_url`, which accepts delayed in-channel replies for up to 30 minutes. [Slack request signing](https://docs.slack.dev/authentication/verifying-requests-from-slack/)
+From **Workspace settings → Apps → Add integration**, select **Slack-compatible message events** to receive signed message callbacks for a channel, or **Slack-compatible slash command** to register a command such as `/hello` with a public HTTPS endpoint. Configure the generated signing secret in your app. Slack-style callbacks use `X-Slack-Signature` and `X-Slack-Request-Timestamp`. A command can reply privately in the current tab or post with `response_type: "in_channel"`. Configure `BARE_ORIGIN` so Super Simple Chat can generate a `response_url`, which accepts delayed in-channel replies for up to 30 minutes. [Slack request signing](https://docs.slack.dev/authentication/verifying-requests-from-slack/)
 
 ### Webhooks
 
-Create integrations in **Workspace settings → Apps**. An inbound integration gives you a Slack-style webhook URL that accepts JSON and returns plain-text `ok` on success. The same credential works as a bearer token for `/hooks/messages`, which accepts an optional `nonce` for retry deduplication. Outbound webhooks use public HTTPS destinations. Verify `X-Chat-Signature` as HMAC-SHA256 of the exact request body and use `X-Chat-Delivery` to deduplicate deliveries. Set `CHAT_WEBHOOK_CA_FILE` to use a specific trust bundle.
+Create integrations in **Workspace settings → Apps**. An inbound integration gives you a Slack-style webhook URL that accepts JSON and returns plain-text `ok` on success. The same credential works as a bearer token for `/hooks/messages`, which accepts an optional `nonce` for retry deduplication. Outbound webhooks use public HTTPS destinations. Verify `X-Chat-Signature` as HMAC-SHA256 of the exact request body and use `X-Chat-Delivery` to deduplicate deliveries. Set `SSC_WEBHOOK_CA_FILE` to use a specific trust bundle.
 
 ## Performance
 
-Chat uses one server process with eight request workers and dedicated workers for maintenance, live updates, and link metadata. Directory, permission, channel, group, and per-seat storage tables fetch up to 40 rows per page. Conversation details return six member previews and a count. Workspace refreshes carry conversation summaries and omit the full member directory.
+Super Simple Chat uses one server process with eight request workers and dedicated workers for maintenance, live updates, and link metadata. Directory, permission, channel, group, and per-seat storage tables fetch up to 40 rows per page. Conversation details return six member previews and a count. Workspace refreshes carry conversation summaries and omit the full member directory.
 
-Visible tabs receive conversation, active call, scheduled message, and unread activity updates over an authenticated WebSocket. Chat fetches HTML fragments when their versions change. Reconnecting catches up from committed state, and a short WebSocket keepalive keeps idle connections open. If a proxy blocks the upgrade, Chat checks for changes over HTTP every 10 seconds while retrying the connection. Profile and presence data refresh about every 45 seconds while the tab is visible. If you use a reverse proxy, allow WebSocket upgrades on `/w/*/live`. The included Caddy configuration handles them.
+Visible tabs receive conversation, active call, scheduled message, and unread activity updates over an authenticated WebSocket. Super Simple Chat fetches HTML fragments when their versions change. Reconnecting catches up from committed state, and a short WebSocket keepalive keeps idle connections open. If a proxy blocks the upgrade, Super Simple Chat checks for changes over HTTP every 10 seconds while retrying the connection. Profile and presence data refresh about every 45 seconds while the tab is visible. If you use a reverse proxy, allow WebSocket upgrades on `/w/*/live`. The included Caddy configuration handles them.
 
-Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The WebRTC module loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
+Super Simple Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The bundled Videocalls SDK loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The v0.5.2 server used 19.1 MiB RSS after initial owner setup and peaked at 36.5 MiB. An idle HTTP fallback check took 83 ms at p95 with an empty response body. A full workspace snapshot took 148 ms at p95 and returned 2,313 bytes in this fixture.
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The rebranded server used 19.2 MiB RSS after initial owner setup and peaked at 36.0 MiB. An idle HTTP fallback check took 93 ms at p95 with an empty response body. A full workspace snapshot took 160 ms at p95 and returned 2,327 bytes in this fixture.
 
-Directory, permissions, and group roster HTML pages took 90, 89, and 87 ms at p95. A group roster search for a teammate near the end of the roster took 259 ms at p95. The timeline, indexed mention picker, and selective message search took 101, 85, and 91 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Directory, permissions, and group roster HTML pages took 93, 93, and 87 ms at p95. A group roster search for a teammate near the end of the roster took 271 ms at p95. The timeline, indexed mention picker, and selective message search took 107, 90, and 97 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
 ```
 
-The write benchmark sent concurrent `@all` messages to 128 members in a busy workspace while sending 40 messages and measuring WebSocket delivery in a quiet workspace. Both had 10,000 historical messages. The two dedicated Chat processes ran on the same Linux host as the shared configuration. Each run uses an independent SQLite writer-lock probe in the quiet workspace's database. [Write benchmark results](docs/write-benchmark.json)
+The write benchmark sent concurrent `@all` messages to 128 members in a busy workspace while sending 40 messages and measuring WebSocket delivery in a quiet workspace. Both had 10,000 historical messages. The two dedicated Super Simple Chat processes ran on the same Linux host as the shared configuration. Each run uses an independent SQLite writer-lock probe in the quiet workspace's database. [Write benchmark results](docs/write-benchmark.json)
 
 | Quiet workspace p95 | Shared, idle | Shared, busy neighbor | Dedicated, busy neighbor |
 | --- | ---: | ---: | ---: |
-| Send response | 11 ms | 240 ms | 11 ms |
-| Writer lock probe | 0.09 ms | 430 ms | 0.51 ms |
-| Send to WebSocket update | 210 ms | 409 ms | 210 ms |
+| Send response | 11 ms | 543 ms | 11 ms |
+| Writer lock probe | 0.12 ms | 229 ms | 0.47 ms |
+| Send to WebSocket update | 210 ms | 607 ms | 210 ms |
 
 ```sh
 uv run --no-project --with websockets python tests/write_benchmark.py
@@ -329,7 +366,7 @@ uv run --no-project --with websockets python tests/write_benchmark.py
 
 ## Build and test
 
-On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Chat uses the [bare framework revision with Alpine CSP support](https://github.com/mattmezza/bare/tree/e19a30915ee937e39eaf66e78021f151d43d9514). Clone it beside Chat and check out that revision, or set `BARE_HOME`.
+On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses the [bare framework revision with Alpine CSP support](https://github.com/mattmezza/bare/tree/e19a30915ee937e39eaf66e78021f151d43d9514). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
 
 ```sh
 make -j4 test
@@ -338,7 +375,7 @@ make demo
 
 The demo runs in a separate seeded database. Open [the local demo](http://127.0.0.1:8080/) as Maya Chen, the workspace owner. To try the member view, open [local sign-in](http://127.0.0.1:8080/login) in a private window and select **Try the demo as a workspace member**. This signs you in as Olivia Rhye without a password. The shortcut is available only in local demo mode. To test member access in your own workspace, send an invitation with the **Member** role from **Workspace settings → Permissions**.
 
-Stop the demo and run `make run` for a fresh workspace. For hot reload with `bare dev`, apply migrations first and set `CHAT_BLOB_DIR` to an available local directory.
+Stop the demo and run `make run` for a fresh workspace. For hot reload with `bare dev`, apply migrations first and set `SSC_BLOB_DIR` to an available local directory.
 
 ```sh
 python3 tests/http_flows.py
@@ -353,10 +390,10 @@ python3 tests/oidc_flow.py
 python3 tests/outbound_flow.py
 ```
 
-The S3, SSO, and outbound webhook tests use disposable services in Docker. To verify native screen capture on Linux, run `CHAT_NATIVE_SCREEN=1 xvfb-run -a npm run test:browser`.
+The S3, SSO, and outbound webhook tests use disposable services in Docker. Set `SSC_TEST_VIDEOCALLS=/path/to/videocalls` for the browser suite to run multi-user call tests against a disposable local media service. Set `SSC_TEST_CALLS_ONLY=1` to run the call scenarios on their own. To verify native screen capture on Linux, run `CHAT_NATIVE_SCREEN=1 xvfb-run -a npm run test:browser`.
 
 ## Release
 
-With signed commits pushed to `main` and `gh` authenticated, run `make release name=v0.5.2`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/chat:<tag>`.
+With signed commits pushed to `main` and `gh` authenticated, run `make release name=vX.Y.Z`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/supersimplechat:<tag>`.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)

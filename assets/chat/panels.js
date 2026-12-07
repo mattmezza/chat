@@ -573,7 +573,7 @@ export function createPanels(ui) {
       const version = viewVersion();
       const result = await api(base, { action, ...data });
       if (version === viewVersion()) await bots(result.id, after, { history: action === "create" });
-      if (result.token) secret("Bot token", "Copy this token now. Chat only stores its hash.", "Bot bearer token", result.token);
+      if (result.token) secret("Bot token", "Copy this token now. Super Simple Chat only stores its hash.", "Bot bearer token", result.token);
     }
     panel.onclick = async (event) => {
       const btn = event.target.closest("[data-bot-select],[data-bot-action],[data-bot-after]");
@@ -706,7 +706,7 @@ export function createPanels(ui) {
           "Send a JSON message to this URL. Copy it now so you can configure your app.",
           "Incoming webhook URL", `${location.origin}/hooks/slack/${result.token}`);
         else secret("Integration created", kind.startsWith("slack-")
-          ? "Use this signing secret with your Slack SDK to verify requests from Chat."
+          ? "Use this signing secret with your Slack SDK to verify requests from Super Simple Chat."
           : "Use this signing secret to verify the X-Chat-Signature header on outbound requests.",
           "Signing secret", result.token);
         return false;

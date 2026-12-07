@@ -1,14 +1,10 @@
+import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-v0.1.0.js";
+
 export function createMeeting(ui) {
   const { api, path, upload, toast, icon, esc, avatar, getState, refresh } = ui;
   const modal = document.querySelector("#meeting");
   const root = document.querySelector("#meeting-body");
   const $ = (name) => root.querySelector(name);
-  const ids = () =>
-    Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
-      n.toString(16).padStart(2, "0"),
-    ).join("");
-  const hex = (input) =>
-    typeof input === "string" && /^[a-f0-9]{32}$/.test(input);
   let call = null;
 
   const action = (name, label, i, kind = "secondary") =>
@@ -29,7 +25,7 @@ export function createMeeting(ui) {
     const who = [...call.recorders].map((peer) =>
       peer === call.peer
         ? "You"
-        : call.links.get(peer)?.user.name || "A participant",
+        : call.people.get(peer)?.name || "A participant",
     );
     const output = $("#recording-status");
     if (output) {
@@ -40,15 +36,17 @@ export function createMeeting(ui) {
   function markup(current) {
     const state = getState();
     const channel = state.data.channels.find((c) => c.id === current.channel);
-    root.innerHTML = `<header class="dialog-head"><div><h2>${esc(channel?.name || "Chat meeting")}</h2>
+    root.innerHTML = `<header class="dialog-head"><div><h2>${esc(channel?.name || "Super Simple Chat call")}</h2>
             <span class="meeting-status" id="meeting-status">${current.mode === "voice" ? "Voice meeting" : "Video meeting"}</span>
             <span class="meeting-status recording" id="recording-status" role="status" hidden></span></div></header>
             <div class="meeting-stage"><div class="screen-stage"><video id="screen-video" autoplay playsinline muted></video><canvas id="screen-canvas"></canvas></div>
             <div class="video-grid" id="video-grid"></div></div><footer class="meeting-actions">
             ${action("mic", "Mute", "mic")}${action("camera", "Camera", "video")}${action("screen", "Share screen", "monitor-up")}
+            ${action("play", "Enable call audio", "mic")}
             ${action("draw", "Annotate", "pen-line")}${action("clear", "Clear marks", "eraser")}${action("record", "Record", "circle-dot")}
             ${action("leave", "Leave", "phone-off", "danger-button")}
-            ${current.host === state.data.me.id || state.canManageChannel ? action("end", "End for everyone", "phone-off", "danger-button") : ""}</footer>`;
+            ${current.canEnd ? action("end", "End for everyone", "phone-off", "danger-button") : ""}</footer>`;
+    $("[data-call=play]").hidden = true;
     $("[data-call=draw]").hidden = true;
     $("[data-call=clear]").hidden = true;
     modal.showModal();
@@ -64,411 +62,268 @@ export function createMeeting(ui) {
   }
   function playable(element, stream) {
     if (element.srcObject !== stream) element.srcObject = stream;
-    element.play().catch(() => {});
+    element.play().catch(error => {
+      const prompt = $("[data-call=play]");
+      if (prompt && error.name === "NotAllowedError" && element.isConnected && !element.muted)
+        prompt.hidden = false;
+    });
   }
-  function micCameraState(current) {
-    const audio = current.local.getAudioTracks()[0],
-      video = current.local.getVideoTracks()[0];
-    label(
-      "mic",
-      audio?.enabled ? "Mute" : "Unmute",
-      audio?.enabled ? "mic" : "mic-off",
-      audio?.enabled,
-    );
-    label(
-      "camera",
-      video?.enabled ? "Camera off" : "Camera on",
-      video?.enabled ? "video" : "video-off",
-      video?.enabled,
-    );
-    const preview = current.self.querySelector("video");
-    preview.hidden = !video?.enabled;
-    if (video?.enabled) playable(preview, current.local);
-    reportMedia(current);
-  }
-  const reportMedia = (current, target = "*") =>
-    signal(current, "media", target, {
-      audio: !!current.local.getAudioTracks()[0]?.enabled,
-      camera: !!current.local.getVideoTracks()[0]?.enabled,
-      screen: current.screen.getVideoTracks().length > 0,
-      recording: current.recorders.has(current.peer),
-    }).catch(() => {});
-
-  async function acquire(current, kind) {
-    if (!navigator.mediaDevices?.getUserMedia)
-      throw Error("Media devices require HTTPS or localhost.");
-    const tracks = await navigator.mediaDevices.getUserMedia(
-      kind === "all" ? { audio: true, video: true } : { [kind]: true },
-    );
-    if (current !== call) {
-      tracks.getTracks().forEach((track) => track.stop());
-      return;
-    }
-    for (const track of tracks.getTracks()) {
-      current.local.addTrack(track);
-      track.onended = () => {
-        current.local.removeTrack(track);
-        if (call === current) micCameraState(current);
-      };
-      for (const link of current.links.values()) {
-        const slot = link.pc
-          .getTransceivers()
-          .find(
-            (transceiver, index) => index === (track.kind === "audio" ? 0 : 1),
-          );
-        if (slot) await slot.sender.replaceTrack(track);
-      }
-    }
-    micCameraState(current);
-    addRecordingAudio(current, current.peer, current.local);
-  }
-
-  async function connect(intent, mode, room) {
+  async function connect(intent, mode, roomId) {
     if (call) {
       toast("Leave the current meeting first.");
       return;
     }
-    if (!("RTCPeerConnection" in window))
-      throw Error("This browser does not support WebRTC meetings.");
-    const state = getState(),
-      peer = ids(),
-      channel = state.channel,
-      ws = state.workspace;
-    const origin = path(channel, ws) + "/meeting/";
-    const response = await api(origin + intent, { mode, room, peer });
+    if (!preflight().webrtc) throw Error("This browser does not support WebRTC calls.");
+    const state = getState();
+    const channel = state.channel, ws = state.workspace;
     const current = {
-      ...response,
-      peer,
+      room: roomId,
       channel,
       ws,
-      origin,
-      local: new MediaStream(),
-      screen: new MediaStream(),
+      origin: path(channel, ws) + "/meeting/",
+      mode,
+      uploadLimit: getState().data.upload_max || 32 * 1024 * 1024,
+      canEnd: false,
+      abort: new AbortController(),
       links: new Map(),
-      screens: new Map(),
+      people: new Map(),
       strokes: new Map(),
       recorders: new Set(),
-      drawing: false,
-      cursor: response.cursor,
-      rec: null,
-      timer: null,
-      stopped: false,
-      audio: null,
-      activeScreen: "",
+      cursor: 0,
     };
     call = current;
-    markup(current);
-    current.self = tile(peer, state.data.me, true);
-    micCameraState(current);
-    poll(current).catch(() => {});
+    const signal = current.abort.signal;
     try {
-      await acquire(current, current.mode === "video" ? "all" : "audio");
-    } catch {
-      if (current !== call) return;
-      if (current.mode === "video") {
-        try {
-          await acquire(current, "audio");
-          status("Camera unavailable. You can still use voice.");
-        } catch {
-          status(
-            "Media access is off. You can listen or enable devices below.",
-          );
+      if (intent === "start") {
+        const created = await api(current.origin + "start", { mode }, { signal });
+        current.room = created.room;
+        refresh().catch(() => {});
+      }
+      async function credentials() {
+        return api(current.origin + "join", { room: current.room }, { signal });
+      }
+      const info = await api(current.origin + "info?room=" + current.room, undefined, { signal });
+      current.mode = info.mode;
+      current.peer = "u" + state.data.me.id;
+      current.canEnd = info.can_end;
+      markup(current);
+      current.self = tile(current.peer, state.data.me, true);
+      status("Connecting…");
+      let notice;
+      try {
+        current.capture = await preview({ microphone: true, camera: current.mode === "video" });
+      } catch {
+        if (signal.aborted) return;
+        if (current.mode === "video") {
+          try {
+            current.capture = await preview({ microphone: true, camera: false });
+            notice = "Camera unavailable. You can still use voice.";
+          } catch {}
         }
-      } else status("Microphone access is off. You can still listen.");
+        current.capture ??= new MediaStream();
+        notice ??= "Media access is off. You can listen or enable devices below.";
+      }
+      if (signal.aborted) {
+        current.capture.getTracks().forEach(track => track.stop());
+        return;
+      }
+      const sdk = createVideocalls({ getJoinCredentials: credentials });
+      current.sdk = await sdk.join({ callId: current.room, stream: current.capture });
+      if (signal.aborted) {
+        current.sdk.leave();
+        return;
+      }
+      current.local = current.sdk.localStream;
+      const listen = { signal };
+      current.sdk.addEventListener("participants", () => {
+        syncMedia(current);
+        fetchEvents(current);
+      }, listen);
+      for (const event of ["track", "tracks-cleared", "screen", "local-track"]) {
+        current.sdk.addEventListener(event, () => syncMedia(current), listen);
+      }
+      current.sdk.addEventListener("status", () => {
+        if (current.sdk.status === "left") {
+          toast("The call has ended.");
+          finish(current, false);
+        } else syncMedia(current);
+      }, listen);
+      current.sdk.addEventListener("error", ({ detail }) => {
+        status(detail.message);
+      }, listen);
+      document.addEventListener("visibilitychange", () => reportTiles(current), listen);
+      window.addEventListener("resize", () => reportTiles(current), listen);
+      syncMedia(current);
+      eventSocket(current);
+      fetchEvents(current);
+      if (notice) status(notice);
+    } catch (reason) {
+      if (signal.aborted) return;
+      await finish(current, false);
+      throw reason;
     }
-    refresh().catch(() => {});
   }
 
-  const slots = (link) => link.pc.getTransceivers();
-  function replacement(current, link) {
-    const tracks = [
-      current.local.getAudioTracks()[0],
-      current.local.getVideoTracks()[0],
-      current.screen.getVideoTracks()[0],
-    ];
-    return Promise.all(
-      slots(link).map((slot, index) =>
-        slot.sender.replaceTrack(tracks[index] || null),
-      ),
-    );
-  }
-  async function signal(current, kind, target, payload) {
-    if (current.stopped) return;
-    await api(current.origin + "signal", {
-      room: current.room,
-      peer: current.peer,
-      kind,
-      target,
-      payload,
+  const sendEvent = (current, kind, payload) =>
+    api(current.origin + "event", { room: current.room, kind, payload }, { signal: current.abort.signal });
+
+  function eventSocket(current) {
+    if (current.abort.signal.aborted) return;
+    const url = new URL(`/w/${current.ws}/live`, location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("meeting", current.room);
+    const socket = new WebSocket(url);
+    current.socket = socket;
+    let waiting;
+    const ping = setInterval(() => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      socket.send("ping");
+      waiting = setTimeout(() => socket.close(), 8000);
+    }, 20000);
+    socket.addEventListener("message", ({ data }) => {
+      if (current.abort.signal.aborted) return;
+      current.retryDelay = 0;
+      clearTimeout(waiting);
+      if (data === "pong") return;
+      const message = JSON.parse(data);
+      if (message.ended) {
+        toast("The call has ended or your access has changed.");
+        finish(current, false);
+      } else if (message.events > current.cursor) fetchEvents(current);
+    });
+    socket.addEventListener("close", () => {
+      clearTimeout(waiting);
+      clearInterval(ping);
+      if (current.abort.signal.aborted) return;
+      fetchEvents(current);
+      current.retryDelay = Math.min((current.retryDelay || 500) * 2, 15000);
+      current.retry = setTimeout(() => eventSocket(current), current.retryDelay);
     });
   }
-  function syncVisibility(link) {
-    const video = link.node.querySelector("video");
-    video.hidden = !(
-      link.camera && link.stream.getVideoTracks().some((track) => !track.muted)
-    );
-    /* The video element also carries the audio track. Keep it playing when hidden. */
-    playable(video, link.stream);
-  }
-  function linkPeer(current, user) {
-    if (current.links.has(user.peer)) return current.links.get(user.peer);
-    if (!hex(user.peer) || current.stopped) return null;
-    const pc = new RTCPeerConnection({ iceServers: current.ice || [] });
-    const dial = current.peer < user.peer;
-    const node = tile(user.peer, user, false);
-    const link = {
-      user,
-      node,
-      pc,
-      dial,
-      stream: new MediaStream(),
-      screen: new MediaStream(),
-      camera: true,
-      candidates: [],
-      signalQueue: Promise.resolve(),
-    };
-    current.links.set(user.peer, link);
-    if (dial) {
-      pc.addTransceiver("audio", { direction: "sendrecv" });
-      pc.addTransceiver("video", { direction: "sendrecv" });
-      pc.addTransceiver("video", { direction: "sendrecv" });
-    }
-    pc.ontrack = (event) => {
-      const index = slots(link).indexOf(event.transceiver),
-        track = event.track;
-      if (index === 2) {
-        link.screen.addTrack(track);
-        track.onunmute = () => updateScreens(current);
-        track.onmute = () => updateScreens(current);
-      } else {
-        link.stream.addTrack(track);
-        track.onunmute = () => syncVisibility(link);
-        track.onmute = () => syncVisibility(link);
-        syncVisibility(link);
-        addRecordingAudio(current, user.peer, link.stream);
-      }
-    };
-    pc.onicecandidate = (event) => {
-      if (event.candidate)
-        signal(current, "candidate", user.peer, event.candidate.toJSON()).catch(
-          () => {},
-        );
-    };
-    pc.onconnectionstatechange = () => {
-      node.dataset.connection = pc.connectionState;
-      if (pc.connectionState === "failed" && dial)
-        dialPeer(current, link, true).catch(() => {});
-      if (pc.connectionState === "connected")
-        status(current.mode === "voice" ? "Voice meeting" : "Video meeting");
-    };
-    if (dial) dialPeer(current, link, false).catch(() => {});
-    reportMedia(current);
-    return link;
-  }
-  async function dialPeer(current, link, restart) {
-    if (link.pc.signalingState !== "stable" || link.offering || current.stopped)
+
+  async function fetchEvents(current) {
+    if (current.abort.signal.aborted) return;
+    if (current.fetching) {
+      current.fetchAgain = true;
       return;
-    link.offering = true;
+    }
+    current.fetching = true;
     try {
-      await replacement(current, link);
-      await link.pc.setLocalDescription(
-        await link.pc.createOffer({ iceRestart: restart }),
-      );
-      await signal(
-        current,
-        "description",
-        link.user.peer,
-        link.pc.localDescription.toJSON(),
-      );
-    } finally {
-      link.offering = false;
-    }
-  }
-  async function acceptSignal(current, link, kind, data) {
-    if (kind === "candidate") {
-      if (!link.pc.remoteDescription) link.candidates.push(data);
-      else await link.pc.addIceCandidate(data);
-      return;
-    }
-    if (kind !== "description") return;
-    if (
-      (link.dial && data.type !== "answer") ||
-      (!link.dial && data.type !== "offer")
-    )
-      return;
-    await link.pc.setRemoteDescription(data);
-    for (const candidate of link.candidates.splice(0))
-      await link.pc.addIceCandidate(candidate).catch(() => {});
-    if (data.type === "offer") {
-      for (const slot of slots(link)) slot.direction = "sendrecv";
-      await replacement(current, link);
-      await link.pc.setLocalDescription(await link.pc.createAnswer());
-      await signal(
-        current,
-        "description",
-        link.user.peer,
-        link.pc.localDescription.toJSON(),
-      );
-    }
-  }
-  function dropPeer(current, id) {
-    const link = current.links.get(id);
-    if (!link) return;
-    link.pc.close();
-    link.node.remove();
-    current.links.delete(id);
-    current.screens.delete(id);
-    current.recorders.delete(id);
-    current.audio?.sources.get(id)?.disconnect();
-    current.audio?.sources.delete(id);
-    recordingStatus(current);
-    updateScreens(current);
-  }
-  async function poll(current) {
-    if (current !== call || current.stopped) return;
-    try {
-      const suffix = new URLSearchParams({
-        room: current.room,
-        peer: current.peer,
-        after: current.cursor,
-      });
-      const result = await api(current.origin + "poll?" + suffix);
-      if (current !== call || current.stopped) return;
-      if (!result.active) {
-        toast("The meeting ended.");
-        await finish(current, false);
-        return;
-      }
-      const peers = new Set(result.peers.map((user) => user.peer));
-      for (const user of result.peers) linkPeer(current, user);
-      for (const key of current.links.keys())
-        if (!peers.has(key)) dropPeer(current, key);
-      for (const event of result.signals) {
-        current.cursor = Math.max(current.cursor, event.id);
-        handleSignal(current, event);
-      }
+      do {
+        current.fetchAgain = false;
+        const result = await api(current.origin + `events?room=${current.room}&after=${current.cursor}`, undefined,
+          { signal: current.abort.signal });
+        if (current.abort.signal.aborted) return;
+        current.people = new Map(result.people.map(person => [person.peer, person]));
+        current.recorders = new Set(result.people.filter(person => person.recording).map(person => person.peer));
+        for (const event of result.events) {
+          current.cursor = event.id;
+          if (event.sender === current.peer || event.kind === "recording") continue;
+          const payload = JSON.parse(event.payload);
+          if (event.kind === "stroke") retainStroke(current, payload.screen, payload.points);
+          else if (event.kind === "clear") {
+            current.strokes.set(payload.screen, []);
+            redraw(current);
+          }
+        }
+        syncMedia(current);
+        current.fetchAgain ||= result.events.length === 200;
+      } while (current.fetchAgain);
     } catch (reason) {
-      if (reason.status === 404 || reason.status === 403) {
-        toast("Meeting access ended.");
-        await finish(current, false);
-        return;
+      if (!current.abort.signal.aborted && [401, 403, 404, 409].includes(reason.status)) {
+        toast("The call has ended or your access has changed.");
+        finish(current, false);
       }
-      status("Reconnecting…");
-    }
-    if (current === call && !current.stopped)
-      current.timer = setTimeout(() => poll(current), 530);
-  }
-  function handleSignal(current, event) {
-    let payload;
-    try {
-      payload = JSON.parse(event.payload);
-    } catch {
-      return;
-    }
-    if (!payload || typeof payload !== "object") return;
-    const link = current.links.get(event.sender);
-    if (!link) return;
-    if (event.kind === "description" || event.kind === "candidate") {
-      link.signalQueue = link.signalQueue
-        .then(() => acceptSignal(current, link, event.kind, payload))
-        .catch(() => {});
-    } else if (event.kind === "media") {
-      const was = link.camera;
-      link.camera = !!payload.camera;
-      if (was !== link.camera) syncVisibility(link);
-      if (payload.recording) current.recorders.add(event.sender);
-      else current.recorders.delete(event.sender);
-      setSharing(current, event.sender, !!payload.screen);
-      recordingStatus(current);
-    } else if (event.kind === "screen")
-      setSharing(current, event.sender, !!payload.active);
-    else if (event.kind === "recording") {
-      payload.active
-        ? current.recorders.add(event.sender)
-        : current.recorders.delete(event.sender);
-      recordingStatus(current);
-    } else if (event.kind === "stroke" && hex(payload.screen)) {
-      if (
-        !Array.isArray(payload.points) ||
-        payload.points.length !== 4 ||
-        !payload.points.every(
-          (point) =>
-            typeof point === "number" &&
-            Number.isFinite(point) &&
-            point >= 0 &&
-            point <= 1,
-        )
-      )
-        return;
-      retainStroke(current, payload.screen, payload.points);
-    } else if (event.kind === "clear" && hex(payload.screen)) {
-      current.strokes.set(payload.screen, []);
-      redraw(current);
+    } finally {
+      current.fetching = false;
     }
   }
-  function setSharing(current, peer, on) {
-    if (on) current.screens.set(peer, true);
-    else current.screens.delete(peer);
-    updateScreens(current);
+
+  function reportTiles(current) {
+    current.sdk.setVisibleTiles([...current.links].map(([participantId, link]) =>
+      ({ participantId, height: link.node.clientHeight || 200 })), { hidden: document.hidden });
   }
-  function updateScreens(current) {
-    if (current !== call || current.stopped) return;
-    const selected = [...current.screens.keys()].sort()[0];
-    const stream =
-      selected === current.peer
-        ? current.screen
-        : current.links.get(selected)?.screen;
-    const active = !!selected;
-    const existing = current.activeScreen;
-    current.activeScreen = selected || "";
-    const stage = $(".meeting-stage"),
-      video = $("#screen-video");
-    stage.classList.toggle("sharing", active);
-    $("[data-call=draw]").hidden = !active;
-    $("[data-call=clear]").hidden = !active;
-    if (stream?.getVideoTracks().length) playable(video, stream);
-    else video.srcObject = null;
-    if (existing !== selected) redraw(current);
-  }
-  async function share(current) {
-    if (current.screen.getVideoTracks().length) return stopSharing(current);
-    if (!navigator.mediaDevices?.getDisplayMedia)
-      throw Error("Screen sharing is unavailable in this browser.");
-    const capture = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: 15 },
-      audio: false,
-    });
-    if (current !== call || current.stopped) {
-      capture.getTracks().forEach((track) => track.stop());
-      return;
+
+  function syncMedia(current) {
+    if (current.abort.signal.aborted) return;
+    const room = current.sdk;
+    const connected = room.status === "connected";
+    status(connected ? current.mode === "voice" ? "Voice meeting" : "Video meeting" :
+      room.status === "failed" ? "Connection lost. Leave and rejoin to retry." : "Reconnecting…");
+    const mic = current.local.getAudioTracks().some(track => track.enabled && track.readyState === "live");
+    const camera = current.local.getVideoTracks().some(track => track.enabled && track.readyState === "live");
+    label("mic", mic ? "Mute" : "Unmute", mic ? "mic" : "mic-off", mic);
+    label("camera", camera ? "Camera off" : "Camera on", camera ? "video" : "video-off", camera);
+    const self = current.self.querySelector("video");
+    self.hidden = !camera;
+    if (camera) playable(self, current.local);
+    addRecordingAudio(current, current.peer, current.local);
+    let screen = room.screenStream?.getVideoTracks().length ? { id: current.peer, track: room.screenStream.getVideoTracks()[0] } : null;
+    const tracks = new Map();
+    for (const [mid, mapping] of room.subscriptions) {
+      const track = room.remoteTracks.get(mid);
+      if (!track || track.readyState !== "live") continue;
+      if (mapping.kind === "screen") screen ??= { id: mapping.participantId, track };
+      else {
+        if (!tracks.has(mapping.participantId)) tracks.set(mapping.participantId, []);
+        tracks.get(mapping.participantId).push(track);
+      }
     }
-    const track = capture.getVideoTracks()[0];
-    current.screen.addTrack(track);
-    track.onended = () => stopSharing(current).catch(() => {});
-    current.strokes.set(current.peer, []);
-    await Promise.all(
-      [...current.links.values()].map((link) =>
-        slots(link)[2]?.sender.replaceTrack(track),
-      ),
-    );
-    setSharing(current, current.peer, true);
-    label("screen", "Stop sharing", "monitor", true);
-    await signal(current, "screen", "*", { active: true });
-  }
-  async function stopSharing(current) {
-    for (const track of current.screen.getTracks()) {
-      current.screen.removeTrack(track);
-      track.stop();
+    let tilesChanged = false;
+    for (const [id, member] of room.participants) {
+      if (id === current.peer) continue;
+      const user = current.people.get(id);
+      const name = user?.name || "Participant";
+      let link = current.links.get(id);
+      if (!link || link.name !== name) {
+        link?.node.remove();
+        link = { node: tile(id, user || { name, initials: "?", color: "lavender" }, false), name, stream: new MediaStream() };
+        current.links.set(id, link);
+        tilesChanged = true;
+        if (current.canEnd && user) {
+          const remove = document.createElement("button");
+          remove.className = "icon-button meeting-remove";
+          remove.type = "button";
+          remove.dataset.call = "remove";
+          remove.dataset.user = user.id;
+          remove.textContent = "Remove";
+          remove.setAttribute("aria-label", `Remove ${name} from call`);
+          link.node.append(remove);
+        }
+      }
+      const media = tracks.get(id) || [];
+      for (const track of link.stream.getTracks()) if (!media.includes(track)) link.stream.removeTrack(track);
+      for (const track of media) if (!link.stream.getTracks().includes(track)) link.stream.addTrack(track);
+      link.node.dataset.connection = connected && member.connected ? "connected" : room.status;
+      const video = link.node.querySelector("video");
+      video.hidden = !member.camera || !link.stream.getVideoTracks().length;
+      if (link.stream.getTracks().length) playable(video, link.stream);
+      addRecordingAudio(current, id, link.stream);
     }
-    if (current !== call || current.stopped) return;
-    await Promise.all(
-      [...current.links.values()].map((link) =>
-        slots(link)[2]?.sender.replaceTrack(null),
-      ),
-    );
-    setSharing(current, current.peer, false);
-    label("screen", "Share screen", "monitor-up", false);
-    await signal(current, "screen", "*", { active: false });
+    for (const [id, link] of current.links) {
+      if (room.participants.has(id)) continue;
+      link.node.remove();
+      current.links.delete(id);
+      current.strokes.delete(id);
+      current.recorders.delete(id);
+      current.audio?.sources.get(id)?.disconnect();
+      current.audio?.sources.delete(id);
+      tilesChanged = true;
+    }
+    if (tilesChanged) reportTiles(current);
+    const video = $("#screen-video");
+    if (screen?.track !== current.screenTrack) {
+      current.screenTrack = screen?.track;
+      if (screen) playable(video, new MediaStream([screen.track]));
+      else video.srcObject = null;
+    }
+    current.activeScreen = screen?.id;
+    $(".meeting-stage").classList.toggle("sharing", !!screen);
+    $("[data-call=draw]").hidden = $("[data-call=clear]").hidden = !screen;
+    label("screen", room.screenStream ? "Stop sharing" : "Share screen",
+      room.screenStream ? "monitor" : "monitor-up", !!room.screenStream);
+    redraw(current);
+    recordingStatus(current);
   }
   function redraw(current) {
     if (current !== call || !current.activeScreen) return;
@@ -537,19 +392,21 @@ export function createMeeting(ui) {
         screen = current.activeScreen;
       previous = next;
       retainStroke(current, screen, points);
-      signal(current, "stroke", "*", { screen, points }).catch(() => {});
+      sendEvent(current, "stroke", { screen, points }).catch(() => {});
     };
     canvas.onpointerup = canvas.onpointercancel = () => {
       previous = null;
     };
   }
   function addRecordingAudio(current, peer, stream) {
-    if (!current.audio || !stream.getAudioTracks().length) return;
+    if (!current.audio) return;
     const rec = current.audio;
     const track = stream.getAudioTracks()[0];
     if (rec.sources.get(peer)?.mediaStream.getAudioTracks()[0] === track)
       return;
     rec.sources.get(peer)?.disconnect();
+    rec.sources.delete(peer);
+    if (!track) return;
     const source = rec.context.createMediaStreamSource(
       new MediaStream([track]),
     );
@@ -645,7 +502,7 @@ export function createMeeting(ui) {
           buffers.push(data);
           bytes += data.size;
         }
-        if (bytes >= 29 * 1024 * 1024 && recorder.state === "recording")
+        if (bytes >= Math.max(1, current.uploadLimit - 256 * 1024) && recorder.state === "recording")
           recorder.stop();
       };
       recorder.onstop = async () => {
@@ -657,7 +514,7 @@ export function createMeeting(ui) {
         if (current === call) {
           label("record", "Record", "circle-dot", false);
           recordingStatus(current);
-          signal(current, "recording", "*", { active: false }).catch(() => {});
+          sendEvent(current, "recording", { active: false }).catch(() => {});
         }
         const recording = new Blob(buffers, {
           type: recorder.mimeType || "video/webm",
@@ -697,30 +554,31 @@ export function createMeeting(ui) {
     current.recorders.add(current.peer);
     recordingStatus(current);
     label("record", "Stop recording", "circle-dot", true);
-    signal(current, "recording", "*", { active: true }).catch(() => {});
+    sendEvent(current, "recording", { active: true }).catch(() => {});
   }
   async function finish(current, notify = true, end = false) {
-    if (!current || current.stopped) return;
-    if (notify) {
+    if (!current || current.abort.signal.aborted || current.finishing) return;
+    current.finishing = true;
+    if (notify && end) {
       try {
-        await api(current.origin + (end ? "end" : "leave"), {
-          room: current.room,
-          peer: current.peer,
-        });
+        await api(current.origin + "end", { room: current.room });
       } catch (reason) {
-        if (end) throw reason;
+        current.finishing = false;
+        throw reason;
       }
     }
-    current.stopped = true;
-    clearTimeout(current.timer);
+    if (current.rec && !end)
+      await sendEvent(current, "recording", { active: false }).catch(() => {});
+    current.abort.abort();
+    clearTimeout(current.retry);
+    current.socket?.close();
     const recording = current.rec;
     if (recording?.recorder.state === "recording") recording.recorder.stop();
-    for (const link of current.links.values()) link.pc.close();
-    current.local.getTracks().forEach((track) => track.stop());
-    current.screen.getTracks().forEach((track) => track.stop());
+    current.sdk?.leave();
+    current.capture?.getTracks().forEach(track => track.stop());
     if (call === current) {
       call = null;
-      modal.close();
+      if (modal.open) modal.close();
     }
     if (recording) await recording.finished;
     if (!call) root.replaceChildren();
@@ -732,17 +590,32 @@ export function createMeeting(ui) {
     if (!button || !current) return;
     const command = button.dataset.call;
     try {
-      if (command === "mic" || command === "camera") {
-        const kind = command === "mic" ? "audio" : "video";
-        const track = current.local
-          .getTracks()
-          .find((track) => track.kind === kind);
-        if (!track) await acquire(current, kind);
-        else {
-          track.enabled = !track.enabled;
-          micCameraState(current);
+      if (command === "leave" || command === "end") {
+        await finish(current, true, command === "end");
+        return;
+      }
+      const room = current.sdk;
+      if (!room || current.finishing) return;
+      if (command === "mic")
+        await room.setMicrophone(!room.localStream.getAudioTracks().some(track => track.enabled));
+      else if (command === "camera")
+        await room.setCamera(!room.localStream.getVideoTracks().length);
+      else if (command === "play") {
+        button.hidden = true;
+        for (const video of root.querySelectorAll(".meeting-tile video")) {
+          if (!video.muted && video.srcObject) playable(video, video.srcObject);
         }
-      } else if (command === "screen") await share(current);
+      } else if (command === "screen") {
+        if (room.screenStream) await room.stopScreenShare();
+        else {
+          current.strokes.delete(current.peer);
+          await room.startScreenShare({ mode: "detail" });
+          await sendEvent(current, "clear", { screen: current.peer });
+        }
+      } else if (command === "remove") {
+        if (confirm("Remove this participant from the call?"))
+          await api(current.origin + "remove", { room: current.room, user: Number(button.dataset.user) });
+      }
       else if (command === "draw") {
         current.drawing = !current.drawing;
         $(".screen-stage").classList.toggle("drawing", current.drawing);
@@ -756,10 +629,9 @@ export function createMeeting(ui) {
         const screen = current.activeScreen;
         current.strokes.set(screen, []);
         redraw(current);
-        await signal(current, "clear", "*", { screen });
+        await sendEvent(current, "clear", { screen });
       } else if (command === "record") await record(current);
-      else if (command === "leave" || command === "end")
-        await finish(current, true, command === "end");
+
     } catch (reason) {
       toast(reason.message);
     }
@@ -771,14 +643,9 @@ export function createMeeting(ui) {
   });
   window.addEventListener("pagehide", () => {
     if (!call) return;
-    const current = call,
-      csrf = document.querySelector("meta[name=csrf-token]").content;
-    fetch(current.origin + "leave", {
-      method: "POST",
-      keepalive: true,
-      headers: { "X-CSRF-Token": csrf, "Content-Type": "application/json" },
-      body: JSON.stringify({ room: current.room, peer: current.peer }),
-    }).catch(() => {});
+    call.abort.abort();
+    call.sdk?.leave();
+    call.capture?.getTracks().forEach(track => track.stop());
   });
   return {
     start: (mode) => connect("start", mode, ""),

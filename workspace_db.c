@@ -20,7 +20,7 @@ static bool snapshot_schema_supported(sqlite3 *db)
         "activity", "audit", "bare_jobs", "bare_migrations", "bare_schedules", "blob_gc", "bot_channels",
         "bots", "channel_bookmarks", "channel_members", "channel_reads", "channels", "deliveries", "digest_due",
         "files", "group_channels", "group_members", "hidden_dms", "hook_receipts", "integrations", "invitations",
-        "link_cards", "link_gc", "live_user_versions", "live_workspace_versions", "members", "message_links",
+        "link_cards", "link_gc", "live_user_versions", "live_workspace_versions", "meeting_remote_closures", "members", "message_links",
         "message_search", "messages", "organizations", "participants", "pinned_messages", "push_subscriptions",
         "reactions", "rooms", "saved", "scheduled_messages", "section_channels", "sections", "sessions",
         "sidebar_orders", "sign_in_limits", "signals", "slash_commands", "slash_responses", "thread_followers",
@@ -109,9 +109,10 @@ static bool scope_snapshot(sqlite3 *db, Id workspace)
         run_sql(db,"UPDATE bare_jobs SET lease_until=0 WHERE state='running'","") &&
         run_sql(db,"DELETE FROM link_cards WHERE NOT EXISTS (SELECT 1 FROM message_links WHERE link_id=link_cards.id) "
                    "AND NOT EXISTS (SELECT 1 FROM channel_bookmarks WHERE link_id=link_cards.id)","") &&
+        run_sql(db,"DELETE FROM meeting_remote_closures","") &&
         run_sql(db,"DELETE FROM signals","") &&
         run_sql(db,"UPDATE participants SET left_at=unixepoch() WHERE left_at IS NULL","") &&
-        run_sql(db,"UPDATE rooms SET ended=unixepoch() WHERE ended IS NULL","") &&
+        run_sql(db,"UPDATE rooms SET ended=coalesce(ended,unixepoch()),remote_closed=1","") &&
         run_sql(db,"CREATE TEMP TABLE retained_authors(id INTEGER PRIMARY KEY)","") &&
         keep_referenced_authors(db) &&
         run_sql(db,"DELETE FROM users WHERE id NOT IN (SELECT id FROM active_accounts UNION SELECT id FROM retained_authors)","") &&

@@ -1,4 +1,4 @@
-name: Release Chat
+name: Release Super Simple Chat
 on:
   release:
     types: [published]
@@ -40,17 +40,30 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          docker build --build-arg "CHAT_VERSION=$RELEASE_TAG" --tag chat-release .
-          docker run --rm chat-release version --json
-          container=$(docker create chat-release)
+          docker build --build-arg "CHAT_VERSION=$RELEASE_TAG" --tag supersimplechat-release .
+          docker run --rm supersimplechat-release version --json
+          container=$(docker create supersimplechat-release)
           trap 'docker rm -f "$container" >/dev/null' EXIT
           mkdir artifacts
-          docker cp "$container:/chat" "artifacts/chat-linux-$ARCH"
-          file "artifacts/chat-linux-$ARCH"
+          docker cp "$container:/supersimplechat" "artifacts/supersimplechat-linux-$ARCH"
+          file "artifacts/supersimplechat-linux-$ARCH"
+      - name: Test calls with the released Videocalls server
+        if: matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/mattmezza/videocalls/releases/download/v0.1.0/videocalls-linux-amd64 \
+            -o artifacts/videocalls
+          echo '74e027ac5533feb6ed7b9a5596769127443227227aa31589a66619616b756c98  artifacts/videocalls' | sha256sum -c
+          chmod +x artifacts/videocalls
+          npm ci
+          npx playwright install --with-deps chromium
+          CHAT_TEST_APP=artifacts/supersimplechat-linux-amd64 SSC_TEST_VIDEOCALLS=artifacts/videocalls \
+            SSC_TEST_CALLS_ONLY=1 npm run test:browser
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: chat-${{ matrix.arch }}
-          path: artifacts/chat-linux-${{ matrix.arch }}
+          name: supersimplechat-${{ matrix.arch }}
+          path: artifacts/supersimplechat-linux-${{ matrix.arch }}
           if-no-files-found: error
 
   publish:
@@ -67,7 +80,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
-          pattern: chat-*
+          pattern: supersimplechat-*
           merge-multiple: true
       - name: Attach executables and SHA256 checksums to the release
         env:
@@ -75,12 +88,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          chmod +x artifacts/chat-linux-*
-          (cd artifacts && sha256sum chat-linux-* > SHA256SUMS)
+          chmod +x artifacts/supersimplechat-linux-*
+          (cd artifacts && sha256sum supersimplechat-linux-* > SHA256SUMS)
           cp -r licenses artifacts/licenses
-          cp LICENSE artifacts/licenses/Chat.txt
+          cp LICENSE artifacts/licenses/SuperSimpleChat.txt
           tar -C artifacts -czf artifacts/licenses.tar.gz licenses
-          gh release upload "$RELEASE_TAG" artifacts/chat-linux-amd64 artifacts/chat-linux-arm64 \
+          gh release upload "$RELEASE_TAG" artifacts/supersimplechat-linux-amd64 artifacts/supersimplechat-linux-arm64 \
             artifacts/SHA256SUMS artifacts/licenses.tar.gz --clobber
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
@@ -90,7 +103,7 @@ jobs:
           password: ${{ github.token }}
       - name: Publish the multi-architecture scratch image
         env:
-          IMAGE: ghcr.io/${{ github.repository }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/supersimplechat
         run: |
           set -euo pipefail
           cp /etc/ssl/certs/ca-certificates.crt artifacts/

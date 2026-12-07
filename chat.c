@@ -260,7 +260,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "CASE WHEN ?1=0 THEN (SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
             "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?2) ELSE 0 END unread,"
             "(SELECT coalesce(max(x.id),0) FROM messages x WHERE x.channel_id=c.id) latest,"
-            "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL) room "
+            "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL AND rr.ready=1) room "
             "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?3 "
             "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?4 "
             "LEFT JOIN channel_members other ON c.kind='dm' AND other.channel_id=c.id AND "
@@ -320,7 +320,7 @@ Json *workspace_update(const Context *c, Id channel)
     bool available=channel && channel_access(c->db,channel,c->actor->id,&scope,NULL) && scope==c->workspace;
     if (available) {
         revision=number(c->db,"SELECT revision FROM channels WHERE id=?","i",channel);
-        sqlite3_stmt *active=sql(c->db,"SELECT id FROM rooms WHERE channel_id=? AND ended IS NULL","i",channel);
+        sqlite3_stmt *active=sql(c->db,"SELECT id FROM rooms WHERE channel_id=? AND ended IS NULL AND ready=1","i",channel);
         if (active && sqlite3_step(active)==SQLITE_ROW) snprintf(room,sizeof(room),"%s",col(active,0));
         sqlite3_finalize(active);
         sqlite3_stmt *s=sql(c->db,"SELECT id,generation,state FROM scheduled_messages "
@@ -397,6 +397,8 @@ bare_response *state_view(bare_request *r)
         add(out, "me", account_profile(c.db,a));
         add_int(out, "activity_unread", activity_count(c.db,a));
         add_int(out, "demo", c.actor->demo);
+        const app_state *app=bare_request_app_context(r);
+        add(out,"calls",json_object_new_boolean(app->call_control!=NULL));
         add_int(out, "upload_max", (Id)upload_limit(bare_request_app_context(r)));
         add(out, "workspaces",
             rows(c.db,

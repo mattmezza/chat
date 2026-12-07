@@ -156,7 +156,7 @@ static bool fetch(CURLU *url,Download *download,char *type,size_t type_size)
     curl_easy_setopt(curl,CURLOPT_SSL_VERIFYHOST,2L);
     curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT_MS,850L);
     curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,1700L);
-    curl_easy_setopt(curl,CURLOPT_USERAGENT,"Chat Link Preview");
+    curl_easy_setopt(curl,CURLOPT_USERAGENT,"Super Simple Chat Link Preview");
     curl_easy_setopt(curl,CURLOPT_ACCEPT_ENCODING,"");
     curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,receive);

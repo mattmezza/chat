@@ -1,4 +1,4 @@
-const SHELL = "chat-shell-v16";
+const SHELL = "supersimplechat-shell-v1";
 const appPath = /^\/app\/[a-f0-9]{10}(?:\/|$)/;
 const files = [
   "/offline",
@@ -7,7 +7,7 @@ const files = [
   "/assets/htmx.js",
   "/assets/alpine.js",
   "/assets/chat/theme.js",
-  "/assets/chat/app.js?v=16",
+  "/assets/chat/app.js?v=17",
   "/assets/chat/live.js",
   "/assets/chat/layout.js",
   "/assets/chat/panels.js?v=9",
@@ -23,6 +23,7 @@ const files = [
   "/assets/chat/login.js",
   "/assets/chat/icon-192.png",
   "/assets/chat/icon-512.png",
+  "/assets/chat/brand-mark.png",
   "/assets/chat/inter.woff2",
   "/assets/chat/manrope.woff2",
   "/assets/chat/icons.woff2",
@@ -42,7 +43,7 @@ self.addEventListener("activate", (event) =>
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => (key.startsWith("chat-shell-") || key.startsWith("relay-shell-")) && key !== SHELL)
+            .filter((key) => (key.startsWith("supersimplechat-shell-") || key.startsWith("chat-shell-") || key.startsWith("relay-shell-")) && key !== SHELL)
             .map((key) => caches.delete(key)),
         ),
       )
@@ -80,7 +81,7 @@ self.addEventListener("push", (event) => {
   const data = event.data?.json() || {};
   const count = Number(data.count) || 0;
   event.waitUntil(Promise.all([
-    self.registration.showNotification(data.title || "Chat", {
+    self.registration.showNotification(data.title || "Super Simple Chat", {
       body: data.body || "You have unread activity.",
       icon: "/assets/chat/icon-192.png", badge: "/assets/chat/icon-192.png",
       tag: "chat-activity", renotify: false, data: { workspace: data.workspace },

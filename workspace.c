@@ -422,7 +422,7 @@ bare_response *channel_action(bare_request *r)
             "SELECT 1 FROM channels WHERE id=? AND kind='dm' "
             "AND (SELECT count(*) FROM channel_members WHERE channel_id=?)>=3", "ii", c.channel, c.channel));
         add(out, "active",
-            rows(c.db, "SELECT id,mode,host,created FROM rooms WHERE channel_id=? AND ended IS NULL", "i",
+            rows(c.db, "SELECT id,mode,host,created FROM rooms WHERE channel_id=? AND ended IS NULL AND ready=1", "i",
                  c.channel));
         add(out, "recordings",
             rows(c.db,
@@ -485,7 +485,7 @@ bare_response *channel_action(bare_request *r)
                       run_sql(c.db, "UPDATE channel_members SET manager=1 WHERE channel_id=? AND user_id=?",
                               "ii", ch, actor) &&
                       run_sql(c.db, "INSERT INTO messages(channel_id,body,original_author,system_event) "
-                                    "VALUES(?,?,'Chat','dm_converted')",
+                                    "VALUES(?,?,'Super Simple Chat','dm_converted')",
                               "is", ch, notice);
     } else if (!strcmp(action, "join")) {
         denied=is_guest(&c) || !number(c.db,"SELECT 1 FROM channels WHERE id=? AND kind='public'","i",ch);

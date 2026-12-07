@@ -1,0 +1,27 @@
+{
+  "listen": "127.0.0.1:8443",
+  "origin": "http://127.0.0.1:8080",
+  "insecureLoopback": true,
+  "database": "./build/videocalls.db",
+  "apiKey": "development-ssc-control-key-loopback-only",
+  "nodeId": "local",
+  "mediaBind": "127.0.0.1",
+  "mediaPublicIp": "127.0.0.1",
+  "profiles": {
+    "local": {
+      "maxParticipantsPerRoom": 24,
+      "ingressBudgetMbps": 80,
+      "egressBudgetMbps": 140,
+      "packetBudgetPps": 45000
+    }
+  },
+  "nodes": [
+    {
+      "id": "local",
+      "region": "local",
+      "profile": "local",
+      "signalingUrl": "ws://127.0.0.1:8443/v1/signal",
+      "joinSecret": "development-ssc-join-key-loopback-only"
+    }
+  ]
+}

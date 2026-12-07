@@ -303,7 +303,7 @@ Json *activity_rows(sqlite3 *db, Id user, Id before, Id after, bool unread, Id l
     Buffer sqlbuf={0};
     buf(&sqlbuf,"SELECT a.id,a.message_id,a.reason,a.created,a.read_at,c.workspace_id,c.id channel_id,"
         "coalesce(msg.thread_id,0) thread_id,coalesce(msg.original_author,"
-            CHAT_USER_NAME("u","(SELECT show_display FROM user_preferences WHERE user_id=?1)") ",'Chat') author,"
+            CHAT_USER_NAME("u","(SELECT show_display FROM user_preferences WHERE user_id=?1)") ",'Super Simple Chat') author,"
         "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE '#'||c.name END conversation,"
         "(SELECT name FROM workspaces WHERE id=c.workspace_id) workspace,"
         "(SELECT url_key FROM workspaces WHERE id=c.workspace_id) workspace_key,c.kind,c.name slug,"

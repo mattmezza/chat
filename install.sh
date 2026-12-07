@@ -7,7 +7,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "Install $1 and run the installe
 
 interactive=1
 service=1
-version=${CHAT_VERSION:-latest}
+version=${SSC_VERSION:-${CHAT_VERSION:-latest}}
 prefix=
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -21,16 +21,18 @@ while [ "$#" -gt 0 ]; do
             shift; prefix=$1 ;;
         -h|--help)
             cat <<'HELP'
-Install Chat on Linux x86-64 or ARM64.
+Install Super Simple Chat on Linux x86-64 or ARM64.
   --non-interactive  Read settings from the environment and use defaults.
   --no-service       Install for the calling user and print a start command.
   --version TAG      Download a specific release (default: latest).
   --prefix PATH      Override the binary prefix (the executable goes in PATH/bin).
 
 A systemd install requires root. The portable mode requires a writable prefix.
-Set CHAT_HOSTNAME for a public HTTPS reverse proxy and CHAT_PORT for the local
-port. For S3, supply CHAT_S3_ENDPOINT, CHAT_S3_ACCESS_KEY, CHAT_S3_SECRET_KEY,
-and optionally CHAT_S3_REGION and CHAT_S3_CA_FILE.
+Set SSC_HOSTNAME for a public HTTPS reverse proxy and SSC_PORT for the local
+port. For S3, supply SSC_S3_ENDPOINT, SSC_S3_ACCESS_KEY, SSC_S3_SECRET_KEY,
+and optionally SSC_S3_REGION and SSC_S3_CA_FILE.
+Live calls use a separate Videocalls service. To configure it unattended,
+set SSC_VIDEOCALLS_URL, SSC_VIDEOCALLS_API_KEY, and SSC_VIDEOCALLS_SIGNAL_ORIGIN.
 HELP
             exit 0 ;;
         *) die "Unknown option $1. Run with --help for usage." ;;
@@ -40,7 +42,7 @@ done
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64|Linux:amd64) arch=amd64 ;;
     Linux:aarch64|Linux:arm64) arch=arm64 ;;
-    *) die 'Chat release executables support Linux on x86-64 and ARM64.' ;;
+    *) die 'Super Simple Chat release executables support Linux on x86-64 and ARM64.' ;;
 esac
 for program in curl sha256sum mktemp install awk grep sed mv; do need "$program"; done
 if [ "$service" = 1 ]; then
@@ -48,12 +50,18 @@ if [ "$service" = 1 ]; then
     need systemctl
     [ -d /run/systemd/system ] || die 'A running systemd is required. Use --no-service on this system.'
     prefix=${prefix:-/usr/local}
-    config_dir=/etc/chat
-    data_dir=/var/lib/chat
+    config_dir=/etc/supersimplechat
+    data_dir=/var/lib/supersimplechat
+    legacy_config=/etc/chat/chat.env
+    legacy_state=/var/lib/chat
 else
     prefix=${prefix:-$HOME/.local}
-    config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/chat
-    data_dir=${XDG_STATE_HOME:-$HOME/.local/state}/chat
+    config_root=${XDG_CONFIG_HOME:-$HOME/.config}
+    state_root=${XDG_STATE_HOME:-$HOME/.local/state}
+    config_dir=$config_root/supersimplechat
+    data_dir=$state_root/supersimplechat
+    legacy_config=$config_root/chat/chat.env
+    legacy_state=$state_root/chat
 fi
 for path in "$prefix" "$config_dir" "$data_dir"; do
     case "$path" in /*) ;; *) die 'Installation paths must be absolute.' ;; esac
@@ -87,40 +95,67 @@ secret() (
     printf '%s' "$answer"
 )
 
-config="$config_dir/chat.env"
+config="$config_dir/supersimplechat.env"
+state_directory=supersimplechat
+if [ ! -f "$config" ] && [ -f "$legacy_config" ]; then
+    data_dir=$legacy_state
+    state_directory=chat
+fi
+# An existing migrated installation continues using its original state directory.
+if [ "$service" = 1 ] && [ -f /etc/systemd/system/supersimplechat.service ] &&
+    grep -qx 'StateDirectory=chat' /etc/systemd/system/supersimplechat.service; then
+    data_dir=$legacy_state
+    state_directory=chat
+fi
 new_config=0
-if [ ! -f "$config" ]; then
+if [ ! -f "$config" ] && [ ! -f "$legacy_config" ]; then
     new_config=1
-    log 'Chat requires persistent state. Use an S3-compatible bucket for shared or production storage.'
-    host=$(prompt 'Public hostname (enter localhost for local use)' "${CHAT_HOSTNAME:-localhost}")
+    log 'Super Simple Chat requires persistent state. Use an S3-compatible bucket for shared or production storage.'
+    host=$(prompt 'Public hostname (enter localhost for local use)' "${SSC_HOSTNAME:-${CHAT_HOSTNAME:-localhost}}")
     case "$host" in ""|*[!a-zA-Z0-9.-]*) die 'Enter a hostname without the scheme, path, or port.' ;; esac
-    port=$(prompt 'Local HTTP port' "${CHAT_PORT:-8080}")
+    port=$(prompt 'Local HTTP port' "${SSC_PORT:-${CHAT_PORT:-8080}}")
     case "$port" in ""|*[!0-9]*) die 'Enter a port from 1024 to 65535.' ;; esac
     [ "${#port}" -le 5 ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] ||
         die 'Enter a port from 1024 to 65535.'
     default_storage=local
-    [ -z "${CHAT_S3_ENDPOINT:-}" ] || default_storage=s3
+    [ -z "${SSC_S3_ENDPOINT:-${CHAT_S3_ENDPOINT:-}}" ] || default_storage=s3
     storage=$(prompt 'Attachment storage (local or s3)' "$default_storage")
     case "$storage" in
         s3)
-            endpoint=$(prompt 'HTTPS bucket URL (no trailing slash)' "${CHAT_S3_ENDPOINT:-}")
+            endpoint=$(prompt 'HTTPS bucket URL (no trailing slash)' "${SSC_S3_ENDPOINT:-${CHAT_S3_ENDPOINT:-}}")
             case "$endpoint" in https://?*) ;; *) die 'An HTTPS bucket URL is required.' ;; esac
             case "$endpoint" in */) die 'Remove the trailing slash from the bucket URL.' ;; esac
-            region=$(prompt 'S3 region' "${CHAT_S3_REGION:-us-east-1}")
-            key=$(secret 'S3 access key' "${CHAT_S3_ACCESS_KEY:-}")
-            value=$(secret 'S3 secret key' "${CHAT_S3_SECRET_KEY:-}")
+            region=$(prompt 'S3 region' "${SSC_S3_REGION:-${CHAT_S3_REGION:-us-east-1}}")
+            key=$(secret 'S3 access key' "${SSC_S3_ACCESS_KEY:-${CHAT_S3_ACCESS_KEY:-}}")
+            value=$(secret 'S3 secret key' "${SSC_S3_SECRET_KEY:-${CHAT_S3_SECRET_KEY:-}}")
             [ -n "$key" ] && [ -n "$value" ] || die 'S3 credentials are required.'
             ;;
         local) ;;
         *) die 'Choose local or s3 storage.' ;;
     esac
+    calls_default=no
+    if [ -n "${SSC_VIDEOCALLS_URL:-}${SSC_VIDEOCALLS_API_KEY:-}${SSC_VIDEOCALLS_SIGNAL_ORIGIN:-}" ]; then
+        calls_default=yes
+    fi
+    calls=$(prompt 'Configure a Videocalls server for live calls (yes or no)' "$calls_default")
+    case "$calls" in
+        yes)
+            calls_url=$(prompt 'Videocalls control origin' "${SSC_VIDEOCALLS_URL:-}")
+            calls_signal=$(prompt 'Public signaling origin (without /v1/signal)' "${SSC_VIDEOCALLS_SIGNAL_ORIGIN:-}")
+            calls_key=$(secret 'Videocalls API key' "${SSC_VIDEOCALLS_API_KEY:-}")
+            [ -n "$calls_url" ] && [ -n "$calls_signal" ] && [ "${#calls_key}" -ge 32 ] ||
+                die 'Supply the control origin, signaling origin, and an API key of at least 32 characters.'
+            ;;
+        no) ;;
+        *) die 'Enter yes or no for live calls.' ;;
+    esac
 fi
 
 case "$version" in
-    latest) url=https://github.com/mattmezza/chat/releases/latest/download ;;
+    latest) url=https://github.com/mattmezza/supersimplechat/releases/latest/download ;;
     *)
         printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die 'Use a tag such as v0.1.0.'
-        url="https://github.com/mattmezza/chat/releases/download/$version" ;;
+        url="https://github.com/mattmezza/supersimplechat/releases/download/$version" ;;
 esac
 umask 077
 temp=$(mktemp -d)
@@ -128,12 +163,12 @@ pending=
 cleanup() { rm -rf "$temp"; if [ -n "$pending" ]; then rm -f "$pending"; fi; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-binary="chat-linux-$arch"
+binary="supersimplechat-linux-$arch"
 download() {
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --retry 3 --connect-timeout 15 "$url/$1" -o "$temp/$1"
 }
-log "Downloading Chat $version for $arch."
+log "Downloading Super Simple Chat $version for $arch."
 download "$binary"
 download SHA256SUMS
 awk -v name="$binary" '$2 == name && length($1) == 64 && $1 !~ /[^0-9a-f]/ { print }' \
@@ -161,47 +196,58 @@ if [ "$new_config" = 1 ]; then
         origin="https://$host"
     fi
     {
-        write_setting BARE_DB "$data_dir/chat.db"
+        write_setting BARE_DB "$data_dir/supersimplechat.db"
         write_setting BARE_LISTEN "127.0.0.1:$port"
         write_setting BARE_HOST "$public_host"
         write_setting BARE_ORIGIN "$origin"
         write_setting BARE_STANDALONE 1
-        write_setting CHAT_UPLOAD_DIR "$data_dir/uploads"
+        write_setting SSC_UPLOAD_DIR "$data_dir/uploads"
         if [ "$storage" = s3 ]; then
-            write_setting CHAT_S3_ENDPOINT "$endpoint"
-            write_setting CHAT_S3_REGION "$region"
-            write_setting CHAT_S3_ACCESS_KEY "$key"
-            write_setting CHAT_S3_SECRET_KEY "$value"
-            if [ -n "${CHAT_S3_CA_FILE:-}" ]; then write_setting CHAT_S3_CA_FILE "$CHAT_S3_CA_FILE"; fi
+            write_setting SSC_S3_ENDPOINT "$endpoint"
+            write_setting SSC_S3_REGION "$region"
+            write_setting SSC_S3_ACCESS_KEY "$key"
+            write_setting SSC_S3_SECRET_KEY "$value"
+            if [ -n "${SSC_S3_CA_FILE:-${CHAT_S3_CA_FILE:-}}" ]; then write_setting SSC_S3_CA_FILE "${SSC_S3_CA_FILE:-${CHAT_S3_CA_FILE:-}}"; fi
         else
-            write_setting CHAT_BLOB_DIR "$data_dir/objects"
+            write_setting SSC_BLOB_DIR "$data_dir/objects"
         fi
-    } > "$temp/chat.env"
-    install -m 0600 "$temp/chat.env" "$config"
+        if [ "$calls" = yes ]; then
+            write_setting SSC_VIDEOCALLS_URL "$calls_url"
+            write_setting SSC_VIDEOCALLS_API_KEY "$calls_key"
+            write_setting SSC_VIDEOCALLS_SIGNAL_ORIGIN "$calls_signal"
+            if [ -n "${SSC_VIDEOCALLS_CA_FILE:-}" ]; then
+                write_setting SSC_VIDEOCALLS_CA_FILE "$SSC_VIDEOCALLS_CA_FILE"
+            fi
+        fi
+    } > "$temp/supersimplechat.env"
+    install -m 0600 "$temp/supersimplechat.env" "$config"
+elif [ ! -f "$config" ]; then
+    install -m 0600 "$legacy_config" "$config"
+    log "Copied the existing configuration to $config. Data remains in $data_dir."
 else
     log "Keeping existing settings in $config."
 fi
 
 install -d -m 0755 "$prefix/bin"
-pending=$(mktemp "$prefix/bin/.chat.XXXXXX")
+pending=$(mktemp "$prefix/bin/.supersimplechat.XXXXXX")
 install -m 0755 "$temp/$binary" "$pending"
-mv -f "$pending" "$prefix/bin/chat"
+mv -f "$pending" "$prefix/bin/supersimplechat"
 pending=
 if [ "$service" = 1 ]; then
-    cat > "$temp/chat.service" <<UNIT
+    cat > "$temp/supersimplechat.service" <<UNIT
 [Unit]
-Description=Chat workspace server
+Description=Super Simple Chat workspace server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 DynamicUser=yes
-StateDirectory=chat
+StateDirectory=$state_directory
 StateDirectoryMode=0700
-WorkingDirectory=/var/lib/chat
+WorkingDirectory=$data_dir
 EnvironmentFile=$config
-ExecStart=$prefix/bin/chat start
+ExecStart=$prefix/bin/supersimplechat start
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
@@ -212,13 +258,25 @@ ProtectSystem=strict
 [Install]
 WantedBy=multi-user.target
 UNIT
-    install -m 0644 "$temp/chat.service" /etc/systemd/system/chat.service
+    if [ "$state_directory" = chat ] && [ ! -f /etc/systemd/system/supersimplechat.service ]; then
+        for dropin in /etc/systemd/system/chat.service.d/*.conf; do
+            [ -f "$dropin" ] || continue
+            dropin_dir=/etc/systemd/system/supersimplechat.service.d
+            install -d -m 0755 "$dropin_dir"
+            dest="$dropin_dir/${dropin##*/}"
+            [ ! -e "$dest" ] || continue
+            sed "s|$prefix/bin/chat start|$prefix/bin/supersimplechat start|g" "$dropin" > "$temp/drop-in.conf"
+            install -m 0644 "$temp/drop-in.conf" "$dest"
+        done
+        if systemctl cat chat.service >/dev/null 2>&1; then systemctl disable --now chat.service; fi
+    fi
+    install -m 0644 "$temp/supersimplechat.service" /etc/systemd/system/supersimplechat.service
     systemctl daemon-reload
-    systemctl enable chat.service
-    systemctl restart chat.service
-    log 'Chat is installed. View status with systemctl status chat.'
+    systemctl enable supersimplechat.service
+    systemctl restart supersimplechat.service
+    log 'Super Simple Chat is installed. View status with systemctl status supersimplechat.'
 else
-    log "Start Chat with: set -a; . $config; set +a; $prefix/bin/chat start"
+    log "Start Super Simple Chat with set -a; . $config; set +a; $prefix/bin/supersimplechat start"
 fi
 if [ "$new_config" = 1 ]; then
     if [ "$host" != localhost ]; then

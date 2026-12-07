@@ -13,6 +13,24 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <unistd.h>
+
+/* Keep the existing operator and integration environment compatible.
+ * Explicit SSC_ settings take precedence over their CHAT_ equivalents. */
+static bool import_settings(void)
+{
+    extern char **environ;
+    for (size_t i=0; environ[i]; i++) {
+        const char *setting=environ[i], *equals=strchr(setting,'=');
+        if (!equals || strncmp(setting,"SSC_",4)) continue;
+        char key[128];
+        size_t length=(size_t)(equals-setting)-4;
+        if (length+6>sizeof(key)) continue;
+        snprintf(key,sizeof(key),"CHAT_%.*s",(int)length,setting+4);
+        if (setenv(key,equals+1,1)) return false;
+    }
+    return true;
+}
 
 static const char *setting(const char *name, const char *fallback)
 {
@@ -49,10 +67,10 @@ static const char *bool_json_text(bool value)
 
 static void print_version(void)
 {
-    printf("{\"chat\":\"%s\",\"bare\":\"%s\",\"starter\":\"%s\",\"libevent\":\"%s\",\"sqlite\":\"%s\","
+    printf("{\"product\":\"Super Simple Chat\",\"supersimplechat\":\"%s\",\"chat\":\"%s\",\"bare\":\"%s\",\"starter\":\"%s\",\"libevent\":\"%s\",\"sqlite\":\"%s\","
            "\"yyjson\":\"%s\",\"openssl\":\"%s\",\"wslay\":\"%s\","
            "\"tls\":%s,\"network\":%s,\"images\":%s,\"test_provider\":false,",
-           CHAT_VERSION, BARE_VERSION, APP_STARTER, bare_http_version(), bare_db_version(),
+           CHAT_VERSION, CHAT_VERSION, BARE_VERSION, APP_STARTER, bare_http_version(), bare_db_version(),
            bare_json_version(), OpenSSL_version(OPENSSL_VERSION), bare_websocket_version(),
            bool_json_text(bare_http_tls_enabled()), bool_json_text(bare_curl_version() != NULL),
            bool_json_text(bare_png_version() != NULL));
@@ -87,6 +105,9 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     if (drill) fputs("Restore drill mode is active. Background work is paused.\n",stderr);
     pthread_t maintenance;
     bool maintained = !drill && pthread_create(&maintenance, NULL, chat_maintenance, app->context) == 0;
+    pthread_t calls;
+    const app_state *state=app->context;
+    bool call_worker=!drill && state->call_control && pthread_create(&calls,NULL,meeting_maintenance,app->context)==0;
     pthread_t link_thread;
     bool links=!drill && strcmp(setting("CHAT_LINK_FETCH","1"),"0") &&
         pthread_create(&link_thread,NULL,link_worker,app->context)==0;
@@ -96,6 +117,7 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     int wait_error = sigwait(&signals, &received);
     if (maintained) { pthread_cancel(maintenance); pthread_join(maintenance, NULL); }
     if (links) { pthread_cancel(link_thread); pthread_join(link_thread,NULL); }
+    if (call_worker) { pthread_cancel(calls); pthread_join(calls,NULL); }
     do {
         status = bare_server_stop(server, 5000);
     } while (status == BARE_DEADLINE);
@@ -128,7 +150,7 @@ static bare_status check_migrations(bare_db *db)
                                       BARE_MIGRATE_STATUS,migration_line,&pending);
     if (status!=BARE_OK) return status;
     if (!pending) return BARE_OK;
-    fputs("Pending migrations. Run chat migrate apply.\n",stderr);
+    fputs("Pending migrations. Run supersimplechat migrate apply.\n",stderr);
     return BARE_CONFLICT;
 }
 #endif
@@ -177,7 +199,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
     bool move_storage = argc == 2 && !strcmp(argv[1], "storage-migrate");
     bool doctor = argc == 2 && !strcmp(argv[1], "doctor");
     if (!doctor && !start && !move_storage && argc != 1 && (argc != 2 || strcmp(argv[1], "serve"))) {
-        fputs("Usage: chat start | serve | check | openapi | version --json | doctor | push-keygen"
+        fputs("Usage: supersimplechat start | serve | check | openapi | version --json | doctor | push-keygen"
 #ifdef APP_DATABASE
               " | migrate status|plan|apply | backup FILE | workspace snapshot|remainder KEY FILE | workspace objects"
               " | seed | storage-migrate"
@@ -213,7 +235,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         .upload_directory = uploads, .upload_bytes = upload_limit(state) + 8192, .upload_slots = 4, .file_io = true,
         .timeout_ms = 60000, .handler_ms = 60000, .receive_ms = 60000, .send_ms = 60000,
     };
-    if (!valid_runtime(state, &options)) return BARE_INVALID;
+    if (!valid_runtime(state, &options) || !meeting_configure(state)) return BARE_INVALID;
 #ifdef APP_DATABASE
     if (start) {
         bare_status updated = migrate(state->db, "apply");
@@ -242,7 +264,10 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
 
 int main(int argc, char **argv)
 {
-    app_state state = {.origin = setting("BARE_ORIGIN", NULL), .database_path = setting("BARE_DB", "chat.db")};
+    if (!import_settings()) return 1;
+    const char *default_db=access("supersimplechat.db",F_OK)!=0 && access("chat.db",F_OK)==0 ?
+        "chat.db" : "supersimplechat.db";
+    app_state state={.origin=setting("BARE_ORIGIN",NULL),.database_path=setting("BARE_DB",default_db)};
 #ifdef APP_API_AUTH
     state.api_key = setting("BARE_API_KEY", NULL);
 #endif
@@ -252,7 +277,7 @@ int main(int argc, char **argv)
 #endif
     const bare_app app = app_routes(&state);
     if (argc == 2 && !strcmp(argv[1], "--version")) {
-        printf("Chat %s\n", CHAT_VERSION);
+        printf("Super Simple Chat %s\n", CHAT_VERSION);
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "version") && !strcmp(argv[2], "--json")) {
@@ -275,6 +300,6 @@ int main(int argc, char **argv)
             if (status == BARE_OK) status = closed;
         }
     }
-    if (status != BARE_OK) fprintf(stderr, "chat failed (bare status %d).\n", status);
+    if (status != BARE_OK) fprintf(stderr, "supersimplechat failed (bare status %d).\n", status);
     return status != BARE_OK;
 }

@@ -14,6 +14,7 @@ typedef struct {
     int storage;
     size_t upload_max;
     const char *origin, *database_path;
+    const char *call_control, *call_key, *call_signal;
     bool dedicated_workspace;
 #ifdef APP_API_AUTH
     const char *api_key;

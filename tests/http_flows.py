@@ -292,14 +292,8 @@ def run(base, database):
     assert b"planning-group" not in unrelated_admin.call(endpoint+"/channels?filter=private")
 
 
-    room=owner.call(chat+"/meeting/start",{"peer":"a"*32,"mode":"voice"})["room"]
-    member.call(chat+"/meeting/join",{"room":room,"peer":"b"*32})
-    member.call(chat+"/meeting/signal",{"room":room,"peer":"b"*32,"kind":"stroke","target":"*","payload":{"screen":"b"*32,"points":[0,0,1,1]}})
-    data=owner.call(chat+f"/meeting/poll?room={room}&peer={'a'*32}&after=0")
-    assert len(data["peers"])==1 and data["signals"][0]["kind"]=="stroke"
-    guest.call(chat+f"/meeting/poll?room={room}&peer={'a'*32}",code=404)
-    owner.call(chat+"/meeting/end",{"room":room,"peer":"a"*32})
-    assert member.call(chat+f"/meeting/poll?room={room}&peer={'b'*32}")["active"]==0
+    owner.call(chat+"/meeting/start",{"mode":"voice"},code=503)
+    outsider.call(chat+"/meeting/start",{"mode":"voice"},code=401)
 
     owner.settings(ws,"retention",{"days":1})
     assert b"Imported root" not in owner.call(f"{endpoint}/c/{imported_id}/timeline")

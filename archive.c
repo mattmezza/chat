@@ -539,5 +539,5 @@ bare_response *archive_export(bare_request *r)
         return problem(r, 500, "The export could not be prepared.");
     }
     return bare_file_reply(
-        r, fd, &(bare_file_options){.content_type = "application/zip", .attachment = "chat-export.zip"});
+        r, fd, &(bare_file_options){.content_type = "application/zip", .attachment = "supersimplechat-export.zip"});
 }

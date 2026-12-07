@@ -163,6 +163,8 @@ bare_response *channel_action(bare_request *);
 bare_response *member_list(bare_request *);
 bare_response *insights(bare_request *);
 bare_response *room_action(bare_request *);
+bool meeting_configure(app_state *);
+void *meeting_maintenance(void *);
 bare_response *archive_import(bare_request *);
 bare_response *archive_export(bare_request *);
 bare_response *webhook(bare_request *);

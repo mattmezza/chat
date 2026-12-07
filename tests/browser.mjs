@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
 import {resolve,join} from 'node:path';
@@ -9,14 +9,45 @@ import {chromium} from 'playwright';
 
 const temp=mkdtempSync(join(tmpdir(),'chat-browser-'));
 const app=resolve(process.env.CHAT_TEST_APP||'build/app');
-const env={...process.env,BARE_DB:join(temp,'chat.db'),CHAT_UPLOAD_DIR:join(temp,'uploads'),CHAT_BLOB_DIR:join(temp,'objects'),CHAT_STUN:'off'};
-for (const name of ['BARE_ORIGIN','BARE_HOST','BARE_STANDALONE','CHAT_DEMO','CHAT_OPEN_SIGNUP','CHAT_SSO_KEY','CHAT_TURN']) delete env[name];
-const bound=createServer().listen(0,'127.0.0.1');
-await once(bound,'listening');
-const port=bound.address().port;
-await new Promise(resolve=>bound.close(resolve));
+const env={...process.env,BARE_DB:join(temp,'chat.db'),CHAT_UPLOAD_DIR:join(temp,'uploads'),CHAT_BLOB_DIR:join(temp,'objects')};
+for (const name of ['BARE_ORIGIN','BARE_HOST','BARE_STANDALONE','CHAT_DEMO','CHAT_OPEN_SIGNUP','CHAT_SSO_KEY','SSC_VIDEOCALLS_URL','SSC_VIDEOCALLS_API_KEY','SSC_VIDEOCALLS_SIGNAL_ORIGIN']) delete env[name];
+async function freePort() {
+    const bound=createServer().listen(0,'127.0.0.1');
+    await once(bound,'listening');
+    const {port}=bound.address();
+    await new Promise(resolve=>bound.close(resolve));
+    return port;
+}
+const port=await freePort();
 const base=`http://127.0.0.1:${port}`;
 env.BARE_LISTEN=`127.0.0.1:${port}`;
+const defaultVideocalls=resolve('build/videocalls-v010/videocalls-linux-'+(process.arch==='arm64'?'arm64':'amd64'));
+const videocalls=process.env.SSC_TEST_VIDEOCALLS || (existsSync(defaultVideocalls) && defaultVideocalls);
+let callServer, callServerLog='';
+if (videocalls) {
+    const callPort=await freePort();
+    const callAddress=`127.0.0.1:${callPort}`;
+    env.SSC_VIDEOCALLS_URL=`http://${callAddress}`;
+    env.SSC_VIDEOCALLS_SIGNAL_ORIGIN=`ws://${callAddress}`;
+    env.SSC_VIDEOCALLS_API_KEY='fixture-videocalls-control-key-32-bytes';
+    const config=join(temp,'videocalls.json');
+    writeFileSync(config,JSON.stringify({
+        listen:callAddress, origin:base, insecureLoopback:true, database:join(temp,'videocalls.db'),
+        apiKey:env.SSC_VIDEOCALLS_API_KEY, nodeId:'fixture', mediaBind:'127.0.0.1', mediaPublicIp:'127.0.0.1',
+        profiles:{fixture:{maxParticipantsPerRoom:24,ingressBudgetMbps:80,egressBudgetMbps:140,packetBudgetPps:45000}},
+        nodes:[{id:'fixture',region:'local',profile:'fixture',signalingUrl:env.SSC_VIDEOCALLS_SIGNAL_ORIGIN+'/v1/signal',
+            joinSecret:'fixture-videocalls-join-secret-32-bytes'}],
+    }));
+    callServer=spawn(videocalls,['serve','--config',config]);
+    callServer.stderr.on('data',data=>callServerLog+=data);
+    const ready=Date.now()+15_000;
+    for (;;) {
+        const response=await fetch(env.SSC_VIDEOCALLS_URL+'/readyz').catch(()=>null);
+        if (response?.ok) break;
+        assert.ok(callServer.exitCode==null && Date.now()<ready,callServerLog);
+        await new Promise(resolve=>setTimeout(resolve,100));
+    }
+}
 execFileSync(app,['migrate','apply'],{env});
 const server=spawn(app,['serve'],{env});
 let serverLog='';
@@ -105,7 +136,7 @@ async function connected(page,count) {
     await page.waitForFunction(n=>document.querySelectorAll('.meeting-tile[data-connection=connected]').length===n,count,timeout);
 }
 
-try {
+workflows: try {
     const owner=await pageFor(), member=await pageFor(), guest=await pageFor();
     const ownerLive=owner.waitForEvent('websocket',{predicate:socket=>socket.url().endsWith('/live'),...timeout})
         .then(socket=>socket.waitForEvent('framereceived',{predicate:frame=>String(frame.payload).includes('"cursor"'),...timeout}));
@@ -127,6 +158,73 @@ try {
     await register(member,'Browser Member','member@example.test',invite.url);
     await register(guest,'Browser Guest','guest@example.test',guestInvite.url);
     assert.equal(await guest.getByRole('button',{name:'Create channel',exact:true}).count(),0);
+
+    if (process.env.SSC_TEST_CALLS_ONLY === '1') {
+        assert.ok(videocalls, 'Set SSC_TEST_VIDEOCALLS to the Videocalls executable');
+        await start(owner,'video');
+        const callPath=`/w/${ws}/c/${channel}/meeting/`;
+        const room=(await json(owner,callPath+'start',{mode:'video'})).room;
+        assert.equal((await json(member,callPath+'start',{mode:'voice'})).room,room);
+        await assert.rejects(()=>json(member,callPath+'end',{room}),/403/);
+        const privateId=(await json(owner,endpoint+"/channel",{name:"call-private",private:true})).id;
+        const privateRoom=(await json(owner,`/w/${ws}/c/${privateId}/meeting/start`,{mode:'voice'})).room;
+        await assert.rejects(()=>json(member,`/w/${ws}/c/${privateId}/meeting/join`,{room:privateRoom}),/404/);
+        await assert.rejects(()=>json(owner,callPath+'join',{room:privateRoom}),/409/);
+        await joinCall(member);
+        await Promise.all([connected(owner,1),connected(member,1)]);
+        await joinCall(guest);
+        await Promise.all([connected(owner,2),connected(member,2),connected(guest,2)]);
+        await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')].some(video=>video.videoWidth>0),{},{timeout:15_000});
+        await owner.locator('#meeting').getByRole('button',{name:'Share screen',exact:true}).click();
+        await member.waitForFunction(()=>document.querySelector('#screen-video')?.videoWidth>0,{},timeout);
+        await owner.locator('#meeting').getByRole('button',{name:'Annotate',exact:true}).click();
+        const canvas=owner.locator('#screen-canvas');
+        const drawn=await canvas.boundingBox();
+        await owner.mouse.move(drawn.x+drawn.width*.35,drawn.y+drawn.height*.35);
+        await owner.mouse.down();
+        for (let i=0;i<5;i++) {
+            await owner.waitForTimeout(50);
+            await owner.mouse.move(drawn.x+drawn.width*(.4+i*.04),drawn.y+drawn.height*.50);
+        }
+        await owner.mouse.up();
+        await member.waitForFunction(()=>{
+            const canvas=document.querySelector('#screen-canvas');
+            return canvas && canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some((value,index)=>index%4===3&&value);
+        },{},timeout);
+        await owner.locator('#meeting').getByRole('button',{name:'Record',exact:true}).click();
+        await member.waitForFunction(()=>document.querySelector('#recording-status')?.textContent.includes('Browser Owner'),null,timeout);
+        await owner.waitForTimeout(1100);
+        await owner.locator('#meeting').getByRole('button',{name:'Stop recording',exact:true}).click();
+        await owner.getByText('Meeting recording saved.',{exact:true}).waitFor(timeout);
+        await owner.locator('#meeting').getByRole('button',{name:/Remove Browser Guest from call/}).click();
+        await guest.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
+        await assert.rejects(()=>json(guest,callPath+'join',{room}),/403/);
+        await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
+        await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
+        await message(owner,'Meeting recording');
+
+
+        const memberId=(await json(member,'/state')).me.id;
+        const dm=(await json(owner,endpoint+'/dm',{user:memberId})).id;
+        await owner.goto(base+`/?w=${ws}&c=${dm}`);
+        await member.goto(base+`/?w=${ws}&c=${dm}`);
+        await owner.getByRole('heading',{name:'Browser Member',level:1,exact:true}).waitFor(timeout);
+        await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
+        await start(owner,'voice'); await joinCall(member);
+        await Promise.all([connected(owner,1),connected(member,1)]);
+        await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
+            .some(video=>video.srcObject?.getAudioTracks().some(track=>!track.muted)),null,timeout);
+        await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
+        await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
+
+        await owner.goto(base+`/?w=${ws}&c=${channel}`);
+        await member.goto(base+`/?w=${ws}&c=${channel}`);
+        await owner.getByRole('heading',{name:'general',level:1,exact:true}).waitFor(timeout);
+        await member.getByRole('heading',{name:'general',level:1,exact:true}).waitFor(timeout);
+        console.log('Videocalls authorization, three-person video, annotation, recording, removal, and one-to-one audio passed');
+        assert.deepEqual(errors, []);
+        break workflows;
+    }
 
     // A proxy blocking the upgrade still delivers updates over HTTP until the socket reconnects.
     const fallback=await owner.context().newPage();
@@ -422,44 +520,17 @@ try {
     await owner.locator('#dialog').getByRole('button',{name:'Stop',exact:true}).click();
     await owner.locator('#dialog').getByRole('button',{name:'Send recording',exact:true}).click();
     await owner.locator('#timeline video').waitFor(timeout);
+    await owner.locator('#dialog').waitFor({state:'hidden'});
 
     await owner.evaluate(()=>navigator.serviceWorker.ready);
     await owner.context().setOffline(true);
-    await post(owner,'Queued while offline');
+    await editor(owner).fill('Queued while offline');
+    assert.match(await editor(owner).textContent(),/Queued while offline/);
+    await openRole(owner,'Send message').click();
     await owner.getByText(/Message queued/).waitFor(timeout);
     await owner.context().setOffline(false);
     await message(member,'Queued while offline');
     assert.equal(await member.locator('#timeline .message-body').getByText('Queued while offline',{exact:true}).count(),1);
-
-    await start(owner,'video'); await joinCall(member);
-    await Promise.all([connected(owner,1),connected(member,1)]);
-    await joinCall(guest);
-    await Promise.all([connected(owner,2),connected(member,2),connected(guest,2)]);
-    await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')].some(video=>video.videoWidth>0),{},{timeout:15_000});
-    await owner.locator('#meeting').getByRole('button',{name:'Share screen',exact:true}).click();
-    await member.waitForFunction(()=>document.querySelector('#screen-video')?.videoWidth>0,{},timeout);
-    await owner.locator('#meeting').getByRole('button',{name:'Annotate',exact:true}).click();
-    const canvas=owner.locator('#screen-canvas');
-    const drawn=await canvas.boundingBox();
-    await owner.mouse.move(drawn.x+drawn.width*.35,drawn.y+drawn.height*.35);
-    await owner.mouse.down();
-    for (let i=0;i<5;i++) {
-        await owner.waitForTimeout(50);
-        await owner.mouse.move(drawn.x+drawn.width*(.4+i*.04),drawn.y+drawn.height*.50);
-    }
-    await owner.mouse.up();
-    await member.waitForFunction(()=>{
-        const canvas=document.querySelector('#screen-canvas');
-        return canvas && canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some((value,index)=>index%4===3&&value);
-    },{},timeout);
-    await owner.locator('#meeting').getByRole('button',{name:'Record',exact:true}).click();
-    await member.waitForFunction(()=>document.querySelector('#recording-status')?.textContent.includes('Browser Owner'),null,timeout);
-    await owner.waitForTimeout(1100);
-    await owner.locator('#meeting').getByRole('button',{name:'Stop recording',exact:true}).click();
-    await owner.getByText('Meeting recording saved.',{exact:true}).waitFor(timeout);
-    await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
-    await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
-    await message(owner,'Meeting recording');
 
     const memberId=(await json(member,'/state')).me.id;
     const dm=(await json(owner,endpoint+'/dm',{user:memberId})).id;
@@ -469,13 +540,6 @@ try {
     await post(owner,'One-to-one history survives closing');
     await message(owner,'One-to-one history survives closing');
     await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
-    await start(owner,'voice'); await joinCall(member);
-    await Promise.all([connected(owner,1),connected(member,1)]);
-    await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
-        .some(video=>video.srcObject?.getAudioTracks().some(track=>!track.muted)),null,timeout);
-    await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
-    await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
-
     await member.goto(base+'/?w='+ws+'&c='+channel);
     await (await message(member,'Browser message')).getByRole('button',{name:'Browser Owner',exact:true}).click();
     const authorProfile=member.getByRole('dialog',{name:'Browser Owner'});
@@ -533,7 +597,7 @@ try {
         const avatar=document.querySelector('#channel-badge .avatar').getBoundingClientRect();
         return badge.x===avatar.x && badge.y===avatar.y && badge.width===avatar.width && badge.height===avatar.height;
     }),true);
-    await openRole(mobile,'Start call').waitFor(timeout);
+    await openRole(mobile,'Start call').waitFor({state:videocalls?'visible':'hidden',...timeout});
     if (process.env.CHAT_SCREENSHOTS) await mobile.screenshot({path:'build/chat-mobile-dm.png'});
     const convert=owner.getByRole('button',{name:'Convert to private channel',exact:true});
     if (!await convert.isVisible()) await openRole(owner,'Browser Member, Browser Third').click();
@@ -802,7 +866,7 @@ try {
         return window.dispatchEvent(event);
     }),true);
     await openRole(owner,'Profile menu').click();
-    await openRole(owner,'Install Chat').click();
+    await openRole(owner,'Install Super Simple Chat').click();
     await owner.waitForFunction(()=>window.chatInstallPrompted,{},timeout);
     await owner.locator('.rail [data-do=chat]').click();
     assert.equal(await owner.locator('.composer-format').isVisible(),false);
@@ -877,7 +941,7 @@ try {
     },null,timeout);
     await json(member,'/account/profile',{first_name:'Browser',last_name:'Member',display_name:'Member alias'});
     await owner.goto(base+`/app/${workspaceKey}/preferences/messages`);
-    await owner.getByLabel('Prefer display names throughout Chat').check();
+    await owner.getByLabel('Prefer display names throughout Super Simple Chat').check();
     await openRole(owner,'Save preferences').click();
     const aliasLink=owner.locator('#sidebar-groups').getByRole('link',{name:'Member alias',exact:true});
     await aliasLink.click();
@@ -930,18 +994,23 @@ try {
     await member.getByRole('dialog',{name:'Leave channel'}).getByRole('button',{name:'Leave channel'}).click();
     await member.locator(`#sidebar-groups [data-channel="${shared}"]`).waitFor({state:'detached',...timeout});
     assert.deepEqual(errors,[]);
-    console.log('Browser workflows passed, including three-peer video, screen annotations, recording, and one-to-one voice');
+    console.log('Browser workflows passed');
 } catch(error) {
     if (process.env.CHAT_SCREENSHOTS) {
         for (const [index,context] of contexts.entries()) {
             for (const page of context.pages()) await page.screenshot({path:`build/chat-failure-${index}.png`}).catch(()=>{});
         }
         writeFileSync('build/browser-server.log',serverLog);
+        if (callServer) writeFileSync('build/browser-videocalls.log',callServerLog);
     }
     throw error;
 } finally {
     await browser.close();
     server.kill('SIGTERM');
     await once(server,'exit');
+    if (callServer) {
+        callServer.kill('SIGTERM');
+        await once(callServer,'exit');
+    }
     rmSync(temp,{recursive:true,force:true});
 }

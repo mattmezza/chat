@@ -27,17 +27,17 @@ static bool digest_render_send(const app_state *app, Json *profile, Id count, co
     int length=snprintf(url,sizeof(url),"%s/app/%s/activity",app->origin && *app->origin ? app->origin : "http://127.0.0.1:8080",workspace);
     if (length<0 || (size_t)length>=sizeof(url)) return false;
     const bare_mail_template template={
-        .subject=BARE_STR("Your Chat activity digest"),
-        .text=BARE_STR("Hi {{name}},\n\nHere’s your daily Chat digest. You have {{count}} unread activity items. "
-            "Open Chat to view your mentions, direct messages and followed threads.\n\n{{url}}\n\n"
+        .subject=BARE_STR("Your Super Simple Chat activity digest"),
+        .text=BARE_STR("Hi {{name}},\n\nHere’s your daily Super Simple Chat digest. You have {{count}} unread activity items. "
+            "Open Super Simple Chat to view your mentions, direct messages and followed threads.\n\n{{url}}\n\n"
             "You can change your email delivery settings in Preferences → Notifications.\n"),
         .html=BARE_STR("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><body style=\"margin:0;background:#f4effb;"
             "font:16px/1.6 system-ui,sans-serif;color:#262034\"><table role=\"presentation\" width=\"100%\"><tr><td align=\"center\" "
             "style=\"padding:32px 12px\"><table role=\"presentation\" width=\"100%\" style=\"max-width:560px;background:white;"
             "border-radius:16px;border:1px solid #e1dbe9\"><tr><td style=\"background:#251641;color:white;padding:18px 28px;"
-            "border-radius:16px 16px 0 0;font-size:22px;font-weight:bold\">Chat</td></tr><tr><td style=\"padding:24px 28px\">"
+            "border-radius:16px 16px 0 0;font-size:22px;font-weight:bold\">Super Simple Chat</td></tr><tr><td style=\"padding:24px 28px\">"
             "<h1 style=\"margin:0 0 12px;font-size:27px\">Your daily activity</h1><p>Hi {{name}},</p><p>You have <strong>{{count}}"
-            " unread activity items</strong>. Open Chat to see your mentions, direct messages and followed threads.</p>"
+            " unread activity items</strong>. Open Super Simple Chat to see your mentions, direct messages and followed threads.</p>"
             "<p style=\"margin:28px 0\"><a href=\"{{url}}\" style=\"padding:12px 18px;color:white;background:#6338b8;border-radius:8px;"
             "text-decoration:none;font-weight:bold\">Open activity</a></p><p style=\"font-size:13px;color:#72697f\">Change your email delivery "
             "settings in Preferences → Notifications.</p></td></tr></table></td></tr></table></body></html>")
@@ -121,7 +121,7 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
             } else if (due) {
                 ++failures;
                 Id delay=60LL << (failures>7 ? 7 : failures);
-                fprintf(stderr,"Chat digest delivery failed for user %lld\n",user);
+                fprintf(stderr,"Super Simple Chat digest delivery failed for user %lld\n",user);
                 if (now+delay<next) next=now+delay;
             } else if (paused>now && paused<next) {
                 next=paused;
@@ -164,9 +164,9 @@ static void dispatch_push(sqlite3 *db, Id now)
         if (count) {
             Json *payload=json_object_new_object();
             char summary[120];
-            if (count==1) snprintf(summary,sizeof(summary),"You have new activity in Chat");
+            if (count==1) snprintf(summary,sizeof(summary),"You have new activity in Super Simple Chat");
             else snprintf(summary,sizeof(summary),"You have %lld%s new updates",count,count==101?"+":"");
-            add_text(payload,"title","Chat");
+            add_text(payload,"title","Super Simple Chat");
             add_text(payload,"workspace",str(recent,"workspace_key"));
             add_text(payload,"body",count==1 && flag(target,"preview") && *str(recent,"preview") ? str(recent,"preview") : summary);
             add_int(payload,"count",activity_count(db,user));
@@ -192,7 +192,7 @@ static void dispatch_push(sqlite3 *db, Id now)
             Id backoff=90LL << (failures>6 ? 6 : failures);
             run_sql(db,"UPDATE push_subscriptions SET next_attempt=?,failures=? WHERE id=? AND user_id=? AND next_attempt=?",
                 "iiiii",now+backoff,failures,id,user,now+120);
-            fprintf(stderr,"Chat push delivery failed for subscription %lld (HTTP %d)\n",id,status);
+            fprintf(stderr,"Super Simple Chat push delivery failed for subscription %lld (HTTP %d)\n",id,status);
         }
     }
     json_object_put(targets);

@@ -25,7 +25,7 @@ bare_response *view_error_page(bare_request *r, int status)
 {
     static const struct { int status; const char *title, *description; } pages[] = {
         {400, "Invalid request", "Check the link and try again."},
-        {401, "Sign in to continue", "Your session may have expired. Sign in to open Chat."},
+        {401, "Sign in to continue", "Your session may have expired. Sign in to open Super Simple Chat."},
         {403, "Access denied", "Ask a workspace admin if you need access."},
         {404, "Page not found", "This link may be out of date, or you may need an invitation to open it."},
         {405, "Action unavailable", "Open the workspace and try the action again."},
@@ -34,11 +34,11 @@ bare_response *view_error_page(bare_request *r, int status)
         {413, "File too large", "Choose a smaller file or ask a workspace admin about the upload limit."},
         {422, "Check your request", "Review the link or return to the workspace and try again."},
         {429, "Too many requests", "Wait a moment and try again."},
-        {500, "Something went wrong", "Chat hit an unexpected error. Try again in a moment."},
-        {503, "Chat is temporarily unavailable", "Give it a moment, then try again."},
+        {500, "Something went wrong", "Super Simple Chat hit an unexpected error. Try again in a moment."},
+        {503, "Super Simple Chat is temporarily unavailable", "Give it a moment, then try again."},
         {504, "This is taking too long", "The request timed out. Try again in a moment."},
     };
-    const char *title = "This page is unavailable", *description = "Return to Chat and try again.";
+    const char *title = "This page is unavailable", *description = "Return to Super Simple Chat and try again.";
     for (size_t i = 0; i < sizeof(pages) / sizeof(*pages); ++i)
         if (pages[i].status == status) {
             title = pages[i].title;
@@ -46,7 +46,7 @@ bare_response *view_error_page(bare_request *r, int status)
             break;
         }
     bool retry = status >= 500 || status == 429;
-    const char *action = status == 401 ? "Sign in" : retry ? "Try again" : "Go to Chat";
+    const char *action = status == 401 ? "Sign in" : retry ? "Try again" : "Go to Super Simple Chat";
     const char *destination = status == 401 ? "/login" : retry ? "" : "/";
     char code[16];
     snprintf(code, sizeof(code), "%d", status);
@@ -673,7 +673,7 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
         box_end(b);
         box(b, "Move workspace content");
         box_body(b);
-        buf(b, "<p>Import a Slack JSON export or download Chat content and files you can access.</p><div class=\"flex flex-wrap gap-2\">");
+        buf(b, "<p>Import a Slack JSON export or download Super Simple Chat content and files you can access.</p><div class=\"flex flex-wrap gap-2\">");
         view_button(b, "data-setting", "import", "secondary", "import", "Import Slack export");
         buf(b, "<a class=\"secondary\" href=\"/w/%lld/export\">", c->workspace);
         view_icon(b, "download");

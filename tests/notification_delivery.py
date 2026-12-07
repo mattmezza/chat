@@ -121,7 +121,7 @@ def run(temp):
             mail = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=50))
             assert time.time() >= until
             assert mail["To"] == "member@example.test"
-            assert mail["Subject"] == "Your Chat activity digest"
+            assert mail["Subject"] == "Your Super Simple Chat activity digest"
             assert mail.get_content_type() == "multipart/alternative"
             assert "Hi Tess" in mail.get_body(preferencelist=("plain",)).get_content()
             assert base+f"/app/{root['workspaces'][0]['url_key']}/activity" in mail.get_body(preferencelist=("html",)).get_content()

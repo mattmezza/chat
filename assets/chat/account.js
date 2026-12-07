@@ -11,11 +11,11 @@ export function localDateTime(timestamp) {
 
 export async function configurePush(api, enabled) {
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window))
-    throw Error("Push requires a supported browser. On iPhone or iPad, open Chat from your Home Screen.");
+    throw Error("Push requires a supported browser. On iPhone or iPad, open Super Simple Chat from your Home Screen.");
   if (enabled && await Notification.requestPermission() !== "granted")
-    throw Error("Allow Chat notifications in your browser or device settings.");
+    throw Error("Allow Super Simple Chat notifications in your browser or device settings.");
   const registration = await navigator.serviceWorker.getRegistration();
-  if (!registration?.active) throw Error("Reload Chat after its service worker finishes installing.");
+  if (!registration?.active) throw Error("Reload Super Simple Chat after its service worker finishes installing.");
   let sub = await registration.pushManager.getSubscription();
   if (!enabled) {
     if (sub) {
@@ -25,7 +25,7 @@ export async function configurePush(api, enabled) {
     return;
   }
   const { key } = await api("/notifications/push");
-  if (!key) throw Error("The Chat administrator has not configured Web Push.");
+  if (!key) throw Error("The Super Simple Chat administrator has not configured Web Push.");
   const bytes = Uint8Array.from(atob(key.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - key.length % 4) % 4)),
     (character) => character.charCodeAt(0));
   if (sub && new Uint8Array(sub.options.applicationServerKey).some((byte, i) => byte !== bytes[i])) {

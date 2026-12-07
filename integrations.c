@@ -255,12 +255,6 @@ void *chat_maintenance(void *app)
                     "AND NOT EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=link_cards.id)","i",gc))
                     run_sql(db,"DELETE FROM link_gc WHERE link_id<=?","i",gc);
                 run_sql(db, "DELETE FROM signals WHERE created<unixepoch()-180", "");
-                run_sql(db,
-                        "UPDATE rooms SET ended=unixepoch() WHERE ended IS NULL AND created<unixepoch()-35 AND "
-                        "NOT EXISTS "
-                        "(SELECT 1 FROM participants p WHERE p.room_id=rooms.id AND p.heartbeat>unixepoch()-35 "
-                        "AND p.left_at IS NULL)",
-                        "");
                 run_sql(db, "COMMIT", "");
             }
             sqlite3_close(db);

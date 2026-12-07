@@ -1,4 +1,4 @@
-"""Embed Chat's public PWA assets in the bare executable."""
+"""Embed Super Simple Chat's public PWA assets in the bare executable."""
 from pathlib import Path
 import mimetypes
 import sys

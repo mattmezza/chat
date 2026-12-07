@@ -306,14 +306,14 @@ typedef struct {
 } PreferenceTab;
 
 static const PreferenceTab tabs[] = {
-    {"profile","Profile","Choose how teammates see you across Chat."},
+    {"profile","Profile","Choose how teammates see you across Super Simple Chat."},
     {"status","Status & availability","Share what you’re doing and set when you’re available."},
     {"notifications","Notifications","Choose which conversations can interrupt you and when."},
     {"home","Home","Choose which conversations appear in your sidebar."},
     {"navigation","Navigation","Adjust the workspace navigation rail."},
     {"appearance","Appearance","Choose the colors and typography you use across devices."},
     {"messages","Messages & media","Adjust how messages and attachments are displayed."},
-    {"region","Language & region","Set your local time and how Chat displays timestamps."},
+    {"region","Language & region","Set your local time and how Super Simple Chat displays timestamps."},
     {"accessibility","Accessibility","Adjust the interface for readability and comfort."},
     {"reading","Mark as read","Control when conversations are marked as read."},
     {"calls","Audio & video","Choose the default for new calls."},
@@ -451,7 +451,7 @@ bare_response *preferences_view(bare_request *r)
                 "standard","Standard","small","Small","large","Large","extra-large","Extra large",NULL});
             choices(&b,"message_time","Message timestamps",str(p,"message_time"),(const char *const[]){
                 "clock","Clock time","relative","Relative time",NULL});
-            check(&b,"show_display","Prefer display names throughout Chat",p,false);
+            check(&b,"show_display","Prefer display names throughout Super Simple Chat",p,false);
             check(&b,"compact","Use compact spacing between messages",p,false);
             check(&b,"previews","Show image previews in conversations",p,true);
             check(&b,"link_previews","Automatically preview links in conversations",p,true);
@@ -493,7 +493,7 @@ bare_response *preferences_view(bare_request *r)
         }
         buf(&b,"<div class=\"preference-actions\"><button class=\"primary\">Save preferences</button></div></form></section>");
         if (!strcmp(tab,"notifications"))
-            buf(&b,"<section class=\"preference-card\"><h3>This device</h3><p>On iPhone or iPad, install Chat on your Home Screen first.</p>"
+            buf(&b,"<section class=\"preference-card\"><h3>This device</h3><p>On iPhone or iPad, install Super Simple Chat on your Home Screen first.</p>"
                 "<div class=\"preference-actions\"><button class=\"secondary\" data-push=\"off\">Disable push here</button>"
                 "<button class=\"primary\" data-push=\"on\">Enable push here</button></div></section>");
         if (!strcmp(tab,"advanced")) buf(&b,"<div data-outbox></div>");

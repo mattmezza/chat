@@ -214,6 +214,18 @@ static const char *login_redirect(bare_request *r, const char *page)
     return url;
 }
 
+#ifdef APP_HTML
+static bare_html_field social_preview(bare_request *r)
+{
+    const app_state *app=bare_request_app_context(r);
+    const char *origin=app->origin ? app->origin : "";
+    char url[512];
+    snprintf(url,sizeof(url),"%s/assets/chat/social-preview.jpg",origin);
+    const char *value=request_string(r,(bare_str){url,strlen(url)});
+    return (bare_html_field){.name="social_preview",.value={value,strlen(value)}};
+}
+#endif
+
 bare_response *home(bare_request *r)
 {
     const char *key = param(r, "key");
@@ -225,7 +237,7 @@ bare_response *home(bare_request *r)
 #endif
     bare_status access = chat_authorize(r, BARE_SESSION);
     if (access != BARE_OK) {
-        if (access != BARE_UNAUTHENTICATED) return problem(r, 503, "Chat is temporarily unavailable.");
+        if (access != BARE_UNAUTHENTICATED) return problem(r, 503, "Super Simple Chat is temporarily unavailable.");
         bare_str query = bare_request_query(r);
         if (query.len > 2048 || (query.len && (memchr(query.data, '\n', query.len) || memchr(query.data, '\r', query.len) ||
             memchr(query.data, '\\', query.len))))
@@ -251,9 +263,10 @@ bare_response *home(bare_request *r)
     }
     bare_html_field fields[] = {
         {.name = "csrf", .value = {a->csrf, 64}},
+        social_preview(r),
         {.name = "reload", .trusted_html = true},
     };
-    return render_page(r, "home", fields, 2);
+    return render_page(r, "home", fields, sizeof(fields)/sizeof(*fields));
 #else
     (void)a;
     return ok(r);
@@ -264,7 +277,7 @@ bare_response *login_page(bare_request *r)
 {
 #ifdef APP_HTML
     sqlite3 *db = chat_db(bare_request_app_context(r));
-    if (!db) return problem(r, 503, "Chat is temporarily unavailable.");
+    if (!db) return problem(r, 503, "Super Simple Chat is temporarily unavailable.");
     bool first = !number(db, "SELECT count(*) FROM members", "");
     bool member_preview = local_demo(r) && demo_member(db);
     sqlite3_close(db);
@@ -289,6 +302,7 @@ bare_response *login_page(bare_request *r)
                                 {.name = "sso", .value = {sso_html, strlen(sso_html)}, .trusted_html = true},
                                 {.name = "demo_member", .value = member_preview ? BARE_STR("<button type=\"button\" class=\"login-sso\" "
                                     "data-demo-member>Try the demo as a workspace member</button>") : BARE_STR(""), .trusted_html = true},
+                                social_preview(r),
                                 {.name = "reload", .trusted_html = true}};
     return render_page(r, "login", fields, sizeof(fields) / sizeof(*fields));
 #else

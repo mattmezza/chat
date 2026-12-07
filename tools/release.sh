@@ -15,11 +15,11 @@ if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
     [ "$(git rev-parse "$tag^{commit}")" = "$head" ] || fail "Tag $tag points to a different commit."
     git verify-tag "$tag"
 else
-    git tag -s "$tag" -m "Chat $tag"
+    git tag -s "$tag" -m "Super Simple Chat $tag"
 fi
 git push origin "refs/tags/$tag"
 if gh release view "$tag" >/dev/null 2>&1; then
     gh release view "$tag" --json url --jq .url
 else
-    gh release create "$tag" --verify-tag --title "Chat $tag" --generate-notes
+    gh release create "$tag" --verify-tag --title "Super Simple Chat $tag" --generate-notes
 fi

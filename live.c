@@ -11,12 +11,12 @@
 typedef struct live_peer {
     struct live_peer *next;
     Id workspace, user;
-    char session[65];
+    char session[65], meeting[33];
     atomic_llong watch;
     atomic_bool closed;
     pthread_mutex_t mailbox;
     char frame[512];
-    Id channel, workspace_version, user_version, data_version, expires;
+    Id channel, workspace_version, user_version, data_version, expires, meeting_cursor;
     char cursor[17];
     bool denied;
 } LivePeer;
@@ -31,7 +31,7 @@ struct live_updates {
 typedef struct {
     LiveUpdates *live;
     Id workspace, user;
-    char session[65];
+    char session[65], meeting[33];
     LivePeer *peer;
 } LiveSocket;
 
@@ -53,6 +53,8 @@ static void socket_open(bare_ws *socket, void *context)
     peer->workspace=client->workspace;
     peer->user=client->user;
     memcpy(peer->session,client->session,sizeof(peer->session));
+    memcpy(peer->meeting,client->meeting,sizeof(peer->meeting));
+    peer->meeting_cursor=-1;
     peer->channel=-1;
     atomic_init(&peer->watch,-1);
     atomic_init(&peer->closed,false);
@@ -67,6 +69,10 @@ static void socket_message(bare_ws *socket, void *context, bare_ws_message_type 
     if (!client->peer) return;
     if (type==BARE_WS_TEXT && matching(message,"ping")) {
         send_frame(socket,BARE_STR("pong"));
+        return;
+    }
+    if (*client->meeting) {
+        (void)bare_ws_close(socket,1008);
         return;
     }
     char id[20];
@@ -109,10 +115,20 @@ bare_response *live_connect(bare_request *request)
     if (!app->live) return problem(request,503,"Live updates are temporarily unavailable.");
     Context c;
     if (!context_open(&c,request,false)) return problem(request,403,"Workspace access is required.");
+    const char *meeting=query(request,"meeting");
+    if (*meeting && (strlen(meeting)!=32 || strspn(meeting,"0123456789abcdef")!=32 ||
+        !number(c.db,"SELECT 1 FROM rooms r JOIN channels c ON c.id=r.channel_id "
+            "JOIN participants p ON p.room_id=r.id JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=p.user_id "
+            "WHERE r.id=? AND c.workspace_id=? AND p.user_id=? AND p.left_at IS NULL AND r.ended IS NULL "
+            "AND r.ready=1 AND c.archived IS NULL","sii",meeting,c.workspace,c.actor->id))) {
+        sqlite3_close(c.db);
+        return problem(request,403,"Meeting access is required.");
+    }
     sqlite3_close(c.db);
     LiveSocket *client=bare_request_alloc(request,sizeof(*client));
     if (!client) return bare_error(request,BARE_INTERNAL);
     *client=(LiveSocket){.live=app->live,.workspace=c.workspace,.user=c.actor->id};
+    snprintf(client->meeting,sizeof(client->meeting),"%s",meeting);
     if (!bare_secret_digest(bare_request_cookie(request,"chat"),client->session))
         return bare_error(request,BARE_UNAUTHENTICATED);
     return bare_websocket(request,&(bare_websocket_options){
@@ -162,9 +178,43 @@ static bool snapshot(sqlite3 *db, LivePeer *peer, Id channel, Id now)
     return published;
 }
 
+static void advance_meeting(sqlite3 *db, LivePeer *peer, Id now)
+{
+    sqlite3_stmt *stmt=sql(db,"SELECT (SELECT coalesce(max(id),0) FROM signals WHERE room_id=r.id),s.expires "
+        "FROM rooms r JOIN channels c ON c.id=r.channel_id "
+        "JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
+        "JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=cm.user_id "
+        "JOIN participants p ON p.room_id=r.id AND p.user_id=cm.user_id AND p.left_at IS NULL "
+        "JOIN sessions s ON s.user_id=cm.user_id AND s.token=?4 AND s.expires>?5 "
+        "WHERE r.id=?2 AND c.workspace_id=?3 AND r.ended IS NULL AND r.ready=1 AND c.archived IS NULL",
+        "isisi",peer->user,peer->meeting,peer->workspace,peer->session,now);
+    int state=stmt ? sqlite3_step(stmt) : SQLITE_ERROR;
+    if (state==SQLITE_ROW) {
+        Id cursor=sqlite3_column_int64(stmt,0);
+        peer->expires=sqlite3_column_int64(stmt,1);
+        if (peer->meeting_cursor!=cursor) {
+            char event[64];
+            snprintf(event,sizeof(event),"{\"events\":%lld}",cursor);
+            publish(peer,event);
+            peer->meeting_cursor=cursor;
+        }
+    } else if (state==SQLITE_DONE) {
+        publish(peer,"{\"ended\":true}");
+        peer->denied=true;
+    }
+    sqlite3_finalize(stmt);
+}
+
 static void advance(sqlite3_stmt *versions, LivePeer *peer, Id now, Id current)
 {
     if (peer->denied) return;
+    if (*peer->meeting) {
+        if (current!=peer->data_version || now>=peer->expires) {
+            advance_meeting(sqlite3_db_handle(versions),peer,now);
+            peer->data_version=current;
+        }
+        return;
+    }
     Id channel=atomic_load(&peer->watch);
     if (channel<0 || (channel==peer->channel && current && current==peer->data_version && now<peer->expires))
         return;

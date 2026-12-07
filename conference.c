@@ -1,194 +1,408 @@
 #include "chat.h"
+#include "bare_http_client.h"
+
+#include <curl/curl.h>
+#include <pthread.h>
 #include <stdio.h>
-#include <openssl/hmac.h>
-#include <time.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-static bool hex_id(const char *s) { return strlen(s) == 32 && strspn(s, "0123456789abcdef") == 32; }
-
-static Id peer_user(sqlite3 *db, const char *room, const char *peer)
+static bool room_id(const char *value)
 {
-    return number(db,
-                  "SELECT user_id FROM participants WHERE room_id=? AND peer=? AND left_at IS NULL AND "
-                  "heartbeat>unixepoch()-35",
-                  "ss", room, peer);
+    return strlen(value)==32 && strspn(value,"0123456789abcdef")==32;
 }
 
-static void ice_config(Json *out, Id actor)
+static bool origin_valid(const char *value, const char *secure, const char *plain)
 {
-    Json *ice = json_object_new_array();
-    const char *stun = getenv("CHAT_STUN"), *turn = getenv("CHAT_TURN"),
-               *username = getenv("CHAT_TURN_USER"), *password = getenv("CHAT_TURN_PASSWORD");
-    if (!stun || !*stun)
-        stun = "stun:stun.l.google.com:19302";
-    if (strcmp(stun, "off")) {
-        Json *st = json_object_new_object();
-        add_text(st, "urls", stun);
-        json_object_array_add(ice, st);
+    size_t tls=strlen(secure), local=strlen(plain), length=strlen(value);
+    const char *authority=!strncmp(value,secure,tls) ? value+tls :
+        !strncmp(value,plain,local) ? value+local : "";
+    if (!*authority || length>270 ||
+        strspn(authority,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]")!=strlen(authority))
+        return false;
+    if (!strncmp(value,secure,tls)) return true;
+    return !strncmp(authority,"127.0.0.1:",10) || !strcmp(authority,"127.0.0.1") ||
+        !strncmp(authority,"localhost:",10) || !strcmp(authority,"localhost") ||
+        !strncmp(authority,"[::1]:",6) || !strcmp(authority,"[::1]");
+}
+
+bool meeting_configure(app_state *app)
+{
+    const char *control=getenv("CHAT_VIDEOCALLS_URL"), *key=getenv("CHAT_VIDEOCALLS_API_KEY");
+    const char *signal=getenv("CHAT_VIDEOCALLS_SIGNAL_ORIGIN");
+    if ((!control || !*control) && (!key || !*key) && (!signal || !*signal)) return true;
+    if (!control || !key || !signal || !origin_valid(control,"https://","http://") ||
+        !origin_valid(signal,"wss://","ws://") || strlen(key)<32 || strlen(key)>256 ||
+        strspn(key,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~+/=")!=strlen(key)) {
+        fputs("Set SSC_VIDEOCALLS_URL, SSC_VIDEOCALLS_API_KEY and SSC_VIDEOCALLS_SIGNAL_ORIGIN. Use HTTPS and WSS, or loopback HTTP and WS.\n",stderr);
+        return false;
     }
-    const char *secret = getenv("CHAT_TURN_SECRET");
-    char ephemeral_user[80], ephemeral_password[80];
-    if (secret && *secret) {
-        unsigned char digest[EVP_MAX_MD_SIZE];
-        unsigned length;
-        snprintf(ephemeral_user, sizeof(ephemeral_user), "%lld:chat-%lld", (Id)time(NULL) + 3600, actor);
-        if (HMAC(EVP_sha1(), secret, (int)strlen(secret), (const unsigned char *)ephemeral_user,
-                 strlen(ephemeral_user), digest, &length) &&
-            EVP_EncodeBlock((unsigned char *)ephemeral_password, digest, (int)length) > 0) {
-            username = ephemeral_user;
-            password = ephemeral_password;
+    app->call_control=control;
+    app->call_key=key;
+    app->call_signal=signal;
+    return true;
+}
+
+static size_t receive(char *data, size_t size, size_t count, void *context)
+{
+    Buffer *body=context;
+    size_t length=size*count;
+    if (length>32768 || body->len>32768-length) return 0;
+    if (memchr(data,0,length)) return 0;
+    buf(body,"%.*s",(int)length,data);
+    return body->failed ? 0 : length;
+}
+
+static long videocalls(const app_state *app, const char *method, const char *target, Json *body, Json **reply)
+{
+    if (reply) *reply=NULL;
+    if (!app->call_control) return 0;
+    const char *ca=getenv("CHAT_VIDEOCALLS_CA_FILE");
+    char auth[290];
+    if (!strncmp(app->call_control,"https://",8)) {
+        bare_http_client client;
+        bare_http_options options={.origin=app->call_control,.ca_file=ca && *ca ? ca : NULL,.timeout_ms=2300};
+        if (bare_curl_http(&options,&client)!=BARE_OK) return 0;
+        snprintf(auth,sizeof(auth),"Bearer %s",app->call_key);
+        const bare_header headers[]={{"Authorization",auth},
+                                     { "Content-Type","application/json" }};
+        const char *json=body ? json_object_to_json_string_ext(body,JSON_C_TO_STRING_PLAIN) : "";
+        bare_http_call call={
+            .method=!strcmp(method,"POST") ? BARE_POST : !strcmp(method,"DELETE") ? BARE_DELETE : BARE_GET,
+            .target=target,.headers=headers,.header_count=2,.body={json,strlen(json)},
+        };
+        char response[32768];
+        bare_http_result result;
+        if (bare_http_send(&client,NULL,&call,(bare_http_buffers){.body=response,.body_capacity=sizeof(response)},
+                           &result)!=BARE_OK) return 0;
+        if (reply && result.body.len) *reply=read_json(result.body);
+        return result.status;
+    }
+    /* The published Videocalls development server supports plain HTTP on loopback. */
+    CURL *curl=curl_easy_init();
+    if (!curl) return 0;
+    char url[440];
+    snprintf(url,sizeof(url),"%s%s",app->call_control,target);
+    snprintf(auth,sizeof(auth),"Authorization: Bearer %s",app->call_key);
+    struct curl_slist *headers=curl_slist_append(NULL,auth);
+    struct curl_slist *with_content=curl_slist_append(headers,"Content-Type: application/json");
+    if (!headers || !with_content) {
+        curl_slist_free_all(with_content ? with_content : headers);
+        curl_easy_cleanup(curl);
+        return 0;
+    }
+    Buffer response={0};
+    curl_easy_setopt(curl,CURLOPT_URL,url);
+    curl_easy_setopt(curl,CURLOPT_PROTOCOLS_STR,"http");
+    curl_easy_setopt(curl,CURLOPT_PROXY,"");
+    curl_easy_setopt(curl,CURLOPT_DISALLOW_USERNAME_IN_URL,1L);
+    curl_easy_setopt(curl,CURLOPT_HTTPHEADER,headers);
+    if (body) curl_easy_setopt(curl,CURLOPT_POSTFIELDS,json_object_to_json_string_ext(body,JSON_C_TO_STRING_PLAIN));
+    curl_easy_setopt(curl,CURLOPT_CUSTOMREQUEST,method);
+    curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT_MS,900L);
+    curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,2300L);
+    curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
+    curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,receive);
+    curl_easy_setopt(curl,CURLOPT_WRITEDATA,&response);
+    long status=0;
+    if (curl_easy_perform(curl)==CURLE_OK) {
+        curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
+        if (reply && response.len) *reply=read_json((bare_str){response.data,response.len});
+    }
+    clear(&response);
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+    return status;
+}
+
+static long remote_close(const app_state *app, const char *room, Id user)
+{
+    char target[100];
+    if (user) snprintf(target,sizeof(target),"/v1/rooms/%s/participants/u%lld",room,user);
+    else snprintf(target,sizeof(target),"/v1/rooms/%s",room);
+    return videocalls(app,"DELETE",target,NULL,NULL);
+}
+
+static bool gone(long status)
+{
+    return status==404 || status==410;
+}
+
+static bool complete(long status)
+{
+    return status>=200 && status<300;
+}
+
+static void close_local(sqlite3 *db, const char *room, bool closed)
+{
+    run_sql(db,"UPDATE rooms SET ended=coalesce(ended,unixepoch()),remote_closed=? WHERE id=?",
+            "is",(Id)closed,room);
+    run_sql(db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND left_at IS NULL","s",room);
+}
+
+static bare_response *start_call(Context *c, const app_state *app, Json *input)
+{
+    const char *requested=!strcmp(str(input,"mode"),"voice") ? "voice" : "video";
+    char room[33]="";
+    Json *current=rows(c->db,"SELECT id,ready FROM rooms WHERE channel_id=? AND ended IS NULL","i",c->channel);
+    Json *existing=json_object_array_get_idx(current,0);
+    snprintf(room,sizeof(room),"%s",str(existing,"id"));
+    bool ready=val(existing,"ready"), reserved=*room;
+    json_object_put(current);
+    if (!reserved) {
+        reserved=random_hex(room,16) && run_sql(c->db,
+            "INSERT INTO rooms(id,channel_id,host,mode,ready,remote_closed,occupied_at) VALUES(?,?,?,?,0,0,unixepoch())",
+            "siis",room,c->channel,c->actor->id,requested);
+    }
+    if (!reserved || !run_sql(c->db,"COMMIT",""))
+        return problem(c->req,503,"Could not reserve the call. Try again.");
+    if (!ready) {
+        Json *create=json_object_new_object();
+        add_text(create,"id",room);
+        add_int(create,"expectedParticipants",number(c->db,"SELECT kind='dm' AND name NOT LIKE 'group-%' "
+            "AND name NOT LIKE 'slack-%' AND name NOT LIKE 'retired-%' FROM channels WHERE id=?","i",c->channel) ? 2 : 12);
+        long result=videocalls(app,"POST","/v1/rooms",create,NULL);
+        json_object_put(create);
+        if (!complete(result))
+            return problem(c->req,503,"The call service could not reserve a room. Try again shortly.");
+        if (!run_sql(c->db,"UPDATE rooms SET ready=1 WHERE id=? AND ready=0 AND ended IS NULL "
+                     "AND EXISTS(SELECT 1 FROM channels WHERE id=rooms.channel_id AND archived IS NULL)","s",room))
+            return problem(c->req,503,"Could not publish the call. Try again.");
+        if (sqlite3_changes(c->db))
+            audit(c->db,c->workspace,c->actor->id,"meeting.started",room);
+    }
+    if (!number(c->db,"SELECT 1 FROM rooms WHERE id=? AND ready=1 AND ended IS NULL","s",room))
+        return problem(c->req,409,"This call has ended.");
+    Json *out=json_object_new_object();
+    add_text(out,"room",room);
+    return reply(c->req,out,200);
+}
+
+static bare_response *admit(Context *c, const app_state *app, const char *room, const char *mode, bool moderate)
+{
+    char target[100], participant[24];
+    snprintf(target,sizeof(target),"/v1/rooms/%s/join-credentials",room);
+    snprintf(participant,sizeof(participant),"u%lld",c->actor->id);
+    Json *join=json_object_new_object(), *credentials=NULL;
+    add_text(join,"participantId",participant);
+    add_int(join,"permissions",7);
+    long result=videocalls(app,"POST",target,join,&credentials);
+    json_object_put(join);
+    if (!complete(result)) {
+        json_object_put(credentials);
+        if (gone(result)) close_local(c->db,room,true);
+        return problem(c->req,gone(result) ? 409 : result==403 ? 403 : 503,
+            gone(result) ? "This call has ended." : result==403 ? "Your call access was removed." :
+            "The call service could not admit you. Try again shortly.");
+    }
+    const char *url=str(credentials,"signalingUrl");
+    size_t length=strlen(app->call_signal);
+    if (strncmp(url,app->call_signal,length) || strcmp(url+length,"/v1/signal") ||
+        !*str(credentials,"token") || !item(credentials,"iceServers")) {
+        json_object_put(credentials);
+        return problem(c->req,502,"The call service returned an unexpected signaling address.");
+    }
+    if (!run_sql(c->db,"BEGIN IMMEDIATE","")) {
+        json_object_put(credentials);
+        return problem(c->req,503,"Could not admit you to the call. Try again.");
+    }
+    bool allowed=number(c->db,"SELECT 1 FROM rooms r JOIN channels c ON c.id=r.channel_id "
+        "JOIN channel_members cm ON cm.channel_id=c.id JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=cm.user_id "
+        "WHERE r.id=? AND r.ended IS NULL AND r.ready=1 AND c.archived IS NULL AND cm.user_id=?","si",room,c->actor->id);
+    if (!allowed || !run_sql(c->db,
+        "INSERT INTO participants(room_id,peer,user_id) VALUES(?,?,?) "
+        "ON CONFLICT(room_id,peer) DO UPDATE SET heartbeat=unixepoch(),left_at=NULL",
+        "ssi",room,participant,c->actor->id) ||
+        !run_sql(c->db,"UPDATE rooms SET occupied_at=unixepoch() WHERE id=?","s",room) ||
+        !run_sql(c->db,"COMMIT","")) {
+        json_object_put(credentials);
+        return problem(c->req,allowed ? 503 : 403,"Could not admit you to this call.");
+    }
+    add_text(credentials,"mode",mode);
+    add_text(credentials,"participant",participant);
+    add(credentials,"can_end",json_object_new_boolean(moderate));
+    return reply(c->req,credentials,200);
+}
+
+static bare_response *call_events(Context *c, const char *room)
+{
+    Json *out=json_object_new_object();
+    add(out,"people",rows(c->db,"SELECT p.peer,u.id," CHAT_USER_NAME("u","?2") " name,u.initials,u.color,"
+        "u.id avatar_user,u.avatar_version,p.recording FROM participants p JOIN users u ON u.id=p.user_id "
+        "WHERE p.room_id=?1 AND p.left_at IS NULL ORDER BY p.joined LIMIT 24",
+        "si",room,(Id)prefers_display_names(c)));
+    add(out,"events",rows(c->db,"SELECT id,kind,sender,payload FROM signals WHERE room_id=? AND id>? ORDER BY id LIMIT 200",
+        "si",room,integer(query(c->req,"after"))));
+    return reply(c->req,out,200);
+}
+
+static bare_response *post_event(Context *c, const char *room, Json *input)
+{
+    const char *kind=str(input,"kind");
+    Json *data=item(input,"payload");
+    char peer[24];
+    snprintf(peer,sizeof(peer),"u%lld",c->actor->id);
+    const char *screen=str(data,"screen");
+    Json *points=item(data,"points");
+    bool stroke=!strcmp(kind,"stroke"), clear_event=!strcmp(kind,"clear"), recording=!strcmp(kind,"recording");
+    bool valid=recording ? json_object_is_type(item(data,"active"),json_type_boolean) :
+        (stroke || clear_event) && screen[0]=='u' && integer(screen+1) &&
+        number(c->db,"SELECT 1 FROM participants WHERE room_id=? AND peer=? AND left_at IS NULL","ss",room,screen);
+    if (stroke) {
+        valid=valid && json_object_is_type(points,json_type_array) && json_object_array_length(points)==4;
+        for (size_t i=0;valid && i<4;i++) {
+            Json *point=json_object_array_get_idx(points,i);
+            double coordinate=json_object_get_double(point);
+            valid=(json_object_is_type(point,json_type_double) || json_object_is_type(point,json_type_int)) &&
+                coordinate>=0 && coordinate<=1;
         }
     }
-    if (turn && *turn && username && password) {
-        Json *server = json_object_new_object();
-        add_text(server, "urls", turn);
-        add_text(server, "username", username);
-        add_text(server, "credential", password);
-        json_object_array_add(ice, server);
-    }
-    add(out, "ice", ice);
+    const char *encoded=json_object_to_json_string_ext(data,JSON_C_TO_STRING_PLAIN);
+    if (!valid || !encoded || strlen(encoded)>240) return problem(c->req,422,"Invalid call event.");
+    if (number(c->db,"SELECT count(*) FROM signals WHERE room_id=? AND sender=? AND created>=unixepoch()-1","ss",room,peer)>=80)
+        return problem(c->req,429,"Too many call events.");
+    if ((recording && !run_sql(c->db,"UPDATE participants SET recording=? WHERE room_id=? AND peer=?",
+                               "iss",(Id)flag(data,"active"),room,peer)) ||
+        !run_sql(c->db,"INSERT INTO signals(room_id,sender,target,kind,payload) VALUES(?,?,'*',?,?)",
+                 "ssss",room,peer,kind,encoded) || !run_sql(c->db,"COMMIT",""))
+        return problem(c->req,503,"Could not save the call event.");
+    return ok(c->req);
 }
 
 bare_response *room_action(bare_request *r)
 {
-    const char *action = param(r, "action");
-    bool polling = !strcmp(action, "poll");
+    const app_state *app=bare_request_app_context(r);
+    const char *action=param(r,"action");
+    bool read=bare_request_method(r)==BARE_GET;
+    bool start=!read && !strcmp(action,"start"), event=!read && !strcmp(action,"event");
     Context c;
-    if (!context_open(&c, r, !polling) || !c.channel)
-        return problem(r, 404, "Meeting unavailable.");
-    if (!channel_joined(c.db,c.channel,c.actor->id)) {
-        sqlite3_close(c.db);
-        return problem(r,403,"Join this channel to participate in a meeting.");
-    }
-    if ((!strcmp(action, "start") || !strcmp(action, "join")) &&
-        number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
-        sqlite3_close(c.db);
-        return problem(r, 409, "This channel is archived.");
-    }
-    Json *p = polling ? NULL : read_json(bare_request_body(r));
-    const char *room = polling ? query(r, "room") : str(p, "room"),
-               *peer = polling ? query(r, "peer") : str(p, "peer");
-    Id ch = c.channel, user = c.actor->id;
-    Json *out = json_object_new_object();
-    bool success = false;
-    int status = 422;
-    if (hex_id(peer) && (!strcmp(action, "start") || !strcmp(action, "join"))) {
-        char active[33] = {0};
-        sqlite3_stmt *row =
-            sql(c.db, "SELECT id,mode FROM rooms WHERE channel_id=? AND ended IS NULL", "i", ch);
-        const char *requested = !strcmp(str(p, "mode"), "voice") ? "voice" : "video";
-        char mode[8];
-        snprintf(mode, sizeof(mode), "%s", requested);
-        if (row && sqlite3_step(row) == SQLITE_ROW) {
-            snprintf(active, sizeof(active), "%s", col(row, 0));
-            snprintf(mode, sizeof(mode), "%s", col(row, 1));
-        }
-        sqlite3_finalize(row);
-        bool should_start = !strcmp(action, "start") && !*active;
-        bool ok_room = should_start
-                           ? random_hex(active, 16) &&
-                                 run_sql(c.db, "INSERT INTO rooms(id,channel_id,host,mode) VALUES(?,?,?,?)",
-                                         "siis", active, ch, user, mode)
-                           : *active && (!*room || !strcmp(active, room));
-        if (ok_room &&
-            number(c.db,
-                   "SELECT count(*) FROM participants WHERE room_id=? AND left_at IS NULL AND "
-                   "heartbeat>unixepoch()-35",
-                   "s", active) < 12 &&
-            run_sql(c.db,
-                    "INSERT INTO participants(room_id,peer,user_id) VALUES(?,?,?) "
-                    "ON CONFLICT(room_id,peer) DO UPDATE SET heartbeat=unixepoch(),left_at=NULL WHERE "
-                    "user_id=excluded.user_id",
-                    "ssi", active, peer, user) &&
-            sqlite3_changes(c.db)) {
-            add_text(out, "room", active);
-            add_text(out, "mode", mode);
-            add_int(out, "host", number(c.db, "SELECT host FROM rooms WHERE id=?", "s", active));
-            add_int(out, "cursor",
-                    number(c.db, "SELECT coalesce(max(id),0) FROM signals WHERE room_id=?", "s", active));
-            ice_config(out, user);
-            if (should_start)
-                audit(c.db, c.workspace, user, "meeting.started", mode);
-            success = true;
-        } else
-            status = 409;
-    } else if (hex_id(room) && hex_id(peer) &&
-               number(c.db, "SELECT 1 FROM rooms WHERE id=? AND channel_id=?", "si", room, ch) &&
-               peer_user(c.db, room, peer) == user) {
-        bool live = number(c.db, "SELECT 1 FROM rooms WHERE id=? AND ended IS NULL", "s", room) > 0;
-        if (polling) {
-            if (live)
-                run_sql(c.db,
-                        "UPDATE participants SET heartbeat=unixepoch() WHERE room_id=? AND peer=? AND "
-                        "heartbeat<unixepoch()-5",
-                        "ss", room, peer);
-            add(out, "peers",
-                rows(c.db,
-                     "SELECT p.peer,p.user_id," CHAT_USER_NAME("u","?3") " name,u.initials,u.color FROM participants p JOIN users u ON "
-                     "u.id=p.user_id "
-                     "WHERE p.room_id=?1 AND p.peer<>?2 AND p.left_at IS NULL AND p.heartbeat>unixepoch()-35 "
-                     "ORDER BY p.joined,p.peer",
-                     "ssi",room,peer,(Id)prefers_display_names(&c)));
-            add(out, "signals",
-                rows(c.db,
-                     "SELECT id,sender,kind,payload FROM signals WHERE room_id=? AND id>? "
-                     "AND (target=? OR target='*') AND sender<>? ORDER BY id LIMIT 500",
-                     "siss", room, integer(query(r, "after")), peer, peer));
-            add_int(out, "active", live);
-            success = true;
-        } else if (live && !strcmp(action, "signal")) {
-            const char *kind = str(p, "kind"), *target = str(p, "target");
-            Json *data = item(p, "payload");
-            const char *encoded = json_object_to_json_string_ext(data, JSON_C_TO_STRING_PLAIN);
-            bool direct = !strcmp(kind, "description") || !strcmp(kind, "candidate");
-            bool group = !strcmp(kind, "stroke") || !strcmp(kind, "clear") || !strcmp(kind, "recording") ||
-                         !strcmp(kind, "screen") || !strcmp(kind, "media");
-            if (data && encoded && strlen(encoded) <= 60000 &&
-                ((direct && hex_id(target) && peer_user(c.db, room, target)) ||
-                 (group && !strcmp(target, "*")))) {
-                if (number(
-                        c.db,
-                        "SELECT count(*) FROM signals WHERE room_id=? AND sender=? AND created>=unixepoch()-2",
-                        "ss", room, peer) < 150)
-                    success = run_sql(
-                        c.db, "INSERT INTO signals(room_id,sender,target,kind,payload) VALUES(?,?,?,?,?)",
-                        "sssss", room, peer, target, kind, encoded);
-                else
-                    status = 429;
-            }
-        } else if (!strcmp(action, "leave") || !strcmp(action, "end")) {
-            bool end = !strcmp(action, "end");
-            Id host = number(c.db, "SELECT host FROM rooms WHERE id=?", "s", room);
-            if (end && host != user && !channel_manage(&c))
-                status = 403;
+    if (!context_open(&c,r,start || event)) return problem(r,404,"Meeting unavailable.");
+    bare_response *response;
+    Json *input=read ? NULL : read_json(bare_request_body(r));
+    const char *room=read ? query(r,"room") : str(input,"room");
+    if (!c.channel || !channel_joined(c.db,c.channel,c.actor->id))
+        response=problem(r,403,"Join this conversation to participate in a call.");
+    else if (number(c.db,"SELECT archived FROM channels WHERE id=?","i",c.channel))
+        response=problem(r,409,"This conversation is archived.");
+    else if (!app->call_control)
+        response=problem(r,503,"Calls are unavailable. Ask your administrator to configure Videocalls.");
+    else if (start)
+        response=start_call(&c,app,input);
+    else if (!room_id(room))
+        response=problem(r,422,"A valid call ID is required.");
+    else {
+        Json *records=rows(c.db,"SELECT mode,host FROM rooms WHERE id=? AND channel_id=? AND ended IS NULL AND ready=1",
+                           "si",room,c.channel);
+        Json *record=json_object_array_get_idx(records,0);
+        bool moderate=val(record,"host")==c.actor->id || channel_manage(&c);
+        if (!record)
+            response=problem(r,409,"This call has ended.");
+        else if (read && !strcmp(action,"info")) {
+            Json *info=json_object_new_object();
+            add_text(info,"mode",str(record,"mode"));
+            add(info,"can_end",json_object_new_boolean(moderate));
+            response=reply(r,info,200);
+        } else if (!read && !strcmp(action,"join"))
+            response=admit(&c,app,room,str(record,"mode"),moderate);
+        else if (!read && (!strcmp(action,"end") || !strcmp(action,"remove"))) {
+            bool remove=!strcmp(action,"remove");
+            Id user=val(input,"user");
+            if (!moderate) response=problem(r,403,"Only the host or a channel manager can moderate this call.");
+            else if (remove && (!user || user==c.actor->id ||
+                !number(c.db,"SELECT 1 FROM participants WHERE room_id=? AND user_id=? AND left_at IS NULL","si",room,user)))
+                response=problem(r,404,"That participant is unavailable.");
             else {
-                success =
-                    run_sql(c.db, "UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND peer=?",
-                            "ss", room, peer);
-                if (success && (end || !number(c.db,
-                                               "SELECT 1 FROM participants WHERE room_id=? AND left_at IS NULL "
-                                               "AND heartbeat>unixepoch()-35 LIMIT 1",
-                                               "s", room))) {
-                    success = run_sql(c.db, "UPDATE rooms SET ended=unixepoch() WHERE id=? AND ended IS NULL",
-                                      "s", room);
-                    if (success && sqlite3_changes(c.db))
-                        audit(c.db, c.workspace, user, "meeting.ended", "");
+                long result=remote_close(app,room,remove ? user : 0);
+                if (complete(result) || gone(result)) {
+                    if (!remove || gone(result)) close_local(c.db,room,true);
+                    if (remove) run_sql(c.db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND user_id=?","si",room,user);
+                    audit(c.db,c.workspace,c.actor->id,remove ? "meeting.participant_removed" : "meeting.ended",room);
+                    response=ok(r);
+                } else response=problem(r,503,"The call service could not complete this action. Try again.");
+            }
+        } else if (!number(c.db,"SELECT 1 FROM participants WHERE room_id=? AND user_id=? AND left_at IS NULL","si",room,c.actor->id))
+            response=problem(r,403,"Join the call before using its controls.");
+        else if (read && !strcmp(action,"events")) response=call_events(&c,room);
+        else if (event) response=post_event(&c,room,input);
+        else response=problem(r,404,"Call action unavailable.");
+        json_object_put(records);
+    }
+    if (input) json_object_put(input);
+    sqlite3_close(c.db);
+    return response;
+}
+
+static void meeting_reconcile(const app_state *app, sqlite3 *db)
+{
+    if (!app->call_control) return;
+    Json *closures=rows(db,"SELECT id FROM meeting_remote_closures WHERE checked<=unixepoch()-8 ORDER BY checked,id LIMIT 1","");
+    const char *deleted=str(json_object_array_get_idx(closures,0),"id");
+    if (*deleted) {
+        run_sql(db,"UPDATE meeting_remote_closures SET checked=unixepoch() WHERE id=?","s",deleted);
+        long status=remote_close(app,deleted,0);
+        if (complete(status) || gone(status))
+            run_sql(db,"DELETE FROM meeting_remote_closures WHERE id=?","s",deleted);
+        json_object_put(closures);
+        return;
+    }
+    json_object_put(closures);
+    Json *pending=rows(db,"SELECT id,channel_id,ended,ready,occupied_at FROM rooms "
+        "WHERE remote_closed=0 AND checked<=unixepoch()-8 ORDER BY ended IS NULL,checked LIMIT 1","");
+    Json *entry=json_object_array_get_idx(pending,0);
+    if (!entry) {
+        json_object_put(pending);
+        return;
+    }
+    const char *room=str(entry,"id");
+    Id channel=val(entry,"channel_id");
+    run_sql(db,"UPDATE rooms SET checked=unixepoch() WHERE id=?","s",room);
+    if (val(entry,"ended") || (!val(entry,"ready") && val(entry,"occupied_at")+90<time(NULL))) {
+        long status=remote_close(app,room,0);
+        if (complete(status) || gone(status)) close_local(db,room,true);
+    } else if (val(entry,"ready")) {
+        char target[80];
+        snprintf(target,sizeof(target),"/v1/rooms/%s/participants",room);
+        Json *remote=NULL;
+        long status=videocalls(app,"GET",target,NULL,&remote);
+        Json *people=item(remote,"participants");
+        if (gone(status)) close_local(db,room,true);
+        else if (complete(status) && json_object_is_type(people,json_type_array)) {
+            size_t active=0;
+            for (size_t i=0;i<json_object_array_length(people);i++) {
+                const char *identity=str(json_object_array_get_idx(people,i),"id");
+                Id user=*identity=='u' ? integer(identity+1) : 0;
+                if (user && channel_joined(db,channel,user) && channel_access(db,channel,user,NULL,NULL)) active++;
+                else if (user) {
+                    long removed=remote_close(app,room,user);
+                    if (complete(removed))
+                        run_sql(db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND user_id=?","si",room,user);
                 }
             }
+            if (active) run_sql(db,"UPDATE rooms SET occupied_at=unixepoch() WHERE id=?","s",room);
+            else if (val(entry,"occupied_at")+75<time(NULL) &&
+                run_sql(db,"UPDATE rooms SET ended=unixepoch() WHERE id=? AND ended IS NULL AND occupied_at=?",
+                        "si",room,val(entry,"occupied_at")) && sqlite3_changes(db)) {
+                long ended=remote_close(app,room,0);
+                if (complete(ended) || gone(ended)) close_local(db,room,true);
+            }
         }
-    } else
-        status = 404;
-    json_object_put(p);
-    if (!polling)
-        success = success && run_sql(c.db, "COMMIT", "");
-    sqlite3_close(c.db);
-    if (!success) {
-        json_object_put(out);
-        return problem(r, status,
-                       status == 409   ? "The meeting is full or has just ended."
-                       : status == 403 ? "Only the host or a channel manager can end this meeting for everyone."
-                                       : "The meeting action could not be completed.");
+        json_object_put(remote);
     }
-    return reply(r, out, 200);
+    json_object_put(pending);
+}
+
+void *meeting_maintenance(void *context)
+{
+    const app_state *app=context;
+    for (;;) {
+        pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL);
+        sqlite3 *db=chat_db(app);
+        if (db) {
+            meeting_reconcile(app,db);
+            sqlite3_close(db);
+        }
+        pthread_setcancelstate(PTHREAD_CANCEL_ENABLE,NULL);
+        nanosleep(&(struct timespec){.tv_sec=2},NULL);
+    }
 }

@@ -48,7 +48,7 @@ override CPPFLAGS += -DAPP_API_AUTH
 endif
 
 .PHONY: all check test assets FORCE
-all: $(BUILD)/app
+all: $(BUILD)/supersimplechat $(BUILD)/app
 
 $(BUILD):
 	mkdir -p $@
@@ -100,8 +100,12 @@ $(BUILD)/%.gen.o: $(BUILD)/%.gen.c $(BUILD)/configuration
 $(BARE_LIB): FORCE
 	$(MAKE) -C $(BARE_HOME) BUILD=$(BARE_LIB_DIR) PROFILE=$(LIB_PROFILE) TLS=$(TLS) NETWORK=$(NETWORK) IMAGES=$(IMAGES) CC="$(CC)" CFLAGS="$(filter-out -std=c17 -Wall -Wextra -Wpedantic -Werror -pthread,$(CFLAGS))" $@
 
-$(BUILD)/app: $(BUILD)/main.o $(OBJECTS) $(BARE_LIB)
+$(BUILD)/supersimplechat: $(BUILD)/main.o $(OBJECTS) $(BARE_LIB)
 	$(CC) $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+# bare CLI and existing development scripts discover build/app.
+$(BUILD)/app: $(BUILD)/supersimplechat
+	ln -sfn supersimplechat $@
 
 $(BUILD)/app-test: $(BUILD)/tests.o $(OBJECTS) $(BARE_LIB)
 	$(CC) $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -o $@
@@ -131,13 +135,13 @@ $(BUILD)/chat.assets.o: $(BUILD)/chat.assets.c $(BUILD)/configuration
 
 .PHONY: run demo
 run: all
-	$(BUILD)/app migrate apply
-	CHAT_BLOB_DIR="$(BUILD)/local-objects" $(BUILD)/app serve
+	$(BUILD)/supersimplechat migrate apply
+	CHAT_BLOB_DIR="$(BUILD)/local-objects" $(BUILD)/supersimplechat serve
 
 demo: all
-	BARE_DB="$(BUILD)/demo.db" $(BUILD)/app migrate apply
-	BARE_DB="$(BUILD)/demo.db" $(BUILD)/app seed
-	CHAT_BLOB_DIR="$(BUILD)/demo-objects" CHAT_DEMO=1 BARE_DB="$(BUILD)/demo.db" $(BUILD)/app serve
+	BARE_DB="$(BUILD)/demo.db" $(BUILD)/supersimplechat migrate apply
+	BARE_DB="$(BUILD)/demo.db" $(BUILD)/supersimplechat seed
+	CHAT_BLOB_DIR="$(BUILD)/demo-objects" CHAT_DEMO=1 BARE_DB="$(BUILD)/demo.db" $(BUILD)/supersimplechat serve
 
 .PHONY: release
 release:

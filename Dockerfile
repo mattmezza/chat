@@ -18,22 +18,24 @@ WORKDIR /src
 COPY . .
 ARG CHAT_VERSION=dev
 RUN make -j4 BARE_HOME=/bare BUILD=/work PROFILE=static VERSION="$CHAT_VERSION" LDFLAGS=-static CFLAGS="-O2 -g0" test && \
-    ! readelf -l /work/app | grep -q INTERP && ! readelf -d /work/app | grep -q NEEDED && \
+    ! readelf -l /work/supersimplechat | grep -q INTERP && ! readelf -d /work/supersimplechat | grep -q NEEDED && \
     mkdir -p /out /data && chown 65532:65532 /data && \
-    strip -o /out/chat /work/app && /out/chat version --json
+    strip -o /out/supersimplechat /work/supersimplechat && /out/supersimplechat version --json
 
 FROM scratch
-LABEL org.opencontainers.image.source="https://github.com/mattmezza/chat"
-COPY --from=build /out/chat /chat
-COPY --from=build /src/LICENSE /licenses/Chat.txt
+LABEL org.opencontainers.image.title="Super Simple Chat" \
+      org.opencontainers.image.url="https://supersimple.chat" \
+      org.opencontainers.image.source="https://github.com/mattmezza/supersimplechat"
+COPY --from=build /out/supersimplechat /supersimplechat
+COPY --from=build /src/LICENSE /licenses/SuperSimpleChat.txt
 COPY --from=build /src/licenses /licenses
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=build --chown=65532:65532 /data /data
-ENV BARE_DB=/data/chat.db CHAT_UPLOAD_DIR=/data/uploads \
-    BARE_STANDALONE=1 BARE_LISTEN=0.0.0.0:8080 BARE_HOST=localhost:8080 BARE_ORIGIN=http://localhost:8080
+ENV BARE_STANDALONE=1 BARE_LISTEN=0.0.0.0:8080 \
+    BARE_HOST=localhost:8080 BARE_ORIGIN=http://localhost:8080
 WORKDIR /data
 EXPOSE 8080
 USER 65532:65532
-ENTRYPOINT ["/chat"]
+ENTRYPOINT ["/supersimplechat"]
 CMD ["start"]
