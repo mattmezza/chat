@@ -152,10 +152,10 @@ if [ ! -f "$config" ] && [ ! -f "$legacy_config" ]; then
 fi
 
 case "$version" in
-    latest) url=https://github.com/mattmezza/supersimplechat/releases/latest/download ;;
+    latest) url=https://github.com/mattmezza/supersimple.chat/releases/latest/download ;;
     *)
         printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die 'Use a tag such as v0.1.0.'
-        url="https://github.com/mattmezza/supersimplechat/releases/download/$version" ;;
+        url="https://github.com/mattmezza/supersimple.chat/releases/download/$version" ;;
 esac
 umask 077
 temp=$(mktemp -d)

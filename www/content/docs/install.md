@@ -39,4 +39,4 @@ Open [http://localhost:8080](http://localhost:8080) and create the first owner. 
 
 Back up SQLite, attachments, and configuration first. Read the release notes, then rerun the installer with the new tag. It keeps the current configuration and data. On Docker, recreate the container with the new image tag, the same volume, and the same settings. Never run two writers against the same database file during an upgrade. Migrations run on startup, so keep the pre-upgrade backup before attempting a rollback.
 
-The systemd installer carries forward legacy Chat configuration and drop-ins. The binary still accepts `CHAT_*` settings as aliases, with `SSC_*` taking precedence. Live calls end when the app restarts. [Downloads and release notes](https://github.com/mattmezza/supersimplechat/releases)
+The systemd installer carries forward legacy Chat configuration and drop-ins. The binary still accepts `CHAT_*` settings as aliases, with `SSC_*` taking precedence. Live calls end when the app restarts. [Downloads and release notes](https://github.com/mattmezza/supersimple.chat/releases)

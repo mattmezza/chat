@@ -25,7 +25,7 @@ RUN make -j4 BARE_HOME=/bare BUILD=/work PROFILE=static VERSION="$CHAT_VERSION" 
 FROM scratch
 LABEL org.opencontainers.image.title="Super Simple Chat" \
       org.opencontainers.image.url="https://supersimple.chat" \
-      org.opencontainers.image.source="https://github.com/mattmezza/supersimplechat"
+      org.opencontainers.image.source="https://github.com/mattmezza/supersimple.chat"
 COPY --from=build /out/supersimplechat /supersimplechat
 COPY --from=build /src/LICENSE /licenses/SuperSimpleChat.txt
 COPY --from=build /src/licenses /licenses

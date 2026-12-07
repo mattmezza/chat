@@ -14,9 +14,9 @@ A workspace ZIP export is useful for portability. For recovery, use the database
 
 Run Litestream 0.5.19 or newer alongside Super Simple Chat. Use a different backup prefix per database and restrict replication credentials to that prefix. Retain object versions for at least the period you intend to restore. Confirm availability and retention separately for the primary and backup stores.
 
-1. Copy the [Litestream configuration](https://github.com/mattmezza/supersimplechat/blob/main/deploy/litestream.yml) to `/etc/supersimplechat/litestream.yml`.
+1. Copy the [Litestream configuration](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/litestream.yml) to `/etc/supersimplechat/litestream.yml`.
 2. Set `CHAT_LITESTREAM_URL` to a private destination such as `s3://chat-backups/eu/chat.db`. Supply AWS credentials or an IAM role. Use `CHAT_LITESTREAM_ENDPOINT` and `CHAT_LITESTREAM_CA_FILE` for a compatible endpoint when needed.
-3. Save the settings in `/etc/supersimplechat/litestream.env` with mode `0600`. Install the [systemd drop-in](https://github.com/mattmezza/supersimplechat/blob/main/deploy/litestream.service.conf) in `/etc/systemd/system/supersimplechat.service.d/`. Run `systemctl daemon-reload`, then restart Super Simple Chat. The drop-in assumes the binaries are in `/usr/local/bin`.
+3. Save the settings in `/etc/supersimplechat/litestream.env` with mode `0600`. Install the [systemd drop-in](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/litestream.service.conf) in `/etc/systemd/system/supersimplechat.service.d/`. Run `systemctl daemon-reload`, then restart Super Simple Chat. The drop-in assumes the binaries are in `/usr/local/bin`.
 4. For Docker, run Litestream as a sidecar with access to the same writable volume and effective file permissions. [Litestream Docker guide](https://litestream.io/guides/docker/)
 
 ## Restore and verify

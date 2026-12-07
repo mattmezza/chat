@@ -1,5 +1,5 @@
 export const origin = "https://supersimple.chat";
-export const repo = "https://github.com/mattmezza/supersimplechat";
+export const repo = "https://github.com/mattmezza/supersimple.chat";
 export const version = "v0.6.0";
 export const install = "curl -fsSL https://supersimple.chat/install.sh | sudo sh";
 export const mailbox = "info@supersimple.chat";

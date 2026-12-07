@@ -4,7 +4,7 @@
 
 Super Simple Chat is a free, MIT-licensed progressive web app for work and communities. It runs on your infrastructure, keeps your workspace in SQLite, and stores attachments in an S3-compatible bucket. The Linux executable bundles the interface, migrations, and server.
 
-[supersimple.chat](https://supersimple.chat) · [Installation and operations docs](https://supersimple.chat/docs/) · [Download Super Simple Chat](https://github.com/mattmezza/supersimplechat/releases/latest) · [Container image](https://github.com/mattmezza/supersimplechat/pkgs/container/supersimple.chat)
+[supersimple.chat](https://supersimple.chat) · [Installation and operations docs](https://supersimple.chat/docs/) · [Download Super Simple Chat](https://github.com/mattmezza/supersimple.chat/releases/latest) · [Container image](https://github.com/mattmezza/supersimple.chat/pkgs/container/supersimple.chat)
 
 ![Super Simple Chat desktop showing bookmarks, pins, and a shared file in Studio North](docs/media/desktop.webp)
 
@@ -63,7 +63,7 @@ The [operator documentation](https://supersimple.chat/docs/) covers installation
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mattmezza/supersimplechat/main/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/mattmezza/supersimple.chat/main/install.sh | sudo sh
 ```
 
 The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, attachment storage, and optional Videocalls connection. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Super Simple Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.

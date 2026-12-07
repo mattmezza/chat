@@ -32,11 +32,11 @@ In the published {{version}} loopback run, Super Simple Chat used **19.2 MiB RSS
 | Selective full-text search | 97 ms |
 | Group roster search fixture | 271 ms |
 
-The numbers describe the published fixture. Disk, history, concurrent writes, and media services affect capacity. [Raw benchmark results](https://github.com/mattmezza/supersimplechat/blob/{{version}}/docs/benchmark.json)
+The numbers describe the published fixture. Disk, history, concurrent writes, and media services affect capacity. [Raw benchmark results](https://github.com/mattmezza/supersimple.chat/blob/{{version}}/docs/benchmark.json)
 
-The write benchmark measured a quiet workspace while a busy workspace was sending concurrent `@all` messages. The quiet workspace’s send-response p95 went from 543 ms with a shared database to 11 ms with a dedicated process and database on the same host. [Write benchmark results](https://github.com/mattmezza/supersimplechat/blob/{{version}}/docs/write-benchmark.json)
+The write benchmark measured a quiet workspace while a busy workspace was sending concurrent `@all` messages. The quiet workspace’s send-response p95 went from 543 ms with a shared database to 11 ms with a dedicated process and database on the same host. [Write benchmark results](https://github.com/mattmezza/supersimple.chat/blob/{{version}}/docs/write-benchmark.json)
 
-Run the fixtures from a [source checkout](https://github.com/mattmezza/supersimplechat) after building the executable.
+Run the fixtures from a [source checkout](https://github.com/mattmezza/supersimple.chat) after building the executable.
 
 ```sh
 python3 tests/benchmark.py

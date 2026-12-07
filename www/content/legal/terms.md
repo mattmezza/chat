@@ -4,7 +4,7 @@ This site is operated by Merola Software & Services, Wartauweg 19, 8049 Zürich,
 
 ## Open-source software
 
-The [MIT license](https://github.com/mattmezza/supersimplechat/blob/main/LICENSE) governs use, copying, and distribution of the Super Simple Chat source and releases. Bundled third-party components have their own notices. You manage access, security updates, backups, and compliance for your self-hosted instance. The license describes the software warranty and liability terms, subject to mandatory law.
+The [MIT license](https://github.com/mattmezza/supersimple.chat/blob/main/LICENSE) governs use, copying, and distribution of the Super Simple Chat source and releases. Bundled third-party components have their own notices. You manage access, security updates, backups, and compliance for your self-hosted instance. The license describes the software warranty and liability terms, subject to mandatory law.
 
 ## Managed hosting and migration
 

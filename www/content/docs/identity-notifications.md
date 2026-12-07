@@ -2,7 +2,7 @@
 
 Super Simple Chat uses an OIDC broker such as OAuth2 Proxy. Register the callback `https://chat.example.com/oauth2/callback` with your identity provider. Set `SSC_SSO_KEY` on Super Simple Chat and `CHAT_SSO_KEY` in the provided Caddy configuration to the same random value of at least 32 characters. Set `SSC_SSO_ISSUER` on the app and `CHAT_EDGE_HOST` on Caddy. The stable subject and verified email identify the member. Workspace access is still invitation-based.
 
-Use the [Caddy configuration](https://github.com/mattmezza/supersimplechat/blob/main/deploy/Caddyfile) and [OAuth2 Proxy example](https://github.com/mattmezza/supersimplechat/blob/main/deploy/oauth2-proxy.cfg.example) together. Test with an invited member and a user who has no invitation.
+Use the [Caddy configuration](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/Caddyfile) and [OAuth2 Proxy example](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/oauth2-proxy.cfg.example) together. Test with an invited member and a user who has no invitation.
 
 ## Notifications
 

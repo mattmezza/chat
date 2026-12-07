@@ -1,7 +1,7 @@
 FROM scratch
 ARG TARGETARCH
 ARG VERSION
-LABEL org.opencontainers.image.source="https://github.com/mattmezza/supersimplechat" \
+LABEL org.opencontainers.image.source="https://github.com/mattmezza/supersimple.chat" \
       org.opencontainers.image.url="https://supersimple.chat" \
       org.opencontainers.image.title="Super Simple Chat" \
       org.opencontainers.image.licenses="MIT" \
