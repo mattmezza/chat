@@ -1,0 +1,28 @@
+## Choose a home for each workspace
+
+The default installation has one local SQLite database. If one workspace needs its own region, backup schedule, or independent writer lock, move it to a separate Super Simple Chat process with its own SQLite file and media store. Run its HTTP, WebSocket, and background workers in that region. Use a separate HTTPS hostname and optionally share an OIDC sign-in provider. Each workspace has one writable home. Sessions, activity, and organization analytics are local to each instance.
+
+## Move a workspace
+
+1. Back up SQLite and media, stop writes to the original instance, and keep it stopped through extraction. Apply current migrations to the stopped database.
+2. Copy the workspace key from its URL. Create a workspace snapshot. Create a remainder database if others will stay on the original host. The commands refuse to overwrite existing paths and require free space for a temporary source backup.
+3. Copy the listed objects with the same keys to the new store and verify their byte counts. Keep the old media for rollback.
+4. Run the new process on the extracted database with `SSC_WORKSPACE_KEY` set. Set `BARE_HOST` and `BARE_ORIGIN` to its public host. Give each database a distinct backup prefix. Point the old instance at the remainder and back it up under a fresh prefix before accepting writes.
+5. Test workspace access and reroute bot and webhook integrations. Ask members to sign in and re-enable push at the new hostname.
+
+```sh
+export BARE_DB=/var/lib/supersimplechat/supersimplechat.db
+key=abc123def4
+mkdir -m 700 /srv/chat-move
+supersimplechat migrate apply
+supersimplechat workspace snapshot "$key" /srv/chat-move/workspace.db
+supersimplechat workspace remainder "$key" /srv/chat-move/remaining.db
+BARE_DB=/srv/chat-move/workspace.db supersimplechat workspace objects > /srv/chat-move/objects.tsv
+```
+
+The object manifest contains storage backend, key, and size. Conversation URLs keep their paths. Pending scheduled messages and invite records move with the workspace. Add a redirect for that key at the old origin if you want existing bookmarks to keep working.
+
+```caddyfile
+@moved_workspace path /app/abc123def4 /app/abc123def4/*
+redir @moved_workspace https://chat-eu.example.com{uri} 307
+```

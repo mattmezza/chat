@@ -1,0 +1,16 @@
+# supersimple.chat website
+
+This directory builds the public website and operator documentation into static files. Markdown lives in `content/`. `site.mjs` defines the marketing pages and shared layout. CSS, browser code, and media live in `static/`. The build also copies the repository’s installer to `/install.sh`.
+
+Use Node.js 22.12 or later. From the repository root:
+
+```sh
+make www-check
+npm --prefix www run dev
+```
+
+`make www-release` builds, checks, and deploys the site with Wrangler. The Workers configuration serves the files directly at the Cloudflare custom domain `supersimple.chat`. Sign in with `wrangler login` for a manual deploy.
+
+The **Website** GitHub Actions workflow checks pull requests and publishes site changes on `main`. Set the repository variable `CLOUDFLARE_ACCOUNT_ID` and repository secret `CLOUDFLARE_API_TOKEN`. For token-based deployment, grant Workers Scripts Write on the account, and Zone Read and Workers Routes Write for the site’s zone. Store the credential in GitHub or your local secret manager. [Cloudflare API token guide](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)
+
+Update the version in `site.mjs` when the operator docs move to a new app release. Verify the pinned Docker example, Videocalls version, and benchmark source before publishing. The public site deploys independently of the app release workflow.

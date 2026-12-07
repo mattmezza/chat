@@ -11,3 +11,7 @@ __pycache__/
 .env
 .env.*
 /objects/
+
+/www/dist/
+/www/node_modules/
+/www/.wrangler/

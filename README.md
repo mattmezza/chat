@@ -4,7 +4,7 @@
 
 Super Simple Chat is a free, MIT-licensed progressive web app for work and communities. It runs on your infrastructure, keeps your workspace in SQLite, and stores attachments in an S3-compatible bucket. The Linux executable bundles the interface, migrations, and server.
 
-[supersimple.chat](https://supersimple.chat) · [Download Super Simple Chat](https://github.com/mattmezza/supersimplechat/releases/latest) · [Container image](https://github.com/mattmezza/supersimplechat/pkgs/container/supersimple.chat)
+[supersimple.chat](https://supersimple.chat) · [Installation and operations docs](https://supersimple.chat/docs/) · [Download Super Simple Chat](https://github.com/mattmezza/supersimplechat/releases/latest) · [Container image](https://github.com/mattmezza/supersimplechat/pkgs/container/supersimple.chat)
 
 ![Super Simple Chat desktop showing bookmarks, pins, and a shared file in Studio North](docs/media/desktop.webp)
 
@@ -57,6 +57,8 @@ Super Simple Chat is a free, MIT-licensed progressive web app for work and commu
 </details>
 
 ## Install on Linux
+
+The [operator documentation](https://supersimple.chat/docs/) covers installation, configuration, backups, and Slack migration.
 
 Run this on a Linux x86-64 or ARM64 machine with systemd.
 
@@ -395,5 +397,7 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. Set `
 ## Release
 
 With signed commits pushed to `main` and `gh` authenticated, run `make release name=vX.Y.Z`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/supersimple.chat:<tag>`.
+
+The public website is in [www](www/README.md). Run `make www-check` to build and verify it, and `make www-release` to deploy it to Cloudflare.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)

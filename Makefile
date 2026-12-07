@@ -146,3 +146,14 @@ demo: all
 .PHONY: release
 release:
 	@./tools/release.sh "$(name)"
+
+.PHONY: www-build www-check www-release
+www-build:
+	npm --prefix www ci --no-audit --no-fund
+	npm --prefix www run build
+
+www-check: www-build
+	npm --prefix www run check
+
+www-release: www-check
+	npm --prefix www exec -- wrangler deploy --cwd www
