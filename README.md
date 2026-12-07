@@ -4,7 +4,7 @@
 
 Super Simple Chat is a free, MIT-licensed progressive web app for work and communities. It runs on your infrastructure, keeps your workspace in SQLite, and stores attachments in an S3-compatible bucket. The Linux executable bundles the interface, migrations, and server.
 
-[supersimple.chat](https://supersimple.chat) · [Download Super Simple Chat](https://github.com/mattmezza/supersimplechat/releases/latest) · [Container image](https://github.com/mattmezza/supersimplechat/pkgs/container/supersimplechat)
+[supersimple.chat](https://supersimple.chat) · [Download Super Simple Chat](https://github.com/mattmezza/supersimplechat/releases/latest) · [Container image](https://github.com/mattmezza/supersimplechat/pkgs/container/supersimple.chat)
 
 ![Super Simple Chat desktop showing bookmarks, pins, and a shared file in Studio North](docs/media/desktop.webp)
 
@@ -80,7 +80,7 @@ docker run -d --name supersimplechat --restart unless-stopped --read-only \
   -p 127.0.0.1:8080:8080 \
   -v supersimplechat-data:/data \
   -e SSC_BLOB_DIR=/data/objects \
-  ghcr.io/mattmezza/supersimplechat:${RELEASE_TAG}
+  ghcr.io/mattmezza/supersimple.chat:${RELEASE_TAG}
 ```
 
 Open [http://localhost:8080](http://localhost:8080). If you use a bind mount, give UID/GID 65532 write access to the data directory. For production, pass the S3 settings with `--env-file`. Set `BARE_HOST=chat.example.com` and `BARE_ORIGIN=https://chat.example.com` when using a public reverse proxy. Keep the backend port private.
@@ -394,6 +394,6 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. Set `
 
 ## Release
 
-With signed commits pushed to `main` and `gh` authenticated, run `make release name=vX.Y.Z`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/supersimplechat:<tag>`.
+With signed commits pushed to `main` and `gh` authenticated, run `make release name=vX.Y.Z`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/supersimple.chat:<tag>`.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)
