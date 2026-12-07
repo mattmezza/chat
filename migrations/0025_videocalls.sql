@@ -17,3 +17,10 @@ CREATE TRIGGER queue_deleted_remote_room AFTER DELETE ON rooms
 WHEN old.remote_closed=0 BEGIN
     INSERT OR IGNORE INTO meeting_remote_closures(id) VALUES(old.id);
 END;
+
+-- A pending reservation stays invisible until the media service accepts it.
+CREATE TRIGGER live_rooms_ready AFTER UPDATE OF ready ON rooms
+WHEN new.ready<>old.ready BEGIN
+    INSERT INTO live_workspace_versions SELECT workspace_id,1 FROM channels WHERE id=new.channel_id
+    ON CONFLICT(id) DO UPDATE SET version=version+1;
+END;

@@ -5,6 +5,7 @@ import {once} from 'node:events';
 import {tmpdir} from 'node:os';
 import {resolve,join} from 'node:path';
 import {createServer} from 'node:net';
+import {createServer as httpServer, request as httpRequest} from 'node:http';
 import {chromium} from 'playwright';
 
 const temp=mkdtempSync(join(tmpdir(),'chat-browser-'));
@@ -23,7 +24,7 @@ const base=`http://127.0.0.1:${port}`;
 env.BARE_LISTEN=`127.0.0.1:${port}`;
 const defaultVideocalls=resolve('build/videocalls-v010/videocalls-linux-'+(process.arch==='arm64'?'arm64':'amd64'));
 const videocalls=process.env.SSC_TEST_VIDEOCALLS || (existsSync(defaultVideocalls) && defaultVideocalls);
-let callServer, callServerLog='';
+let callServer, controlProxy, callServerLog='';
 if (videocalls) {
     const callPort=await freePort();
     const callAddress=`127.0.0.1:${callPort}`;
@@ -46,6 +47,20 @@ if (videocalls) {
         if (response?.ok) break;
         assert.ok(callServer.exitCode==null && Date.now()<ready,callServerLog);
         await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    if (process.env.SSC_TEST_CALLS_ONLY === '1') {
+        const controlOrigin=env.SSC_VIDEOCALLS_URL;
+        controlProxy=httpServer(async (input, output)=>{
+            // Let a live update see the locally reserved room while Videocalls is still processing it.
+            if (input.method==='POST' && input.url==='/v1/rooms')
+                await new Promise(resolve=>setTimeout(resolve,700));
+            const upstream=httpRequest(new URL(input.url,controlOrigin),{method:input.method,headers:input.headers},
+                reply=>{ output.writeHead(reply.statusCode,reply.headers); reply.pipe(output); });
+            upstream.on('error',()=>{ output.writeHead(502); output.end(); });
+            input.pipe(upstream);
+        }).listen(0,'127.0.0.1');
+        await once(controlProxy,'listening');
+        env.SSC_VIDEOCALLS_URL=`http://127.0.0.1:${controlProxy.address().port}`;
     }
 }
 execFileSync(app,['migrate','apply'],{env});
@@ -161,7 +176,8 @@ workflows: try {
 
     if (process.env.SSC_TEST_CALLS_ONLY === '1') {
         assert.ok(videocalls, 'Set SSC_TEST_VIDEOCALLS to the Videocalls executable');
-        await start(owner,'video');
+        const guestRoom=guest.locator('#call-button').getByText('Join call',{exact:true}).waitFor({timeout:4000});
+        await Promise.all([start(owner,'video'),guestRoom]);
         const callPath=`/w/${ws}/c/${channel}/meeting/`;
         const room=(await json(owner,callPath+'start',{mode:'video'})).room;
         assert.equal((await json(member,callPath+'start',{mode:'voice'})).room,room);
@@ -1008,6 +1024,10 @@ workflows: try {
     await browser.close();
     server.kill('SIGTERM');
     await once(server,'exit');
+    if (controlProxy) {
+        controlProxy.closeAllConnections();
+        controlProxy.close();
+    }
     if (callServer) {
         callServer.kill('SIGTERM');
         await once(callServer,'exit');
