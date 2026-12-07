@@ -23,18 +23,7 @@ supersimplechat version --json
 
 ## Benchmark
 
-In the published {{version}} loopback run, Super Simple Chat used **19.2 MiB RSS after owner setup** and peaked at **36.0 MiB**. The synthetic workspace had **10,001 members and 100,000 messages**. The run used 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. It excludes live calls and uploads.
-
-| Path | p95 |
-| --- | ---: |
-| Timeline HTML | 107 ms |
-| Group roster HTML | 87 ms |
-| Selective full-text search | 97 ms |
-| Group roster search fixture | 271 ms |
-
-The numbers describe the published fixture. Disk, history, concurrent writes, and media services affect capacity. [Raw benchmark results](https://github.com/mattmezza/supersimple.chat/blob/{{version}}/docs/benchmark.json)
-
-The write benchmark measured a quiet workspace while a busy workspace was sending concurrent `@all` messages. The quiet workspace’s send-response p95 went from 543 ms with a shared database to 11 ms with a dedicated process and database on the same host. [Write benchmark results](https://github.com/mattmezza/supersimple.chat/blob/{{version}}/docs/write-benchmark.json)
+The [benchmark page](/benchmarks/) shows measured memory, page latency, and the effect of giving a busy workspace its own database and process. Each chart uses the published results from the synthetic runs. Download the [workspace data](/benchmarks/workspace.json) and [write contention data](/benchmarks/writes.json) for the full measurements.
 
 Run the fixtures from a [source checkout](https://github.com/mattmezza/supersimple.chat) after building the executable.
 

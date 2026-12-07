@@ -2446,7 +2446,8 @@ a {
   src: url("/assets/chat/geist-mono.woff2") format("woff2");
   font-weight: 100 900;
   font-display: swap;
-  unicode-range: U+0021-002F, U+0030-0040, U+005B-0060, U+007B-007E, U+2000-206F, U+2190-21FF, U+2200-22FF;
+  unicode-range: U+0023-0026, U+002A-002B, U+0030-0039, U+003C-003E, U+0040, U+005B-0060, U+007B-007E,
+    U+00A2-00A5, U+00B1, U+00D7, U+00F7, U+20A0-20CF, U+2190-22FF;
 }
 :root:not([data-font="classic"]), :root:not([data-font="classic"]) body,
 :root:not([data-font="classic"]) :is(h1,h2,h3,button,input,select,textarea,summary,.brand,.workspace-title,.channel-name) {

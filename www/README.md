@@ -14,3 +14,13 @@ npm --prefix www run dev
 The **Website** GitHub Actions workflow checks pull requests and publishes site changes on `main`. Set the repository variable `CLOUDFLARE_ACCOUNT_ID` and repository secret `CLOUDFLARE_API_TOKEN`. For token-based deployment, grant Workers Scripts Write on the account, and Zone Read and Workers Routes Write for the site’s zone. Store the credential in GitHub or your local secret manager. [Cloudflare API token guide](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)
 
 Update the version in `site.mjs` when the operator docs move to a new app release. Verify the pinned Docker example, Videocalls version, and benchmark source before publishing. The public site deploys independently of the app release workflow.
+
+The website builds its charts from `docs/benchmark.json` and `docs/write-benchmark.json` in the repository root. The same build publishes downloadable results and both plain-text crawler files. The logo is copied from `assets/chat/brand-mark.png`.
+
+To refresh the social cards after updating screenshots or benchmark data, install the root package dependencies and Chromium, then run from the repository root.
+
+```sh
+npm ci
+npx playwright install chromium
+node www/social-cards.mjs
+```

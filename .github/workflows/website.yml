@@ -1,10 +1,10 @@
 name: Website
 on:
   pull_request:
-    paths: ['www/**', 'install.sh', 'Makefile', '.github/workflows/website.yml']
+    paths: ['www/**', 'docs/*benchmark.json', 'assets/chat/brand-mark.png', 'install.sh', 'Makefile', '.github/workflows/website.yml']
   push:
     branches: [main]
-    paths: ['www/**', 'install.sh', 'Makefile', '.github/workflows/website.yml']
+    paths: ['www/**', 'docs/*benchmark.json', 'assets/chat/brand-mark.png', 'install.sh', 'Makefile', '.github/workflows/website.yml']
   workflow_dispatch:
 
 permissions:

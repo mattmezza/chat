@@ -4,9 +4,9 @@
 
 Super Simple Chat is a free, MIT-licensed progressive web app for work and communities. It runs on your infrastructure, keeps your workspace in SQLite, and stores attachments in an S3-compatible bucket. The Linux executable bundles the interface, migrations, and server.
 
-[supersimple.chat](https://supersimple.chat) · [Installation and operations docs](https://supersimple.chat/docs/) · [Download Super Simple Chat](https://github.com/mattmezza/supersimple.chat/releases/latest) · [Container image](https://github.com/mattmezza/supersimple.chat/pkgs/container/supersimple.chat)
+[supersimple.chat](https://supersimple.chat) · [Installation and operations docs](https://supersimple.chat/docs/) · [Performance benchmarks](https://supersimple.chat/benchmarks/) · [Download Super Simple Chat](https://github.com/mattmezza/supersimple.chat/releases/latest) · [Container image](https://github.com/mattmezza/supersimple.chat/pkgs/container/supersimple.chat)
 
-![Super Simple Chat desktop showing bookmarks, pins, and a shared file in Studio North](docs/media/desktop.webp)
+![Super Simple Chat desktop showing the design channel, a shared file, and channel details in Studio North](docs/media/desktop.webp)
 
 <details>
 <summary>Files screen</summary>
@@ -346,9 +346,9 @@ Visible tabs receive conversation, active call, scheduled message, and unread ac
 
 Super Simple Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The bundled Videocalls SDK loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The rebranded server used 19.2 MiB RSS after initial owner setup and peaked at 36.0 MiB. An idle HTTP fallback check took 93 ms at p95 with an empty response body. A full workspace snapshot took 160 ms at p95 and returned 2,327 bytes in this fixture.
+The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The rebranded server used 19.1 MiB RSS after initial owner setup and peaked at 36.1 MiB. An idle HTTP fallback check took 85 ms at p95 with an empty response body. A full workspace snapshot took 145 ms at p95 and returned 2,327 bytes in this fixture.
 
-Directory, permissions, and group roster HTML pages took 93, 93, and 87 ms at p95. A group roster search for a teammate near the end of the roster took 271 ms at p95. The timeline, indexed mention picker, and selective message search took 107, 90, and 97 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Directory, permissions, and group roster HTML pages took 94, 95, and 88 ms at p95. A group roster search for a teammate near the end of the roster took 265 ms at p95. The timeline, indexed mention picker, and selective message search took 107, 92, and 97 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -358,9 +358,9 @@ The write benchmark sent concurrent `@all` messages to 128 members in a busy wor
 
 | Quiet workspace p95 | Shared, idle | Shared, busy neighbor | Dedicated, busy neighbor |
 | --- | ---: | ---: | ---: |
-| Send response | 11 ms | 543 ms | 11 ms |
-| Writer lock probe | 0.12 ms | 229 ms | 0.47 ms |
-| Send to WebSocket update | 210 ms | 607 ms | 210 ms |
+| Send response | 10.3 ms | 95.9 ms | 11.1 ms |
+| Writer lock probe | 0.10 ms | 329.4 ms | 1.12 ms |
+| Send to WebSocket update | 220 ms | 211 ms | 211 ms |
 
 ```sh
 uv run --no-project --with websockets python tests/write_benchmark.py
