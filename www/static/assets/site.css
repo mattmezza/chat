@@ -849,6 +849,8 @@ summary::-webkit-details-marker {
   font-size: clamp(42px, 5.1vw, 72px);
   margin: 11px 0 13px;
   text-wrap: pretty;
+  overflow-wrap: anywhere;
+  hyphens: auto;
 }
 .article .lead {
   color: var(--muted);
