@@ -221,13 +221,22 @@ def run(base, database):
     assert b"Imported DM" in guest.call(f"{endpoint}/c/{dm_id}/timeline")
     member.call(f"{endpoint}/c/{dm_id}/timeline",code=404)
 
-    for i in range(43):
-        owner.call(chat+"/messages/send",{"body":f"History entry {i}"})
+    history=[]
+    for i in range(62):
+        sent=owner.call(chat+"/messages/send",{"body":f"History entry {i}"})
+        history.append(sent["id"])
     latest=owner.call(chat+"/timeline")
     before=re.search(rb'data-before="(\d+)"',latest)
     assert before and b"History entry 0<" not in latest
     older=owner.call(chat+"/timeline?before="+before.group(1).decode())
     assert b"History entry 0<" in older
+    around=owner.call(chat+f"/timeline?around={history[30]}")
+    before=re.search(rb'data-before="(\d+)"',around)
+    after=re.search(rb'data-after="(\d+)"',around)
+    assert before and after and f'data-focus-message="{history[30]}"'.encode() in around
+    assert around.index(b"History entry 29<") < around.index(b"History entry 30<") < around.index(b"History entry 31<")
+    assert b"History entry 61<" in owner.call(chat+"/timeline?after="+after.group(1).decode())
+    assert b'data-focus-message="' in owner.call(chat+"/timeline?day=1")
     assert owner.call(endpoint+"/insights/workspace")["summary"][0]["bytes"] == len(b"recording-data")
     assert owner.call(endpoint+"/insights/organization")["workspaces"][0]["seats"] == 2
     assert owner.call(endpoint+f"/members/group?target={group_id}")["members"][0]["id"]==mid

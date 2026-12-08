@@ -300,7 +300,12 @@ bare_response *files_overview(bare_request *r)
         Id file=val(f,"id"), message=val(f,"message"), thread=val(f,"thread_id");
         buf(&b,"<article class=\"feature-row shared-file\"><span class=\"directory-channel-icon\">");
         view_icon(&b,"file");
-        buf(&b,"</span><div><a href=\"/files/%lld\" target=\"_blank\" rel=\"noopener noreferrer\"><strong>",file);
+        buf(&b,"</span><div><a href=\"/files/%lld\" data-do=\"open-attachment\" data-file=\"%lld\" data-chat=\"%lld\" "
+               "data-thread=\"%lld\" data-mime=\"",file,file,val(f,"channel"),thread ? thread : message);
+        escape(&b,str(f,"mime"));
+        buf(&b,"\" data-name=\"");
+        escape(&b,str(f,"name"));
+        buf(&b,"\"><strong>");
         escape(&b,str(f,"name"));
         buf(&b,"</strong></a><small>");
         escape(&b,str(f,"author"));

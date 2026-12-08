@@ -186,7 +186,25 @@ workflows: try {
     await register(guest,'Browser Guest','guest@example.test',guestInvite.url);
     assert.equal(await guest.getByRole('button',{name:'Create channel',exact:true}).count(),0);
 
+    const guestSocket=await guest.evaluateHandle(async ([ws,channel])=>{
+        const socket=new WebSocket(`ws://${location.host}/w/${ws}/live`);
+        await new Promise((resolve,reject)=>{
+            socket.addEventListener('open',()=>socket.send(String(channel)),{once:true});
+            socket.addEventListener('error',reject,{once:true});
+            socket.addEventListener('message',({data})=>{ if (JSON.parse(data).cursor) resolve(); });
+        });
+        return socket;
+    },[ws,channel]);
+    await writeEditor(editor(member),'Typing into the conversation');
+    await owner.getByText('Browser Member is typing…',{exact:true}).waitFor(timeout);
+    await guestSocket.evaluate(socket=>socket.send('t1'));
+    await owner.getByText('2 people are typing…',{exact:true}).waitFor(timeout);
+    await Promise.all([writeEditor(editor(member),''),guestSocket.evaluate(socket=>socket.close())]);
+    await owner.locator('#conversation-typing').waitFor({state:'hidden',...timeout});
+
     if (process.env.SSC_TEST_CALLS_ONLY === '1') {
+        await json(owner,`/w/${ws}/account/status`,{status:'Reviewing',emoji:'✍️'});
+        await json(owner,`/w/${ws}/account/calls`,{call_mode:'video',call_status:'In a meeting',call_emoji:'🎧'});
         assert.ok(videocalls, 'Set SSC_TEST_VIDEOCALLS to the Videocalls executable');
         const guestRoom=guest.locator('#call-button').getByText('Join call',{exact:true}).waitFor({timeout:4000});
         await Promise.all([start(owner,'video'),guestRoom]);
@@ -206,6 +224,23 @@ workflows: try {
         await Promise.all([connected(owner,1),connected(member,1)]);
         await joinCall(guest);
         await Promise.all([connected(owner,2),connected(member,2),connected(guest,2)]);
+        await guest.setViewportSize({width:390,height:844});
+        const guestCall=guest.locator('#meeting');
+        await guestCall.getByRole('button',{name:'More',exact:true}).click();
+        await guestCall.getByRole('button',{name:'Devices',exact:true}).click();
+        await guestCall.getByLabel('Microphone',{exact:true}).waitFor(timeout);
+        await guestCall.getByRole('button',{name:'Minimize call'}).click();
+        const touchPreview=guest.locator('.meeting-mini-preview');
+        const touchOrigin=await touchPreview.boundingBox();
+        const touch=await guest.context().newCDPSession(guest);
+        await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+        const from={x:Math.round(touchOrigin.x+35),y:Math.round(touchOrigin.y+35)};
+        await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[from]});
+        await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:from.x-80,y:from.y+110}]});
+        await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+        const touchEnd=await touchPreview.boundingBox();
+        assert.ok(touchEnd.x<touchOrigin.x-50 && touchEnd.y>touchOrigin.y+80);
+        await guest.locator('#meeting-mini [data-call=restore]').click();
         const ownerCall=owner.locator('#meeting'), memberCall=member.locator('#meeting');
         const microphone=ownerCall.locator('[data-call=mic]');
         await ownerCall.locator('#meeting-title').focus();
@@ -232,22 +267,35 @@ workflows: try {
         await ownerCall.getByRole('button',{name:'Camera on',exact:true}).click();
         await ownerCall.getByRole('button',{name:'Chat',exact:true}).click();
         await memberCall.getByRole('button',{name:'Chat',exact:true}).click();
-        await ownerCall.getByRole('textbox',{name:'Message to call'}).fill('Notes from the call');
-        await ownerCall.getByRole('button',{name:'Send to call chat'}).click();
+        await writeEditor(ownerCall.getByRole('textbox',{name:'Message to call'}),'Notes from the call');
+        await ownerCall.getByRole('button',{name:'Send message',exact:true}).click();
         await memberCall.locator('.meeting-chat-feed').getByText('Notes from the call',{exact:true}).waitFor(timeout);
         await ownerCall.getByRole('button',{name:'Minimize call'}).click();
         await owner.locator('#meeting-mini').getByRole('button',{name:/Return to call/}).waitFor(timeout);
         await owner.locator('#meeting').waitFor({state:'hidden',...timeout});
+        await owner.waitForFunction(()=>document.querySelector('#meeting-mini video')?.videoWidth>0,null,timeout);
+        await owner.locator('#profile-toggle .profile-status-badge[title="In a meeting"]').waitFor(timeout);
+        const preview=owner.locator('.meeting-mini-preview');
+        const origin=await preview.boundingBox();
+        await owner.mouse.move(origin.x+25,origin.y+20);
+        await owner.mouse.down();
+        await owner.mouse.move(origin.x-110,origin.y+95,{steps:5});
+        await owner.mouse.up();
+        const moved=await preview.boundingBox();
+        assert.ok(moved.x<origin.x-80 && moved.y>origin.y+45);
         await owner.getByRole('button',{name:'People',exact:true}).click();
         await owner.locator('#panel-page').getByRole('heading',{name:'People',exact:true}).waitFor(timeout);
-        await memberCall.getByRole('textbox',{name:'Message to call'}).fill('Still connected while minimized');
-        await memberCall.getByRole('button',{name:'Send to call chat'}).click();
+        await writeEditor(memberCall.getByRole('textbox',{name:'Message to call'}),'Still connected while minimized');
+        await memberCall.getByRole('button',{name:'Send message',exact:true}).click();
         await owner.locator('#meeting-mini').getByRole('button',{name:/Return to call/}).click();
         await ownerCall.locator('.meeting-chat-feed').getByText('Still connected while minimized',{exact:true}).waitFor(timeout);
         await ownerCall.getByRole('button',{name:'Close call chat'}).click();
         await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')].some(video=>video.videoWidth>0),{},{timeout:15_000});
         await owner.locator('#meeting').getByRole('button',{name:'Share screen',exact:true}).click();
         await member.waitForFunction(()=>document.querySelector('#screen-video')?.videoWidth>0,{},timeout);
+        await memberCall.getByRole('button',{name:'Minimize call'}).click();
+        await member.waitForFunction(()=>document.querySelector('#meeting-mini[data-screen=true] video')?.videoWidth>0,null,timeout);
+        await member.locator('#meeting-mini [data-call=restore]').click();
         await owner.locator('#meeting').getByRole('button',{name:'Annotate',exact:true}).click();
         const canvas=owner.locator('#screen-canvas');
         const drawn=await canvas.boundingBox();
@@ -296,7 +344,8 @@ workflows: try {
         await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
         await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
         await owner.locator(`#sidebar-groups [data-channel="${channel}"]`).click();
-        await owner.locator('.call-history').getByText('Ended',{exact:true}).waitFor(timeout);
+        await owner.locator('.call-history').getByText('Video call ended',{exact:true}).waitFor(timeout);
+        await owner.locator('#profile-toggle .profile-status-badge[title="Reviewing"]').waitFor(timeout);
         assert.equal(await owner.locator('.call-history [data-room="'+room+'"]').count(),0);
         await owner.locator('.call-history').getByRole('button',{name:/reply|replies/}).click();
         await owner.locator('#thread-timeline').getByText('Notes from the call',{exact:true}).waitFor(timeout);
@@ -321,8 +370,17 @@ workflows: try {
         await Promise.all([connected(owner,1),connected(member,1)]);
         await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
             .some(video=>video.srcObject?.getAudioTracks().some(track=>!track.muted)),null,timeout);
-        await owner.locator('#meeting').getByRole('button',{name:'End for everyone',exact:true}).click();
-        await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
+        const ownerLeft=owner.waitForResponse(response=>response.url().endsWith('/meeting/leave'),timeout);
+        await owner.locator('#meeting').getByRole('button',{name:'Leave',exact:true}).click();
+        const left=await ownerLeft;
+        assert.equal(left.status(),200,await left.text());
+        const memberLeft=member.waitForResponse(response=>response.url().endsWith('/meeting/leave'),timeout);
+        await member.locator('#meeting').getByRole('button',{name:'Leave',exact:true}).click();
+        const response=await memberLeft;
+        assert.equal(response.status(),200,await response.text());
+        await member.locator('#meeting').waitFor({state:'hidden',...timeout});
+        await owner.locator('.call-history').getByText('Voice call ended',{exact:true}).waitFor(timeout);
+        assert.equal(await owner.locator('.call-history [data-do=join-history-call]').count(),0);
 
         await owner.goto(base+`/?w=${ws}&c=${channel}`);
         await member.goto(base+`/?w=${ws}&c=${channel}`);
@@ -990,7 +1048,7 @@ workflows: try {
     await owner.getByRole('radio',{name:'Teal',exact:true}).check();
     await owner.getByLabel('Add a subtle gradient to the workspace header and sidebar').check();
     await openRole(owner,'Save preferences').click();
-    await owner.waitForFunction(()=>document.documentElement.dataset.font==='geist',{},timeout);
+    await owner.waitForFunction(()=>document.documentElement.dataset.font==='geist' && document.documentElement.dataset.accent==='teal',{},timeout);
     assert.equal(await owner.locator('html').getAttribute('data-accent'),'teal');
     assert.match(await owner.locator('.top').evaluate(el=>getComputedStyle(el).backgroundImage),/^linear-gradient/);
     assert.equal(await member.locator('html').getAttribute('data-accent'),'harbor');
@@ -1164,14 +1222,52 @@ workflows: try {
     await pins.getByRole('button',{name:'View message'}).click();
     await owner.goto(base+`/app/${workspaceKey}/channel/${shared}-resource-room`);
     const attachment=owner.waitForResponse(response=>response.url().includes('/media') && response.status()===201,timeout);
-    await owner.locator('#attachment').setInputFiles({ name:'Welcome.txt',mimeType:'text/plain',buffer:Buffer.from('Welcome') });
+    await owner.locator('#composer input[name=attachment]').setInputFiles({ name:'Welcome.txt',mimeType:'text/plain',buffer:Buffer.from('Welcome') });
     await attachment;
     await member.getByRole('button',{name:'Files',exact:true}).click();
     await member.locator('.files-page').getByRole('link',{name:'Welcome.txt'}).waitFor(timeout);
     await member.reload();
     await member.locator('.files-page').getByRole('link',{name:'Welcome.txt'}).waitFor(timeout);
-    await member.locator('.files-page').getByRole('link',{name:'View message'}).first().click();
+    await member.locator('.files-page').getByRole('link',{name:'Welcome.txt'}).click();
+    const viewer=member.locator('#attachment-viewer');
+    await viewer.getByText('A preview is unavailable for this file.').waitFor(timeout);
+    await writeEditor(viewer.getByRole('textbox',{name:'Reply to attachment'}),'We can use this file.');
+    await viewer.getByRole('button',{name:'Send message',exact:true}).click();
+    await viewer.locator('.attachment-thread-feed').getByText('We can use this file.').waitFor(timeout);
+    const threadedUpload=member.waitForResponse(response=>response.url().includes('/media') && response.status()===201,timeout);
+    await viewer.locator('input[name=attachment]').setInputFiles({name:'Reply file.txt',mimeType:'text/plain',buffer:Buffer.from('Reply')});
+    await threadedUpload;
+    await viewer.locator('.attachment-thread-feed').getByText('Reply file.txt').waitFor(timeout);
+    await viewer.getByRole('button',{name:'Close preview'}).click();
+    await member.locator('.files-page .shared-file').filter({hasText:'Welcome.txt'}).getByRole('link',{name:'View message'}).click();
     await member.locator('#timeline').getByText('Welcome.txt').waitFor(timeout);
+    const history=await json(owner,endpoint+'/channel',{name:'history-browser'});
+    const fixture=await owner.evaluate(async ([ws,channel])=>{
+        const token=document.querySelector('meta[name=csrf-token]').content;
+        const url=`/w/${ws}/c/${channel}/messages/send`;
+        const sent=[];
+        for (let i=0;i<100;i++) {
+            const response=await fetch(url,{method:'POST',headers:{'X-CSRF-Token':token,'Content-Type':'application/json'},
+                body:JSON.stringify({body:`History browser fixture ${i}`})});
+            sent.push((await response.json()).id);
+        }
+        return sent;
+    },[ws,history.id]);
+    await owner.goto(base+`/app/${workspaceKey}/channel/${history.id}-history-browser?m=${fixture[50]}`);
+    const focus=owner.locator(`#timeline [data-message="${fixture[50]}"]`);
+    await focus.waitFor(timeout);
+    assert.ok(await focus.evaluate(el=>el.classList.contains('highlight')));
+    for (const index of [49,51])
+        await owner.locator('#timeline').getByText(`History browser fixture ${index}`,{exact:true}).waitFor(timeout);
+    await owner.locator('#chat-scroll').evaluate(el=>el.scrollTop=0);
+    await owner.locator('#timeline').getByText('History browser fixture 0',{exact:true}).waitFor(timeout);
+    await owner.locator('#chat-scroll').evaluate(el=>el.scrollTop=el.scrollHeight);
+    await owner.locator('#timeline').getByText('History browser fixture 99',{exact:true}).waitFor(timeout);
+    await owner.locator('#timeline-latest').click();
+    await owner.locator('#timeline-latest').waitFor({state:'hidden',...timeout});
+    await owner.locator('#timeline [data-day]').first().click();
+    await owner.getByRole('dialog',{name:'Jump to date'}).getByRole('button',{name:'Jump',exact:true}).click();
+    await owner.locator(`#timeline [data-message="${fixture[0]}"]`).waitFor(timeout);
     const toggleDetails=member.getByRole('button',{name:'Toggle channel details'});
     if (await toggleDetails.getAttribute('aria-expanded')==='false') await toggleDetails.click();
     await member.getByRole('button',{name:'Leave channel',exact:true}).click();

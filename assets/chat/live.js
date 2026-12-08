@@ -1,6 +1,6 @@
-export function liveUpdates(apply, catchUp) {
+export function liveUpdates(apply, catchUp, typing) {
   let workspace = 0, channel = 0, socket, retry, fallback, heartbeat, deadline;
-  let delay = 1000, connected = false;
+  let delay = 1000, connected = false, thread = 0;
 
   function stopHeartbeat() {
     clearInterval(heartbeat);
@@ -52,6 +52,7 @@ export function liveUpdates(apply, catchUp) {
     next.addEventListener("open", () => {
       if (socket !== next) return;
       next.send(String(channel));
+      if (thread) next.send("v" + thread);
       heartbeat = setInterval(() => {
         next.send("ping");
         clearTimeout(deadline);
@@ -65,6 +66,10 @@ export function liveUpdates(apply, catchUp) {
         return;
       }
       const update = JSON.parse(data);
+      if (update.typing) {
+        if (update.channel === channel && update.thread === thread) typing(update);
+        return;
+      }
       if (!update.access && update.channel !== channel) return;
       connected = true;
       delay = 1000;
@@ -77,6 +82,7 @@ export function liveUpdates(apply, catchUp) {
       if (socket !== next) return;
       socket = undefined;
       connected = false;
+      typing();
       stopHeartbeat();
       reconnect();
     });
@@ -92,8 +98,21 @@ export function liveUpdates(apply, catchUp) {
       const changed = channel !== activeChannel;
       channel = activeChannel;
       if (!workspace || document.hidden || !navigator.onLine) stop();
-      else if (changed && socket?.readyState === WebSocket.OPEN) socket.send(String(channel));
-      else connect();
+      else if (changed && socket?.readyState === WebSocket.OPEN) {
+        typing();
+        socket.send(String(channel));
+        if (thread) socket.send("v" + thread);
+      } else connect();
+    },
+    thread(id) {
+      if (thread === id) return;
+      thread = id;
+      if (socket?.readyState === WebSocket.OPEN) socket.send("v" + id);
+    },
+    typing(ws, chat, reply) {
+      if (ws !== workspace || chat !== channel || !connected || socket?.readyState !== WebSocket.OPEN) return false;
+      socket.send("t" + (reply === null ? 0 : reply + 1));
+      return true;
     },
     stop,
   };

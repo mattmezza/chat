@@ -2,7 +2,7 @@ import htmx from "/assets/htmx.js";
 import { createPanels } from "/assets/chat/panels.js?v=11";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=3";
 import { resizePanels } from "/assets/chat/layout.js?v=3";
-import { liveUpdates } from "/assets/chat/live.js";
+import { liveUpdates } from "/assets/chat/live.js?v=2";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
@@ -42,11 +42,13 @@ const avatar = ({ initials, color, name, id, avatar_user, avatar_version, profil
 const chat = $("#conversation");
 const grid = $("#body-grid");
 const detailsBody = $("#drawer-body");
+const threadScroll = () => $(".thread-reader",detailsBody);
 const scroller = $("#chat-scroll");
 const timeline = $("#timeline");
 const composer = $("#message-body");
 const dialog = $("#dialog");
 const dialogBody = $("#dialog-body");
+const attachmentViewer = $("#attachment-viewer");
 const local = {
   get(key, fallback = "") {
     try {
@@ -99,7 +101,7 @@ let modalOptions = {};
 let sidebarSignature, sidebarRequest, detailRequest, channelFragments;
 let scheduleVersion, scheduleRequest;
 let updateTarget, updateCursor, pendingUpdate, applyingUpdate = false, catchingUp = false;
-const live = liveUpdates(queueUpdate, checkUpdates);
+const live = liveUpdates(queueUpdate, checkUpdates, updateTyping);
 
 async function api(url, data, options = {}) {
   const method = options.method || (data === undefined ? "GET" : "POST");
@@ -122,6 +124,7 @@ async function api(url, data, options = {}) {
           ? data
           : JSON.stringify(data),
     signal: options.signal,
+    keepalive: options.keepalive || false,
   });
   if (response.status === 204) return {};
   let result;
@@ -221,6 +224,11 @@ function messageTimes(target) {
   }
 }
 
+function invalidateTimeline() {
+  if (state.timelineVersion?.anchored) state.timelineVersion.revision = null;
+  else state.timelineVersion = null;
+}
+
 function applyPreferences(me = {}) {
   const root = document.documentElement;
   setTheme(me.theme && me.theme !== "device" ? me.theme : "light");
@@ -231,8 +239,9 @@ function applyPreferences(me = {}) {
   const displayNames = String(Boolean(me.show_display));
   if (root.dataset.displayNames !== displayNames) {
     root.dataset.displayNames = displayNames;
-    state.timelineVersion = null;
-    timeline.querySelectorAll("[data-older]").forEach((page) => page.remove());
+    invalidateTimeline();
+    if (!state.timelineVersion?.anchored)
+      timeline.querySelectorAll("[data-older]").forEach((page) => page.remove());
   }
   for (const [attr, key, fallback] of [
     ["gradient", "gradient", false],
@@ -273,11 +282,15 @@ function updateActivity(count = 0, snoozing = false) {
 function prepareTimeline(target) {
   messageTimes(target);
   highlightBlocks(target);
+  labelDates(target);
+}
+function labelDates(target) {
   const now = new Date(),
     yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
   for (const el of target.querySelectorAll("[data-day]:empty")) {
     const date = new Date(+el.dataset.day * 1000);
+    el.title = "Jump to date";
     el.textContent =
       date.toDateString() === now.toDateString()
         ? "Today"
@@ -307,7 +320,8 @@ function openDialog(content, options = {}) {
     dialog.setAttribute("aria-labelledby", heading.id);
   } else dialog.removeAttribute("aria-labelledby");
   if (!dialog.open) dialog.showModal();
-  queueMicrotask(() => dialogBody.querySelector("[data-focus]")?.focus());
+  const focus = dialogBody.querySelector("[data-focus]");
+  if (focus) focus.focus({ preventScroll: true });
   return dialogBody;
 }
 function template(name) {
@@ -323,25 +337,36 @@ function loadingPlaceholder(host, label, skeleton = false) {
   const placeholder = template(skeleton ? "timeline-loading" : "loading").firstElementChild;
   const text = $("[data-loading-label]", placeholder);
   if (text) text.textContent = label;
-  host.replaceChildren(placeholder);
-  return () => placeholder.remove();
+  const timer = setTimeout(() => {
+    if (host.isConnected && !host.childElementCount) host.append(placeholder);
+  }, 180);
+  return () => {
+    clearTimeout(timer);
+    placeholder.remove();
+  };
 }
-let progressToken, progressFocus;
+let progressToken, progressFocus, progressTimer;
 function pageProgress(label) {
   const status = $("#page-progress"), shell = $("#shell"), token = Symbol();
   if (!progressToken) progressFocus = document.activeElement;
   progressToken = token;
   status.querySelector(".loading-status span:last-child").textContent = label;
-  status.hidden = false;
+  clearTimeout(progressTimer);
+  const show = () => {
+    status.hidden = false;
+    if (!dialog.open) status.focus({ preventScroll: true });
+  };
+  if (status.hidden) progressTimer = setTimeout(show, 180);
   shell.inert = true;
   $("#meeting-mini").inert = true;
-  if (!dialog.open) status.focus({ preventScroll: true });
   return () => {
     if (progressToken !== token) return;
     progressToken = null;
+    clearTimeout(progressTimer);
     shell.inert = false;
     $("#meeting-mini").inert = false;
-    if (document.activeElement === status && !dialog.open) {
+    if ((document.activeElement === status || document.activeElement === document.body) && !dialog.open &&
+        !document.querySelector("#attachment-viewer[open], #meeting[open]")) {
       const target = progressFocus?.isConnected && progressFocus.getClientRects().length
         ? progressFocus : $("#panel-page:not([hidden]) h1") || timeline.closest("[tabindex]");
       target?.focus({ preventScroll: true });
@@ -433,10 +458,21 @@ function applySlots(content, include = () => true) {
     if (["rail-workspace", "mobile-workspace-icon", "workspace-menu"].includes(id) &&
       target.childNodes.length === part.content.childNodes.length &&
       [...part.content.childNodes].every((child, index) => child.isEqualNode(target.childNodes[index]))) continue;
+    const profileSlot = id === "profile-toggle";
+    const status = (node) => node ? node.textContent.trim() + node.title : "";
+    const beforeStatus = profileSlot ? status($(".profile-status-badge",target)) : "";
     if (target === detailsBody) destroyMarkup(target);
     const expanded = id === "channel-resources"
       ? [...target.querySelectorAll("details[open]")].map((folder) => folder.dataset.bookmark) : [];
     target.replaceChildren(part.content.cloneNode(true));
+    if (profileSlot) {
+      const after = $(".profile-status-badge",target);
+      if (beforeStatus !== status(after) && !matchMedia("(prefers-reduced-motion: reduce)").matches &&
+          document.documentElement.dataset.motion !== "true")
+        (after || target.closest(".top-profile") || $(".top-profile"))?.animate(
+          [{ transform: "scale(0.86)" }, { transform: "scale(1.24)", offset: 0.38 }, { transform: "scale(1)" }],
+          { duration: 360, easing: "ease-out" });
+    }
     for (const folder of expanded)
       target.querySelector(`details[data-bookmark="${Number(folder)}"]`)?.setAttribute("open", "");
   }
@@ -562,10 +598,18 @@ function refreshHeader() {
   $("#call-button span").textContent = callLabel;
   $("#call-button").setAttribute("aria-label", callLabel);
   $("#call-banner").hidden = !channel.joined || !channel.room;
-  for (const card of timeline.querySelectorAll(".call-history[data-call-room]")) {
-    if (!card.dataset.callRoom || card.dataset.callRoom === channel.room && !channel.archived) continue;
-    $("[data-call-status]", card).textContent = "Ended";
+  for (const card of document.querySelectorAll(".call-history:has([data-do=join-history-call])")) {
+    if (card.dataset.callRoom === channel.room && !channel.archived) continue;
+    if (!timeline.contains(card) && !detailsBody.contains(card)) continue;
     $("[data-do=join-history-call]", card)?.remove();
+    const id = Number(card.dataset.message), thread = detailsBody.contains(card) ? id : 0;
+    fragment(path() + "/timeline?" + new URLSearchParams({ around: id, thread, read: "0" })).then((content) => {
+      const summary = $(`[data-message="${id}"]`,content);
+      if (summary && card.isConnected) {
+        prepareTimeline(content);
+        card.replaceWith(summary);
+      }
+    }).catch(() => {});
   }
   if (state.view === "chat")
     document.title = `${dm ? "" : "#"}${channel.name}${workspace()?.name ? " · " + workspace().name : ""} · Super Simple Chat`;
@@ -658,12 +702,12 @@ function setUrl(push = true, extra = {}) {
     history[push ? "pushState" : "replaceState"]({ chat: true, dmFromChat: dm && (push || history.state?.dmFromChat) }, "", target);
 }
 
-async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
+async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, latest = false } = {}) {
   if (!state.channel || !navigator.onLine) return;
   const generation = selectedGeneration;
   const route = path() + "/timeline";
   const slot = section ? $("#thread-timeline") : timeline;
-  if (!slot) return;
+  if (!slot || (!section && state.timelineVersion?.anchored && !jump && !day && !latest)) return;
   const first = !slot.querySelector(".message-page");
   const order = Symbol();
   slot.chatOrder = order;
@@ -673,8 +717,11 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
   const args = new URLSearchParams();
   if (section) args.set("thread", section);
   if (jump) args.set("around", jump);
+  if (day) args.set("day", day);
   const clean = first ? loadingPlaceholder(slot, "Loading messages…", true) : undefined;
   if (first) slot.setAttribute("aria-busy", "true");
+  const threadBox = section ? threadScroll() : null;
+  const threadAtBottom = threadBox && threadBox.scrollHeight - threadBox.scrollTop - threadBox.clientHeight < 100;
   let result;
   try {
     result = await fragment(route + "?" + args);
@@ -687,7 +734,7 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
       !page?.classList.contains("message-page")) return;
   prepareTimeline(page);
   if (!section) {
-    if (!jump && slot.querySelector(".message-page[data-older]")) {
+    if (!jump && !day && !latest && slot.querySelector(".message-page[data-older]")) {
       const previous = slot.querySelector(".message-page:not([data-older])");
       const overlap = new Set(
         [...page.querySelectorAll("[data-message]")].map(
@@ -713,10 +760,19 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
     state.timelineVersion = {
       latest: Number(page.dataset.latest),
       revision: Number(page.dataset.revision),
-      anchored: !!jump,
+      anchored: !!(jump || day) && !!Number(page.dataset.focusMessage),
     };
+    normalizeDates();
+    if (jump || day || latest) {
+      timeline.style.removeProperty("padding-top");
+      timeline.style.removeProperty("padding-bottom");
+    }
+    $("#timeline-latest").hidden = !state.timelineVersion.anchored;
     renderPending();
-    if (jump) reveal(jump);
+    if (jump || day) {
+      const focus = Number(page.dataset.focusMessage) || jump;
+      if (focus) reveal(focus);
+    }
     else if (scroll || first || nearBottom)
       scroller.scrollTop = scroller.scrollHeight;
     else scroller.scrollTop = scrollBefore;
@@ -724,25 +780,60 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
     slot.replaceChildren(page);
     renderPending(section);
     if (jump) reveal(jump, slot);
+    else if (threadAtBottom && threadBox) threadBox.scrollTop = threadBox.scrollHeight;
   }
+}
+function normalizeDates() {
+  let date;
+  for (const page of timeline.querySelectorAll(".message-page")) {
+    for (const rule of page.querySelectorAll(".date-rule")) rule.remove();
+    for (const message of page.querySelectorAll(":scope > article[data-message]")) {
+      const time = $("time[data-time]",message)?.dataset.time;
+      if (!time) continue;
+      const key = new Date(Number(time) * 1000).toDateString();
+      if (date === key) continue;
+      date = key;
+      const marker = template("timeline-date");
+      $("[data-day]",marker).dataset.day = time;
+      message.before(marker);
+    }
+  }
+  labelDates(timeline);
 }
 function reveal(id, scope = timeline) {
   const message = scope.querySelector(`[data-message="${Number(id)}"]`);
   if (message) {
-    message.scrollIntoView({ block: "center" });
+    const reader = scope === timeline ? scroller : threadScroll();
+    if (reader) {
+      const box = message.getBoundingClientRect();
+      let top = reader.scrollTop + box.top - reader.getBoundingClientRect().top + box.height / 2 - reader.clientHeight / 2;
+      if (scope === timeline && top < 0 && !$("[data-before]",timeline)) {
+        timeline.style.paddingTop = Math.ceil(-top) + "px";
+        top = 0;
+      }
+      const height = reader.scrollHeight - reader.clientHeight;
+      if (scope === timeline && top > height && !$("[data-after]",timeline))
+        timeline.style.paddingBottom = Math.ceil(top - height) + "px";
+      reader.scrollTop = top;
+    }
     message.classList.add("highlight");
     setTimeout(() => message.classList.remove("highlight"), 2300);
   } else toast("The message could not be displayed. It may have expired.");
 }
-async function older(button) {
+async function paginate(button) {
   const host = button.parentElement;
   const generation = selectedGeneration;
   const scope = host.parentElement;
   const thread = scope.id === "thread-timeline" ? state.thread : 0;
-  const here = thread ? detailsBody : scroller;
-  const before = here.scrollHeight,
-    offset = here.scrollTop;
-  const args = new URLSearchParams({ before: button.dataset.before, before_at: button.dataset.beforeTime || 0 });
+  const here = thread ? threadScroll() : scroller;
+  const isNewer = !!button.dataset.after;
+  const edge = isNewer ? "after" : "before";
+  const anchor = [...scope.querySelectorAll("article[data-message]")].find((item) =>
+    item.getBoundingClientRect().bottom > here.getBoundingClientRect().top + 8);
+  const before = anchor?.getBoundingClientRect().top;
+  const args = new URLSearchParams({
+    [edge]: button.dataset[edge], [edge + "_at"]: button.dataset[edge + "Time"] || 0,
+  });
   if (thread) args.set("thread", thread);
   buttonPending(button, true);
   try {
@@ -750,14 +841,40 @@ async function older(button) {
     const page = result.firstElementChild;
     if (generation !== selectedGeneration || !host.isConnected ||
         !page?.classList.contains("message-page")) return;
-    page.dataset.older = "1";
     prepareTimeline(page);
-    host.before(page);
+    if (isNewer) host.after(page);
+    else {
+      page.dataset.older = "1";
+      host.before(page);
+    }
     button.remove();
-    here.scrollTop = offset + (here.scrollHeight - before);
+    if (!thread) normalizeDates();
+    if (anchor?.isConnected) here.scrollTop += anchor.getBoundingClientRect().top - before;
   } finally {
     buttonPending(button, false);
   }
+}
+scroller.addEventListener("scroll", () => {
+  const closeToTop = scroller.scrollTop < 180;
+  const closeToBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 180;
+  const edge = (closeToTop && $("[data-before]:not(:disabled)",timeline)) ||
+    (closeToBottom && $("[data-after]:not(:disabled)",timeline));
+  if (edge) paginate(edge).catch(showError);
+}, { passive: true });
+
+function jumpToDate(when) {
+  const layout = template("jump-date");
+  const input = $("input", layout);
+  input.value = localDateTime(when).slice(0, 10);
+  input.max = localDateTime(Date.now() / 1000).slice(0, 10);
+  modalForm("Jump to date", layout, "Jump", async (values) => {
+    const day = new Date(values.get("day") + "T00:00:00");
+    if (Number.isNaN(+day)) throw Error("Choose a date.");
+    await loadTimeline({ day: Math.floor(+day / 1000) });
+    focused = scroller;
+    const target = Number($(".message-page[data-focus-message]",timeline)?.dataset.focusMessage);
+    setUrl(true, { m: target });
+  });
 }
 function updateComposerContext() {
   const box = $("#composer-context");
@@ -844,6 +961,7 @@ async function selectChannel(
   const leavingThread = state.thread && !thread;
   const change = id !== state.channel || force;
   if (change) {
+    stopTyping();
     selectedGeneration++;
     state.channel = id;
     state.thread = 0;
@@ -856,6 +974,9 @@ async function selectChannel(
     $("#channel-resources").replaceChildren();
     state.timelineVersion = null;
     timeline.replaceChildren();
+    timeline.style.removeProperty("padding-top");
+    timeline.style.removeProperty("padding-bottom");
+    $("#timeline-latest").hidden = true;
     const pending = $("#conversation-scheduled");
     pending.hidden = true;
     pending.replaceChildren();
@@ -877,7 +998,7 @@ async function selectChannel(
     }
     if (returning || leavingThread) drawerOpen(revealDetails);
     if (returning && revealDetails) await loadDetails();
-    if (!state.timelineVersion) await loadTimeline({ scroll: true });
+    if (!state.timelineVersion || state.timelineVersion.anchored) await loadTimeline({ scroll: true, latest: true });
     else if (returning) await refreshTimelines();
     return;
   }
@@ -889,7 +1010,7 @@ async function selectChannel(
   if (thread) openThread(thread, jump).catch(showError);
   highlightChannel();
   await Promise.all([
-    loadTimeline({ scroll: true, jump: thread ? 0 : jump }),
+    loadTimeline({ scroll: true, jump: thread || jump, latest: !thread && !jump }),
     loadDetails(),
     loadScheduled(),
   ]);
@@ -960,7 +1081,7 @@ async function refreshWorkspace(ws) {
   if (ws !== state.workspace) return;
   const profilesChanged = state.data.profile_version !== fresh.profile_version;
   if (profilesChanged || ["show_display","link_previews","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
-    (key) => state.data.me[key] !== fresh.me[key])) state.timelineVersion = null;
+    (key) => state.data.me[key] !== fresh.me[key])) invalidateTimeline();
   state.data = fresh;
   await syncSidebar();
   if (ws !== state.workspace) return;
@@ -997,15 +1118,93 @@ async function refreshTimelines() {
 const liveChannel = () => state.view === "chat" ? state.channel : 0;
 const currentScope = (ws, channel) => ws === state.workspace && channel === liveChannel();
 
+let typingForm, typingThread = 0, typingTime = 0, typingTimer, secondaryTyping;
+function displayTyping(node, info) {
+  if (!node) return;
+  const count = info?.count || 0;
+  const text = count === 1 ? `${info.name || "Someone"} is typing…` : count ? `${count} people are typing…` : "";
+  if (node.textContent !== text) node.textContent = text;
+  node.hidden = !count;
+}
+function updateTyping(update) {
+  displayTyping($("#conversation-typing"),update?.main);
+  for (const form of document.querySelectorAll("form[data-reply-composer]")) {
+    if (form === secondaryTyping?.form) continue;
+    const target = composerInfo(form);
+    const same = target.workspace === state.workspace && target.channel === update?.channel && target.thread === update?.thread;
+    displayTyping($(".typing-notice",form),same ? update.replies : null);
+  }
+}
+function watchTyping(form = $("#attachment-viewer[open] form, #meeting[open] .meeting-chat:not([hidden]) form")) {
+  const scope = form ? composerInfo(form) : state;
+  const primary = scope.workspace === state.workspace && scope.channel === liveChannel();
+  const secondary = form && scope.thread && !primary;
+  if (secondary && secondaryTyping?.form !== form) {
+    secondaryTyping?.connection.stop();
+    let revision, cursor;
+    const update = (ws, channel, data) => {
+      if (data.access || !data.channel_available) return;
+      if (revision !== undefined && data.channel_revision !== revision) conversationChanged(ws,channel);
+      revision = data.channel_revision;
+      cursor = data.cursor;
+    };
+    const connection = liveUpdates(update, async (ws, channel, active) => {
+      const result = await api(`/w/${ws}/changes?` + new URLSearchParams({ channel, known: cursor || "" }));
+      if (active() && result.cursor) update(ws,channel,result);
+    }, (data) => displayTyping($(".typing-notice",form),data?.replies));
+    secondaryTyping = { form, connection };
+    connection.thread(scope.thread);
+  } else if (!secondary && secondaryTyping) {
+    secondaryTyping.connection.stop();
+    displayTyping($(".typing-notice",secondaryTyping.form),null);
+    secondaryTyping = undefined;
+  }
+  if (secondary) secondaryTyping.connection.watch(scope.workspace,scope.channel);
+  const id = primary ? scope.thread || 0 : 0;
+  if (typingThread === id) return;
+  typingThread = id;
+  updateTyping();
+  live.thread(id);
+}
+function typingConnection(form) {
+  return secondaryTyping?.form === form ? secondaryTyping.connection : live;
+}
+function stopTyping(form = typingForm) {
+  if (!form || typingForm !== form) return;
+  clearTimeout(typingTimer);
+  const scope = composerInfo(form);
+  typingConnection(form).typing(scope.workspace,scope.channel,null);
+  typingForm = undefined;
+  typingTime = 0;
+}
+function signalTyping(form) {
+  if (!form.elements.body.value.trim()) return stopTyping(form);
+  if (typingForm && typingForm !== form) stopTyping();
+  const scope = composerInfo(form), now = Date.now();
+  if (now - typingTime >= 1900) {
+    if (!typingConnection(form).typing(scope.workspace,scope.channel,scope.thread)) return;
+    typingTime = now;
+    typingForm = form;
+  }
+  if (typingForm === form) {
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => stopTyping(form), 4200);
+  }
+}
+function conversationChanged(workspace, channel) {
+  window.dispatchEvent(new CustomEvent("chat-conversation-change", { detail: { workspace, channel } }));
+}
 function watchLive() {
   if (!initialized) return;
   const ws = state.workspace, channel = liveChannel();
   const target = `/w/${ws}/changes?channel=${channel}`;
   if (target !== updateTarget) {
+    updateTyping();
     updateTarget = target;
     updateCursor = "";
   }
   live.watch(ws, channel);
+  watchTyping();
 }
 
 async function checkUpdates(ws, channel, fallback) {
@@ -1045,6 +1244,7 @@ async function handleLiveUpdate(ws, channel, update) {
     return;
   }
   const current = selected();
+  if (channel && update.channel_revision !== current?.revision) conversationChanged(ws,channel);
   if (update.workspace !== state.data.sync_stamp ||
       (channel && (update.channel_available === false || update.channel_revision !== current?.revision ||
         update.room !== (current?.room || ""))))
@@ -1078,40 +1278,32 @@ async function queueUpdate(ws, channel, update) {
   }
 }
 async function openThread(id, jump = 0) {
+  stopTyping();
   state.thread = id;
+  watchTyping();
   drawerOpen(true);
   $("#drawer-title").textContent = "Thread";
   destroyMarkup(detailsBody);
   detailsBody.replaceChildren(template("thread"));
   const threadForm = $("#thread-form");
   threadForm.hidden = !selected()?.joined || !!selected()?.archived;
-  const reply = threadForm.elements.body;
-  $("[data-do=toggle-format]",threadForm).setAttribute("aria-pressed", document.documentElement.dataset.format);
-  bindMarkup(reply);
-  bindMentions(reply, threadForm, fragment, path);
-  markupInput(reply).addEventListener("keydown", (event) => composerKey(event, reply), true);
-  threadForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const input = event.currentTarget.elements.body;
-    const body = mentionPayload(input).trim();
-    if (!body) return;
-    try {
-      enqueueMessage({ body, thread: id, nonce: nonce() });
-      input.value = "";
-      syncMarkup(input);
-      forgetMentions(input);
-    } catch (error) {
-      showError(error);
-    } finally {
-      if (threadForm.isConnected) markupInput(input).focus();
-    }
+  bindReplyComposer(threadForm, () => ({ channel: state.channel, workspace: state.workspace, thread: id }), {
+    scroll: threadScroll(),
   });
+  threadScroll().addEventListener("scroll", (event) => {
+    const box = event.currentTarget;
+    const edge = (box.scrollTop < 120 && $("[data-before]:not(:disabled)",box)) ||
+      (box.scrollHeight - box.scrollTop - box.clientHeight < 120 && $("[data-after]:not(:disabled)",box));
+    if (edge) paginate(edge).catch(showError);
+  }, { passive: true });
   renderPending(id);
   await Promise.all([loadTimeline({ section: id, jump }), loadScheduled()]);
 }
 function closeDrawer() {
   const thread = state.thread;
+  stopTyping();
   state.thread = 0;
+  watchTyping();
   drawerOpen(false);
   local.set(drawerPreference(), "0");
   renderDetails();
@@ -1139,6 +1331,7 @@ async function upload(file, options = {}) {
   while (encoder.encode(caption).length > 3500)
     caption = caption.slice(0, Math.floor(caption.length * 0.84));
   if (caption) form.append("caption", caption);
+  if (options.thread) args.set("thread", options.thread);
   if (options.recording) {
     args.set("recording", options.recording.room);
     args.set("thread", options.recording.thread);
@@ -1155,7 +1348,8 @@ async function upload(file, options = {}) {
     local.remove(draftKey());
     clearContext();
   }
-  await afterWrite(channel);
+  if (!options.workspace || options.workspace === state.workspace) await afterWrite(channel);
+  await options.refresh?.();
   return result;
 }
 
@@ -1241,8 +1435,9 @@ function enqueueMessage(message, preview = "", scope = state, author = state.dat
   const delivery = sendQueued(job);
   if (job.channel === state.channel && job.workspace === state.workspace &&
       (!message.thread || message.thread === state.thread)) {
-    const scroll = message.thread ? detailsBody : scroller;
-    scroll.scrollTop = scroll.scrollHeight;
+    const scroll = message.thread ? threadScroll() : scroller;
+    if (!message.thread && state.timelineVersion?.anchored) loadTimeline({ latest: true, scroll: true }).catch(showError);
+    if (scroll) scroll.scrollTop = scroll.scrollHeight;
   }
   return delivery;
 }
@@ -1339,8 +1534,60 @@ $("#composer").addEventListener("submit", async (event) => {
     if (current.id || command) buttonPending(button, false);
   }
 });
-bindMarkup(composer);
-bindMentions(composer, $("#composer"), fragment, path);
+const composerScopes = new WeakMap();
+const composerInfo = (form) => composerScopes.get(form)?.scope() ||
+  { channel: state.channel, workspace: state.workspace, thread: 0 };
+function bindComposer(form, scope, refresh) {
+  const field = form.elements.body;
+  composerScopes.set(form, { scope, refresh });
+  $("[data-do=toggle-format]",form).setAttribute("aria-pressed", document.documentElement.dataset.format);
+  bindMarkup(field);
+  bindMentions(field, form, fragment, () => {
+    const { channel, workspace } = scope();
+    return path(channel, workspace);
+  });
+  const input = markupInput(field);
+  input.addEventListener("keydown", (event) => composerKey(event, field), true);
+  input.addEventListener("paste", (event) => {
+    const file = event.clipboardData?.files[0];
+    if (!file) return;
+    event.preventDefault();
+    uploadAttachment(form, file).catch(showError);
+  }, true);
+  form.elements.attachment.addEventListener("change", (event) => {
+    const picker = event.currentTarget;
+    const file = picker.files[0];
+    picker.value = "";
+    uploadAttachment(form, file).catch(showError);
+  });
+  input.addEventListener("focus", () => { if (form.id !== "composer") watchTyping(form); });
+  field.addEventListener("input", () => signalTyping(form));
+  input.addEventListener("blur", () => stopTyping(form));
+  form.addEventListener("submit", () => stopTyping(form), { capture: true });
+}
+function bindReplyComposer(form, scope, { scroll, refresh, author } = {}) {
+  form.dataset.replyComposer = "";
+  const indicator = document.createElement("p");
+  indicator.className = "typing-notice";
+  indicator.setAttribute("role","status");
+  indicator.hidden = true;
+  form.append(indicator);
+  bindComposer(form, scope, refresh);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const field = form.elements.body, target = scope();
+    const body = mentionPayload(field).trim();
+    if (!body || !target.thread) return;
+    try {
+      enqueueMessage({ body, thread: target.thread, nonce: nonce() }, "", target, author?.() || state.data.me);
+      field.value = "";
+      syncMarkup(field);
+      forgetMentions(field);
+      if (scroll) scroll.scrollTop = scroll.scrollHeight;
+    } catch (reason) { showError(reason); }
+  });
+}
+bindComposer($("#composer"), () => ({ channel: state.channel, workspace: state.workspace, thread: 0 }));
 composer.addEventListener("input", () => {
   if (!state.editing) local.set(draftKey(), composer.value);
 });
@@ -1357,34 +1604,25 @@ function composerKey(event, field) {
   event.preventDefault();
   field.form.requestSubmit();
 }
-markupInput(composer).addEventListener("keydown", (event) => composerKey(event, composer), true);
-async function uploadAttachment(file) {
-  const button = $("#composer .attach-button");
+async function uploadAttachment(form, file) {
+  const button = $(".attach-button", form);
   if (!file || button.disabled) return;
+  const target = composerInfo(form), field = form.elements.body;
+  if (!target.channel || (form.id !== "composer" && !target.thread)) return;
+  const caption = mentionPayload(field).trim();
   buttonPending(button, true);
   try {
-    await upload(file);
+    await upload(file, { ...target, caption, keepDraft: form.id !== "composer",
+      refresh: composerScopes.get(form)?.refresh });
+    if (form.id !== "composer" && field.isConnected && mentionPayload(field).trim() === caption) {
+      field.value = "";
+      syncMarkup(field);
+      forgetMentions(field);
+    }
   } finally {
     buttonPending(button, false);
   }
 }
-$("#attachment").addEventListener("change", async (event) => {
-  const input = event.target;
-  try {
-    await uploadAttachment(input.files[0]);
-  } catch (error) {
-    showError(error);
-  } finally {
-    input.value = "";
-  }
-});
-markupInput(composer).addEventListener("paste", (event) => {
-  const file = event.clipboardData?.files[0];
-  if (file) {
-    event.preventDefault();
-    uploadAttachment(file).catch(showError);
-  }
-}, true);
 function format(type, field = composer) {
   const [from, to] = markupSelection(field);
   if (type === "link" && from !== to) {
@@ -1429,11 +1667,116 @@ async function emojiPicker({ id, field = composer, status = false, onPick } = {}
     }
   });
 }
-function recordMessage(mode) {
+let attachmentSession;
+function previewAttachment(target) {
+  const { file, mime, name, thread, chat: channel } = target.dataset;
+  if (!Number(file) || !Number(channel) || !Number(thread)) return;
+  const source = `/files/${Number(file)}`;
+  const layout = template("attachment-viewer");
+  const stage = $(".attachment-preview",layout), fallback = $("[data-attachment-fallback]",stage);
+  $("#attachment-title",layout).textContent = name;
+  $("[data-attachment-download]",layout).href = source + "?download=1";
+  let media;
+  if (mime.startsWith("image/")) {
+    media = document.createElement("img");
+    media.alt = name;
+  } else if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+    media = document.createElement(mime.split("/")[0]);
+    media.controls = true;
+    media.playsInline = true;
+    media.preload = "metadata";
+  } else if (mime === "application/pdf") {
+    media = document.createElement("iframe");
+    media.title = name;
+  }
+  fallback.hidden = !!media;
+  if (media) {
+    media.addEventListener("error", () => { media.remove(); fallback.hidden = false; }, { once: true });
+    stage.append(media);
+    media.src = source + (media.tagName === "IFRAME" ? "?preview=1" : "");
+  }
+  attachmentSession?.abort();
+  destroyMarkup(attachmentViewer);
+  attachmentViewer.replaceChildren(layout);
+  if (!attachmentViewer.open) attachmentViewer.showModal();
+  const controller = new AbortController();
+  attachmentSession = controller;
+  const scope = { channel: +channel, thread: +thread, workspace: +(target.dataset.workspace || state.workspace) };
+  const host = $(".attachment-thread-feed",attachmentViewer), scroller = host.parentElement;
+  const pending = $(".attachment-thread-pending",attachmentViewer);
+  const form = $("form",attachmentViewer);
+  let request;
+  const render = () => renderOutbox(pending, host, scope.workspace, scope.channel, scope.thread);
+  async function load() {
+    request?.abort();
+    request = new AbortController();
+    const active = request, signal = active.signal;
+    const finish = loadingPlaceholder(host, "Loading attachment thread…", true);
+    const stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
+    try {
+      const [content, [conversation]] = await Promise.all([
+        fragment(path(scope.channel,scope.workspace) + "/timeline?" + new URLSearchParams({ thread: scope.thread, read: "0" }),signal),
+        api(`/w/${scope.workspace}/state?conversation=${scope.channel}`,undefined,{ signal }),
+      ]);
+      if (signal.aborted || controller.signal.aborted) return;
+      const replies = [...content.querySelectorAll("article[data-message]")].filter((message) => +message.dataset.message !== scope.thread);
+      for (const reply of replies) reply.removeAttribute("id");
+      prepareTimeline(content);
+      if (replies.length) host.replaceChildren(...replies);
+      else {
+        const empty = document.createElement("p");
+        empty.className = "meeting-chat-empty";
+        empty.textContent = "No replies yet.";
+        host.replaceChildren(empty);
+      }
+      form.hidden = !conversation?.joined || !!conversation?.archived;
+      render();
+      if (stick) scroller.scrollTop = scroller.scrollHeight;
+    } catch (reason) {
+      if (!signal.aborted && !controller.signal.aborted) {
+        host.textContent = reason.message;
+        form.hidden = true;
+      }
+    } finally { finish(); }
+  }
+  form.hidden = true;
+  bindReplyComposer(form, () => scope, { scroll: scroller, refresh: load });
+  watchTyping(form);
+  const listen = { signal: controller.signal };
+  window.addEventListener("chat-outbox", render, listen);
+  window.addEventListener("chat-outbox-delivered", ({ detail: job }) => {
+    if (job.channel === scope.channel && job.workspace === scope.workspace && job.message.thread === scope.thread)
+      load();
+  }, listen);
+  window.addEventListener("chat-conversation-change", ({ detail }) => {
+    if (detail.channel === scope.channel && detail.workspace === scope.workspace) load();
+  }, listen);
+  controller.signal.addEventListener("abort", () => request?.abort(), { once: true });
+  load();
+}
+let attachmentBackdrop;
+attachmentViewer.addEventListener("pointerdown", (event) => {
+  attachmentBackdrop = event.target === attachmentViewer;
+});
+attachmentViewer.addEventListener("click", (event) => {
+  if (event.target.closest("[data-attachment-close]") ||
+      (attachmentBackdrop && event.target === attachmentViewer)) attachmentViewer.close();
+  attachmentBackdrop = false;
+});
+attachmentViewer.addEventListener("close", () => {
+  if (attachmentViewer.open) return;
+  attachmentSession?.abort();
+  destroyMarkup(attachmentViewer);
+  attachmentViewer.replaceChildren();
+  watchTyping();
+});
+
+function recordMessage(mode, form) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
     throw Error("Microphone and camera require HTTPS or localhost.");
   const video = mode === "video";
-  const channel = state.channel, workspace = state.workspace;
+  const target = composerInfo(form);
+  if (!target.channel || (form.id !== "composer" && !target.thread)) return;
   const content = template("record");
   let cleanup;
   const box = popup(video ? "Record a video message" : "Record a voice message", content, {
@@ -1442,7 +1785,8 @@ function recordMessage(mode) {
   cleanup = recordClip($(".clip-recorder", box), {
     video,
     maxBytes: state.data.upload_max,
-    send: (clip, name) => upload(clip, { channel, workspace, name, caption: "", keepDraft: true }),
+    send: (clip, name) => upload(clip, { ...target, name, caption: "", keepDraft: true,
+      refresh: composerScopes.get(form)?.refresh }),
     close: () => dialog.close(),
   });
 }
@@ -1450,9 +1794,9 @@ function recordMessage(mode) {
 let meeting;
 async function runMeeting(action, value) {
   const version = selectedGeneration;
-  meeting ??= import("/assets/chat/meeting.js?v=5").then(({ createMeeting }) =>
+  meeting ??= import("/assets/chat/meeting.js?v=6").then(({ createMeeting }) =>
     createMeeting({ api, path, upload, toast, esc, avatar, getState: () => state, refresh: refreshState,
-      template, fragment, prepareTimeline, nonce, enqueueMessage, renderOutbox,
+      template, fragment, prepareTimeline, nonce, renderOutbox, bindReplyComposer, loadingPlaceholder, watchTyping,
       openThread: async (ws, channel, thread) => {
         if (ws !== state.workspace) await switchWorkspace(ws, channel);
         if (state.workspace === ws) await selectChannel(channel, { thread });
@@ -1570,42 +1914,67 @@ async function bookmarkDialog(target, editing = false) {
 }
 
 const resources = $("#channel-resources");
-let draggedBookmark;
+let draggedBookmark, bookmarkMarker;
+function markBookmark(node, side) {
+  if (bookmarkMarker) delete bookmarkMarker.dataset.bookmarkDrop;
+  bookmarkMarker = node;
+  if (node) node.dataset.bookmarkDrop = side;
+}
 resources.addEventListener("dragstart", (event) => {
   const entry = event.target.closest("[data-bookmark]");
   if (!entry) return;
   draggedBookmark = entry;
   event.dataTransfer.effectAllowed = "move";
   event.dataTransfer.setData("text/plain", entry.dataset.bookmark);
+  entry.dataset.bookmarkDragging = "";
 });
-resources.addEventListener("dragend", () => { draggedBookmark = null; });
+function clearBookmarkDrag() {
+  if (draggedBookmark) delete draggedBookmark.dataset.bookmarkDragging;
+  draggedBookmark = null;
+  markBookmark(null);
+}
+resources.addEventListener("dragend",clearBookmarkDrag);
+resources.addEventListener("dragleave", (event) => {
+  if (!resources.contains(event.relatedTarget)) markBookmark(null);
+});
 function bookmarkDrop(event) {
-  const target = event.target;
-  if (!draggedBookmark || !target.closest("[data-bookmark-root]")) return;
+  const target = event.target, root = target.closest("[data-bookmark-root]");
+  if (!draggedBookmark || !root) return;
   const row = target.closest("[data-bookmark]");
-  const folder = target.closest("[data-drop-folder]");
-  if (folder && row === folder.closest("[data-bookmark]") && draggedBookmark.classList.contains("bookmark-item")) {
+  if (row === draggedBookmark) return;
+  const folder = target.closest("[data-drop-folder]"), nested = draggedBookmark.classList.contains("bookmark-item");
+  if (folder && row === folder.closest("[data-bookmark]") && nested) {
     const { left, width } = folder.getBoundingClientRect();
-    if (folder.tagName !== "SUMMARY" || event.clientX > left + width * 0.25)
-      return { parent: +folder.dataset.dropFolder, before: 0 };
+    const middle = event.clientX > left + width * 0.24 && event.clientX < left + width * 0.76;
+    if (folder.tagName !== "SUMMARY" || middle)
+      return { parent: +folder.dataset.dropFolder, before: 0, node: folder, side: "inside" };
   }
-  if (row === draggedBookmark || (row?.dataset.parent !== "0" && draggedBookmark.classList.contains("bookmark-folder"))) return;
-  return { parent: +(row?.dataset.parent || 0), before: +(row?.dataset.bookmark || 0) };
+  if (row && row.dataset.parent !== "0" && !nested) return;
+  if (!row) return { parent: 0, before: 0, node: root, side: "end" };
+  const rect = row.getBoundingClientRect();
+  const after = row.dataset.parent === "0" ? event.clientX > rect.left + rect.width * 0.5 :
+    event.clientY > rect.top + rect.height * 0.5;
+  let next = row.nextElementSibling;
+  while (next && (next === draggedBookmark || !next.dataset.bookmark)) next = next.nextElementSibling;
+  return { parent: +row.dataset.parent, before: after ? +(next?.dataset.bookmark || 0) : +row.dataset.bookmark,
+    node: row, side: after ? "after" : "before" };
 }
 resources.addEventListener("dragover", (event) => {
-  if (bookmarkDrop(event)) {
+  const destination = bookmarkDrop(event);
+  markBookmark(destination?.node, destination?.side);
+  if (destination) {
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
   }
 });
 resources.addEventListener("drop", async (event) => {
   const destination = bookmarkDrop(event);
-  if (!destination) return;
+  if (!destination) return clearBookmarkDrag();
   event.preventDefault();
   const generation = selectedGeneration, id = +draggedBookmark.dataset.bookmark;
-  draggedBookmark = null;
+  clearBookmarkDrag();
   try {
-    await api(path() + "/resources", { action: "move", id, ...destination });
+    await api(path() + "/resources", { action: "move", id, parent: destination.parent, before: destination.before });
     if (generation === selectedGeneration) await loadDetails();
   } catch (reason) { showError(reason); }
 });
@@ -1671,18 +2040,20 @@ function scheduleTime(fields, due) {
   sync();
 }
 
-function schedule(field, thread = 0) {
-  if (!field || state.editing && !thread) return toast("Finish editing before scheduling a message.");
+function schedule(field) {
+  const target = composerInfo(field.form), thread = target.thread;
+  if (field !== composer && !thread) return;
+  if (state.editing && !thread) return toast("Finish editing before scheduling a message.");
   const body = mentionPayload(field).trim();
   if (!body) return toast("Write a message first.");
-  const route = path(), quote = thread ? 0 : state.quote?.id || 0;
+  const route = path(target.channel, target.workspace), quote = thread ? 0 : state.quote?.id || 0;
   const fields = template("schedule-fields");
   scheduleTime(fields);
   const key = nonce();
   return modalForm("Schedule message", fields, "Schedule send", async (data) => {
     const due = Math.round(new Date(data.get("send_at")).getTime() / 1000);
     await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
-    if (path() === route) {
+    if (field.isConnected) {
       field.value = "";
       syncMarkup(field);
       forgetMentions(field);
@@ -1690,7 +2061,8 @@ function schedule(field, thread = 0) {
         local.remove(draftKey());
         clearContext();
       }
-      await loadScheduled();
+      if (path() === route) await loadScheduled();
+      await composerScopes.get(field.form)?.refresh?.();
     }
     toast("Message scheduled.");
   });
@@ -1796,8 +2168,8 @@ const operations = {
     state.data.me = me;
     applyPreferences(me);
   },
-  schedule: () => schedule(composer),
-  "schedule-reply": () => schedule($("#thread-form textarea"), state.thread),
+  schedule: (target) => schedule(target.form.elements.body),
+  "schedule-reply": (target) => schedule(target.form.elements.body),
   "edit-scheduled": editScheduled,
   "cancel-scheduled": cancelScheduled,
   "mark-read": async () => {
@@ -1811,6 +2183,7 @@ const operations = {
   "hide-chat": () => conversationAction("hide", "Close direct message", "It moves to Archived conversations until you reopen it or someone sends a new message."),
   "leave-channel": () => conversationAction("leave", "Leave channel", "This channel will disappear from your sidebar."),
   "make-channel-private": () => conversationAction("make-private", "Make channel private", "Current members keep access. Other people will need an invitation to see the channel and its history."),
+  "open-attachment": previewAttachment,
   "bookmark-add": (target) => bookmarkDialog(target),
   "bookmark-edit": (target) => bookmarkDialog(target, true),
   "channel-pins": channelPins,
@@ -1832,9 +2205,13 @@ const operations = {
     }
   },
   "close-drawer": closeDrawer,
-  latest: () => loadTimeline({ scroll: true }),
+  latest: async () => {
+    await loadTimeline({ scroll: true, latest: true });
+    setUrl(true, { t: state.thread });
+  },
+  "jump-date": (target) => jumpToDate(+target.dataset.day),
   "cancel-context": () => clearContext(!!state.editing),
-  attach: () => $("#attachment").click(),
+  attach: (target) => target.form.elements.attachment.click(),
   emoji: (target) => emojiPicker({ field: target.closest("form").elements.body }),
   "status-emoji": (target) => emojiPicker({ field: target.form.elements.emoji, status: true }),
   "preference-emoji": (target) => emojiPicker({ onPick: (emoji) => {
@@ -1844,8 +2221,8 @@ const operations = {
     fields[name].value = emoji;
     $("span",target).textContent = emoji;
   } }),
-  "record-voice": () => recordMessage("voice"),
-  "record-video": () => recordMessage("video"),
+  "record-voice": (target) => recordMessage("voice", target.form),
+  "record-video": (target) => recordMessage("video", target.form),
   call: () => {
     if (!state.data.calls) return popup("Calls aren’t configured", template("calls-unavailable"));
     if (selected().room) return runMeeting("join", selected().room);
@@ -1953,6 +2330,11 @@ document.addEventListener("click", async (event) => {
   if (!target || event.defaultPrevented || event.button !== 0) return;
   const data = target.dataset;
   try {
+    if (target.classList.contains("attachment-image")) {
+      const attachment = $(".attachment-open",target.nextElementSibling);
+      if (attachment) previewAttachment(attachment);
+      return;
+    }
     if (data.channel) {
       if (event.metaKey || event.ctrlKey || event.shiftKey) return;
       event.preventDefault();
@@ -1976,8 +2358,8 @@ document.addEventListener("click", async (event) => {
       toggleSection(target, collapsed);
       return;
     }
-    if (data.before) {
-      await older(target);
+    if (data.before || data.after) {
+      await paginate(target);
       return;
     }
     if (data.format) {
@@ -2054,6 +2436,7 @@ document.addEventListener("click", async (event) => {
 document.addEventListener("keydown", (event) => {
   if (progressToken) return;
   if (event.key === "Escape") {
+    if (attachmentViewer.open && !dialog.open) return;
     if (!dialog.open && state.view === "search" && state.channel) {
       event.preventDefault();
       selectChannel(state.channel, { push: false }).catch(showError);

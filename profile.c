@@ -57,6 +57,9 @@ Json *account_profile(sqlite3 *db, Id user, Id workspace)
         "coalesce(p.corner_radius,'medium') corner_radius,coalesce(p.link_previews,1) link_previews,"
         "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
+        "coalesce(p.call_status,'In a call') call_status,coalesce(p.call_emoji,'📞') call_emoji,"
+        "(SELECT cs.status_text FROM active_call_status cs WHERE cs.workspace_id=?2 AND cs.user_id=u.id) live_call_status,"
+        "(SELECT cs.status_emoji FROM active_call_status cs WHERE cs.workspace_id=?2 AND cs.user_id=u.id) live_call_emoji,"
         "p.message_size,p.message_time,p.quick_reactions,p.reaction_1,p.reaction_2,p.reaction_3,"
         "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview,"
         "max(coalesce(p.paused_until,0),CASE WHEN coalesce(w.status_snooze,u.status_snooze) "
@@ -152,8 +155,15 @@ static bool update_settings(Context *c, Json *p, const char *tab)
             "iii", (Id)flag(p,"mark_read"), me,workspace);
     if (!strcmp(tab, "calls")) {
         const char *mode = str(p,"call_mode");
-        return one_of(mode, (const char *const[]){"video","voice",NULL}) &&
-            run_sql(c->db, "UPDATE user_preferences SET call_mode=? WHERE user_id=? AND workspace_id=?", "sii", mode, me,workspace);
+        const char *status=str(p,"call_status"), *emoji=str(p,"call_emoji");
+        return one_of(mode, (const char *const[]){"video","voice",NULL}) && strlen(status)<=120 && strlen(emoji)<=32 &&
+            run_sql(c->db,"UPDATE user_preferences SET call_mode=?,call_status=coalesce(nullif(trim(?),''),'In a call'),"
+                          "call_emoji=coalesce(nullif(trim(?),''),'📞') WHERE user_id=? AND workspace_id=?",
+                    "sssii",mode,status,emoji,me,workspace) &&
+            run_sql(c->db,"INSERT INTO workspace_profile_versions VALUES(?,1) ON CONFLICT(workspace_id) "
+                          "DO UPDATE SET version=version+1","i",workspace) &&
+            run_sql(c->db,"INSERT INTO live_workspace_versions VALUES(?,1) ON CONFLICT(id) "
+                          "DO UPDATE SET version=version+1","i",workspace);
     }
     if (!strcmp(tab, "advanced"))
         return run_sql(c->db, "UPDATE user_preferences SET send_enter=?,format_toolbar=?,timezone_warning=? "
@@ -531,6 +541,9 @@ bare_response *preferences_view(bare_request *r)
             check(&b,"mark_read","Mark conversations as read when I open them",p,true);
         } else if (!strcmp(tab,"calls")) {
             choices(&b,"call_mode","Default call type",str(p,"call_mode"),(const char *const[]){"video","Video","voice","Voice",NULL});
+            field(&b,"Status during calls","call_status",str(p,"call_status"),"maxlength=\"120\" placeholder=\"In a call\"");
+            field(&b,"Emoji during calls","call_emoji",str(p,"call_emoji"),"maxlength=\"32\" placeholder=\"📞\"");
+            buf(&b,"<p class=\"form-caption\">Your regular status returns when you leave the call.</p>");
         } else {
             check(&b,"send_enter","Press Enter to send messages",p,true);
             check(&b,"format_toolbar","Show the formatting toolbar above message fields",p,true);

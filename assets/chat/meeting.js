@@ -2,12 +2,78 @@ import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-v0
 
 export function createMeeting(ui) {
   const { api, path, upload, toast, esc, avatar, getState, refresh, template,
-    fragment, prepareTimeline, openThread, nonce, enqueueMessage, renderOutbox } = ui;
+    fragment, prepareTimeline, openThread, nonce, renderOutbox, bindReplyComposer, loadingPlaceholder, watchTyping } = ui;
   const modal = document.querySelector("#meeting");
   const root = document.querySelector("#meeting-body");
   const mini = document.querySelector("#meeting-mini");
   const $ = (name) => root.querySelector(name);
-  let call = null;
+  let call = null, position, drag;
+  const miniVideo = mini.querySelector("video");
+  const viewport = window.visualViewport;
+
+  function moveMini(left, top) {
+    const bounds = mini.getBoundingClientRect();
+    const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
+    const minX = x + 12, minY = y + 12;
+    const maxX = x + (viewport?.width || innerWidth) - bounds.width - 12;
+    const maxY = y + (viewport?.height || innerHeight) - bounds.height - 12;
+    position = { left: Math.max(minX, Math.min(left,maxX)), top: Math.max(minY, Math.min(top,maxY)) };
+    Object.assign(mini.style, { left: position.left + "px", top: position.top + "px", right: "auto", bottom: "auto" });
+  }
+  function fitMini() {
+    if (!mini.hidden && position) moveMini(position.left,position.top);
+  }
+  function syncMini(current) {
+    if (!current.minimized) {
+      miniVideo.srcObject = null;
+      miniVideo.hidden = true;
+      return;
+    }
+    const participant = [...current.links.values()].find((item) => !item.node.querySelector("video").hidden);
+    const localVideo = current.self?.querySelector("video");
+    const track = current.screenTrack || participant?.stream.getVideoTracks()[0] ||
+      (!localVideo?.hidden && current.local?.getVideoTracks()[0]);
+    if (track !== current.miniTrack || !miniVideo.srcObject) {
+      current.miniTrack = track;
+      if (track) playable(miniVideo,new MediaStream([track]));
+      else miniVideo.srcObject = null;
+    }
+    miniVideo.hidden = !track;
+    mini.querySelector(".meeting-mini-signal").hidden = !!track;
+    mini.dataset.screen = String(!!current.screenTrack);
+  }
+  mini.addEventListener("pointerdown", (event) => {
+    const grip = event.target.closest("[data-mini-grab]");
+    if (!grip || event.button !== 0 || !event.isPrimary) return;
+    const bounds = mini.getBoundingClientRect();
+    drag = { id: event.pointerId, x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+    grip.setPointerCapture(event.pointerId);
+  });
+  mini.addEventListener("pointermove", (event) => {
+    if (drag?.id === event.pointerId) moveMini(event.clientX - drag.x,event.clientY - drag.y);
+  });
+  for (const event of ["pointerup","pointercancel","lostpointercapture"])
+    mini.addEventListener(event, () => { drag = undefined; });
+  mini.addEventListener("keydown", (event) => {
+    if (!event.target.matches("button[data-mini-grab]")) return;
+    const delta = { ArrowLeft: [-30,0], ArrowRight: [30,0], ArrowUp: [0,-30], ArrowDown: [0,30] }[event.key];
+    if (!delta && event.key !== "Home") return;
+    event.preventDefault();
+    if (delta) {
+      const bounds = mini.getBoundingClientRect();
+      moveMini(bounds.left + delta[0],bounds.top + delta[1]);
+    } else {
+      position = undefined;
+      mini.removeAttribute("style");
+    }
+  });
+  window.addEventListener("resize",fitMini);
+  viewport?.addEventListener("resize",fitMini);
+  viewport?.addEventListener("scroll",fitMini);
+
+  function more(open) {
+    $("[data-call=more]").setAttribute("aria-expanded",String(open));
+  }
 
   function pendingChat() {
     if (!call || call.minimized || call.sidebar !== "chat") return;
@@ -73,16 +139,20 @@ export function createMeeting(ui) {
     current.minimized = true;
     modal.close();
     mini.hidden = false;
+    fitMini();
+    syncMini(current);
+    watchTyping();
     mini.querySelector("[data-call=restore]").focus();
     reportTiles(current);
   }
   function restore(current) {
     current.minimized = false;
     mini.hidden = true;
+    syncMini(current);
     if (!modal.open) modal.showModal();
     $("#meeting-title")?.focus();
     reportTiles(current);
-    if (current.sidebar === "chat") loadChat(current);
+    if (current.sidebar === "chat") { watchTyping($(".meeting-chat-form")); loadChat(current); }
   }
   function renderSidebar(current, panel) {
     current.sidebar = current.sidebar === panel ? "" : panel;
@@ -92,9 +162,11 @@ export function createMeeting(ui) {
       $(`.meeting-actions [data-call=${type}]`).setAttribute("aria-expanded", String(visible));
     }
     if (current.sidebar === "chat") {
+      watchTyping($(".meeting-chat-form"));
       pendingChat();
       loadChat(current);
     }
+    if (current.sidebar !== "chat") watchTyping();
     if (current.sidebar === "devices") devices(current).catch((error) => notice(error.message));
     reportTiles(current);
   }
@@ -109,6 +181,8 @@ export function createMeeting(ui) {
     const list = $(".meeting-chat-messages"), live = !list.querySelector("article") ||
       list.scrollHeight - list.scrollTop - list.clientHeight < 75;
     const requestedRevision = current.revision;
+    const cleanup = current.chatRevision === undefined
+      ? loadingPlaceholder($(".meeting-chat-feed"), "Loading call chat…", true) : undefined;
     try {
       const found = await fragment(path(current.channel, current.ws) + "/timeline?" +
         new URLSearchParams({ thread: current.thread, read: "0" }), current.abort.signal);
@@ -128,6 +202,7 @@ export function createMeeting(ui) {
     } catch (reason) {
       if (!current.abort.signal.aborted) notice(reason.message);
     } finally {
+      cleanup?.();
       current.chatRequest = false;
       if (current.reloadChat) {
         current.reloadChat = false;
@@ -136,26 +211,10 @@ export function createMeeting(ui) {
     }
   }
   function installChat(current) {
-    const form = $(".meeting-chat-form"), input = form.elements.body;
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const body = input.value.trim();
-      if (!body || !current.thread) return;
-      try {
-        enqueueMessage({ body, thread: current.thread, nonce: nonce() }, "",
-          { channel: current.channel, workspace: current.ws }, current.profile);
-        input.value = "";
-        const list = $(".meeting-chat-messages");
-        list.scrollTop = list.scrollHeight;
-      } catch (error) {
-        notice(error.message);
-      }
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && getState().data.me.send_enter !== 0) {
-        event.preventDefault();
-        form.requestSubmit();
-      }
+    bindReplyComposer($(".meeting-chat-form"), () => ({
+      channel: current.channel, workspace: current.ws, thread: current.thread,
+    }), {
+      scroll: $(".meeting-chat-messages"), author: () => current.profile, refresh: () => loadChat(current, true),
     });
   }
   function tile(peer, user, isMe) {
@@ -276,6 +335,7 @@ export function createMeeting(ui) {
         if (current.sidebar === "devices") devices(current).catch(() => {});
       }, listen);
       syncMedia(current);
+      refresh().catch(() => {});
       eventSocket(current);
       fetchEvents(current);
       if (mediaNotice) notice(mediaNotice);
@@ -368,8 +428,11 @@ export function createMeeting(ui) {
   }
 
   function reportTiles(current) {
-    current.sdk?.setVisibleTiles([...current.links].map(([participantId, link]) =>
-      ({ participantId, height: link.node.clientHeight || 200 })), { hidden: !current.rec && (document.hidden || current.minimized) });
+    const links = [...current.links];
+    const visible = current.minimized && !current.rec ? links.slice(0,1) : links;
+    current.sdk?.setVisibleTiles(visible.map(([participantId, link]) =>
+      ({ participantId, height: current.minimized ? 144 : link.node.clientHeight || 200 })),
+      { hidden: !current.rec && document.hidden });
   }
 
   function syncMedia(current) {
@@ -455,6 +518,7 @@ export function createMeeting(ui) {
     label("screen", room.screenStream ? "Stop sharing" : "Share screen",
       room.screenStream ? "monitor" : "monitor-up", !!room.screenStream);
     redraw(current);
+    syncMini(current);
     recordingStatus(current);
   }
   function redraw(current) {
@@ -797,12 +861,15 @@ export function createMeeting(ui) {
   async function finish(current, notify = true, end = false) {
     if (!current || current.abort.signal.aborted || current.finishing) return;
     current.finishing = true;
-    if (notify && end) {
+    if (notify && current.room) {
       try {
-        await api(current.origin + "end", { room: current.room });
+        await api(current.origin + (end ? "end" : "leave"), { room: current.room },
+          end ? {} : { keepalive: true });
       } catch (reason) {
-        current.finishing = false;
-        throw reason;
+        if (end) {
+          current.finishing = false;
+          throw reason;
+        }
       }
     }
     current.space && clearTimeout(current.space.timer);
@@ -816,10 +883,11 @@ export function createMeeting(ui) {
     current.capture?.getTracks().forEach(track => track.stop());
     if (call === current) {
       call = null;
+      miniVideo.srcObject = null;
       if (modal.open) modal.close();
+      watchTyping();
       mini.hidden = true;
     }
-    if (notify && !end && current.sdk) api(current.origin + "leave", { room: current.room }).catch(() => {});
     if (recording) await recording.finished;
     if (!call) root.replaceChildren();
     refresh().catch(() => {});
@@ -830,6 +898,8 @@ export function createMeeting(ui) {
     if (!button || !current) return;
     const command = button.dataset.call;
     try {
+      if (command === "more") return more(button.getAttribute("aria-expanded") !== "true");
+      if (button.closest("#meeting-more")) more(false);
       if (command === "minimize") return minimize(current);
       if (command === "restore") return restore(current);
       if (command === "leave" || command === "end") {
@@ -893,6 +963,7 @@ export function createMeeting(ui) {
   let backdropPointer;
   modal.addEventListener("pointerdown", (event) => {
     backdropPointer = event.target === modal;
+    if (call && !event.target.closest("[data-call=more],#meeting-more")) more(false);
   });
   modal.addEventListener("click", (event) => {
     if (backdropPointer && event.target === modal && call) minimize(call);
@@ -905,6 +976,7 @@ export function createMeeting(ui) {
   });
   window.addEventListener("pagehide", () => {
     if (!call) return;
+    if (call.room && call.sdk) api(call.origin + "leave", { room: call.room }, { keepalive: true }).catch(() => {});
     call.abort.abort();
     call.sdk?.leave();
     call.capture?.getTracks().forEach(track => track.stop());

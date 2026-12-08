@@ -89,13 +89,17 @@ static void headers(bare_request *r, bare_response *response, void *unused)
     (void)unused;
     bare_response_header(response, "X-Content-Type-Options", "nosniff");
     bare_response_header(response, "Referrer-Policy", "same-origin");
-    bare_response_header(response, "X-Frame-Options", "DENY");
+    bare_str path=bare_request_path(r);
+    bool framed_file=path.len>7 && !memcmp(path.data,"/files/",7) && !strcmp(query(r,"preview"),"1");
+    bare_response_header(response,"X-Frame-Options",framed_file ? "SAMEORIGIN" : "DENY");
     bare_response_header(response, "Permissions-Policy",
                          "camera=(self), microphone=(self), display-capture=(self), speaker-selection=(self)");
-    const char *policy=
+    char policy[500];
+    snprintf(policy,sizeof(policy),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; "
-        "base-uri 'none'; form-action 'self'; worker-src 'self'";
+        "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors %s; "
+        "base-uri 'none'; form-action 'self'; worker-src 'self'",framed_file ? "'self'" : "'none'");
+    const char *csp=policy;
     bare_str host=bare_request_header(r,"Host");
     const char *host_chars="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]";
     char socket_policy[1200];
@@ -106,10 +110,9 @@ static void headers(bare_request *r, bare_response *response, void *unused)
         strspn(request_string(r,host),host_chars)==host.len) {
         snprintf(socket_policy,sizeof(socket_policy),"%s; connect-src 'self' ws://%.*s wss://%.*s %s",
                  policy,(int)host.len,host.data,(int)host.len,host.data,call_signal);
-        policy=socket_policy;
+        csp=socket_policy;
     }
-    bare_response_header(response,"Content-Security-Policy",policy);
-    bare_str path=bare_request_path(r);
+    bare_response_header(response,"Content-Security-Policy",csp);
     if (bare_request_actor(r) || (path.len>=5 && !memcmp(path.data,"/api/",5)) ||
         (path.len>=7 && !memcmp(path.data,"/hooks/",7)))
         bare_response_header(response, "Cache-Control", "private, no-store");

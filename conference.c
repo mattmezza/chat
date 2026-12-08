@@ -349,10 +349,10 @@ bare_response *room_action(bare_request *r)
     const char *action=param(r,"action");
     bool read=bare_request_method(r)==BARE_GET;
     bool start=!read && !strcmp(action,"start"), event=!read && !strcmp(action,"event");
-    bool record=!read && !strcmp(action,"record"), release=!read && !strcmp(action,"record-release");
+    bool claim=!read && !strcmp(action,"record"), release=!read && !strcmp(action,"record-release");
     bool leave=!read && !strcmp(action,"leave");
     Context c;
-    if (!context_open(&c,r,start || event || record || release || leave)) return problem(r,404,"Meeting unavailable.");
+    if (!context_open(&c,r,start || event || claim || release || leave)) return problem(r,404,"Meeting unavailable.");
     bare_response *response;
     Json *input=read ? NULL : read_json(bare_request_body(r));
     const char *room=read ? query(r,"room") : str(input,"room");
@@ -405,11 +405,11 @@ bare_response *room_action(bare_request *r)
             response=problem(r,403,"Join the call before using its controls.");
         else if (read && !strcmp(action,"events")) response=call_events(&c,room);
         else if (event) response=post_event(&c,room,input);
-        else if (record) response=meeting_recordings_enabled(app) ? claim_recording(&c,room) :
+        else if (claim) response=meeting_recordings_enabled(app) ? claim_recording(&c,room) :
             problem(r,403,"Call recording is disabled on this server.");
         else if (leave) response=run_sql(c.db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND user_id=?",
                                 "si",room,c.actor->id) &&
-            run_sql(c.db,"UPDATE rooms SET occupied_at=min(occupied_at,unixepoch()-67) WHERE id=? AND NOT EXISTS"
+            run_sql(c.db,"UPDATE rooms SET ended=unixepoch() WHERE id=? AND NOT EXISTS"
                          "(SELECT 1 FROM participants WHERE room_id=? AND left_at IS NULL)","ss",room,room) &&
             run_sql(c.db,"COMMIT","") ? ok(r) : problem(r,503,"Could not update call presence.");
         else response=problem(r,404,"Call action unavailable.");
@@ -468,13 +468,19 @@ static void meeting_reconcile(const app_state *app, sqlite3 *db)
             for (size_t i=0;i<json_object_array_length(people);i++) {
                 const char *identity=str(json_object_array_get_idx(people,i),"id");
                 Id user=*identity=='u' ? integer(identity+1) : 0;
-                if (user && channel_joined(db,channel,user) && channel_access(db,channel,user,NULL,NULL)) active++;
+                if (user && channel_joined(db,channel,user) && channel_access(db,channel,user,NULL,NULL)) {
+                    active++;
+                    run_sql(db,"UPDATE participants SET heartbeat=unixepoch(),left_at=NULL WHERE room_id=? AND user_id=? "
+                               "AND left_at IS NULL","si",room,user);
+                }
                 else if (user) {
                     long removed=remote_close(app,room,user);
                     if (complete(removed))
                         run_sql(db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND user_id=?","si",room,user);
                 }
             }
+            run_sql(db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND left_at IS NULL "
+                       "AND heartbeat<unixepoch()-35","s",room);
             if (active) run_sql(db,"UPDATE rooms SET occupied_at=unixepoch() WHERE id=?","s",room);
             else if (val(entry,"occupied_at")+75<time(NULL) &&
                 run_sql(db,"UPDATE rooms SET ended=unixepoch() WHERE id=? AND ended IS NULL AND occupied_at=?",

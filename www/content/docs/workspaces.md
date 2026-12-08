@@ -2,6 +2,10 @@
 
 Choose **More message actions** to quote, pin, save, or follow a message. The composer shows an excerpt when you quote a message. Start a line with `> ` to format your own block quote, or choose **Block quote** in the formatting toolbar. Open **Pins** or **N pinned** in the conversation header to jump to pinned messages.
 
+Open a search result or Activity entry to see the message in context. Scroll up or down for more history, choose a date divider to jump to a day, or use **Jump to latest** to return to the end of the conversation.
+
+Click an attached image or filename to open its preview with the conversation thread alongside it. The same composer controls are available in conversations, threads, and call chat.
+
 Choose **Record voice message** or **Record video message** in the composer. Check the microphone level, choose an input device, and start recording. Review or retake the clip before sending. Clip uploads use the workspace’s [configured file storage](/docs/configure/#attachment-storage).
 
 ## Choose a home for each workspace

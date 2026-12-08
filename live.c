@@ -12,10 +12,13 @@ typedef struct live_peer {
     struct live_peer *next;
     Id workspace, user;
     char session[65], meeting[33];
-    atomic_llong watch;
+    atomic_llong watch, thread;
     atomic_bool closed;
     pthread_mutex_t mailbox;
-    char frame[512];
+    char frame[512], typing_frame[768];
+    Id composing, composing_channel, composing_until;
+    Id main_count, main_user, thread_count, thread_user, typing_channel, typing_thread;
+    bool typing_allowed;
     Id channel, workspace_version, user_version, data_version, expires, meeting_cursor, meeting_revision;
     char cursor[17];
     bool denied;
@@ -58,6 +61,7 @@ static void socket_open(bare_ws *socket, void *context)
     peer->meeting_revision=-1;
     peer->channel=-1;
     atomic_init(&peer->watch,-1);
+    atomic_init(&peer->thread,0);
     atomic_init(&peer->closed,false);
     client->peer=peer;
     peer->next=atomic_load(&client->live->pending);
@@ -76,31 +80,53 @@ static void socket_message(bare_ws *socket, void *context, bare_ws_message_type 
         (void)bare_ws_close(socket,1008);
         return;
     }
-    char id[20];
+    char id[22];
     if (type!=BARE_WS_TEXT || !message.len || message.len>=sizeof(id)) {
         (void)bare_ws_close(socket,1008);
         return;
     }
     memcpy(id,message.data,message.len);
     id[message.len]=0;
-    Id channel=integer(id);
-    if ((size_t)strspn(id,"0123456789")!=message.len || (!channel && strcmp(id,"0"))) {
+    char command=*id;
+    const char *digits=(command=='t' || command=='v') ? id+1 : id;
+    if (!*digits || strspn(digits,"0123456789")!=strlen(digits)) {
         (void)bare_ws_close(socket,1008);
         return;
     }
-    atomic_store(&client->peer->watch,channel);
+    Id value=integer(digits);
+    if (!value && strcmp(digits,"0")) {
+        (void)bare_ws_close(socket,1008);
+        return;
+    }
+    LivePeer *peer=client->peer;
+    if (command=='t') {
+        pthread_mutex_lock(&peer->mailbox);
+        peer->composing_channel=atomic_load(&peer->watch);
+        peer->composing=value ? value-1 : 0;
+        peer->composing_until=value ? time(NULL)+6 : 0;
+        pthread_mutex_unlock(&peer->mailbox);
+    } else if (command=='v') atomic_store(&peer->thread,value);
+    else {
+        atomic_store(&peer->thread,0);
+        atomic_store(&peer->watch,value);
+        pthread_mutex_lock(&peer->mailbox);
+        peer->composing_until=0;
+        pthread_mutex_unlock(&peer->mailbox);
+    }
 }
 
 static void socket_tick(bare_ws *socket, void *context)
 {
     LivePeer *peer=((const LiveSocket *)context)->peer;
     if (!peer || pthread_mutex_trylock(&peer->mailbox)) return;
-    char frame[sizeof(peer->frame)];
-    size_t length=strlen(peer->frame);
+    char frame[sizeof(peer->frame)], typing[sizeof(peer->typing_frame)];
+    size_t length=strlen(peer->frame), typing_length=strlen(peer->typing_frame);
     memcpy(frame,peer->frame,length);
-    peer->frame[0]=0;
+    memcpy(typing,peer->typing_frame,typing_length);
+    peer->frame[0]=peer->typing_frame[0]=0;
     pthread_mutex_unlock(&peer->mailbox);
     if (length) send_frame(socket,(bare_str){frame,length});
+    if (typing_length) send_frame(socket,(bare_str){typing,typing_length});
 }
 
 static void socket_close(void *context, uint16_t code)
@@ -169,6 +195,9 @@ static bool snapshot(sqlite3 *db, LivePeer *peer, Id channel, Id now)
                 publish(peer,json_object_to_json_string_ext(update,JSON_C_TO_STRING_PLAIN));
                 snprintf(peer->cursor,sizeof(peer->cursor),"%s",cursor);
             }
+            peer->typing_allowed=flag(update,"channel_available") && number(db,
+                "SELECT 1 FROM channel_members cm JOIN channels c ON c.id=cm.channel_id "
+                "WHERE cm.channel_id=? AND cm.user_id=? AND c.archived IS NULL","ii",channel,peer->user);
             peer->expires=sqlite3_column_int64(session,0);
             peer->channel=channel;
             json_object_put(update);
@@ -259,12 +288,123 @@ static void accept_peers(LiveUpdates *live, LivePeer **head)
     }
 }
 
+typedef struct {
+    Id workspace, channel, thread, user;
+} Typist;
+
+static int typing_order(const void *right,const void *left)
+{
+    const Typist *a=right,*b=left;
+    if (a->workspace!=b->workspace) return a->workspace<b->workspace ? -1 : 1;
+    if (a->channel!=b->channel) return a->channel<b->channel ? -1 : 1;
+    if (a->thread!=b->thread) return a->thread<b->thread ? -1 : 1;
+    return a->user==b->user ? 0 : a->user<b->user ? -1 : 1;
+}
+
+static size_t typing_index(const Typist *items,size_t count,const Typist *key)
+{
+    size_t at=0;
+    while (at<count) {
+        size_t mid=at+(count-at)/2;
+        if (typing_order(&items[mid],key)<0) at=mid+1;
+        else count=mid;
+    }
+    return at;
+}
+
+static void typing_group(const Typist *items,size_t count,LivePeer *peer,Id thread,Id *amount,Id *single)
+{
+    Typist key={peer->workspace,peer->channel,thread,0};
+    size_t first=typing_index(items,count,&key);
+    key.user=peer->user;
+    size_t mine=typing_index(items,count,&key);
+    bool included=mine<count && !typing_order(&items[mine],&key);
+    key.user=9223372036854775807LL;
+    size_t end=typing_index(items,count,&key);
+    *amount=(Id)(end-first)-(Id)included;
+    *single=*amount==1 ? items[first+(included && mine==first)].user : 0;
+}
+
+static void typing_json(sqlite3 *db,Json *body,const char *label,LivePeer *peer,Id count,Id user)
+{
+    Json *info=json_object_new_object();
+    add_int(info,"count",count);
+    if (user) {
+        sqlite3_stmt *name=sql(db,"SELECT " CHAT_USER_NAME("u","coalesce(p.show_display,0)") " FROM workspace_people u "
+            "LEFT JOIN user_preferences p ON p.workspace_id=u.workspace_id AND p.user_id=?3 "
+            "WHERE u.workspace_id=?1 AND u.id=?2","iii",peer->workspace,user,peer->user);
+        if (name && sqlite3_step(name)==SQLITE_ROW) add_text(info,"name",col(name,0));
+        sqlite3_finalize(name);
+    }
+    add(body,label,info);
+}
+
+static void send_typing(sqlite3 *db,LivePeer *peers,Typist **storage,size_t *capacity,Id now)
+{
+    size_t count=0;
+    for (LivePeer *peer=peers;peer;peer=peer->next) {
+        if (peer->denied || !peer->typing_allowed || peer->channel!=atomic_load(&peer->watch)) continue;
+        pthread_mutex_lock(&peer->mailbox);
+        Id thread=peer->composing;
+        bool active=peer->composing_until>now && peer->composing_channel==peer->channel;
+        pthread_mutex_unlock(&peer->mailbox);
+        if (!active) continue;
+        if (count==*capacity) {
+            size_t next=*capacity ? *capacity*2 : 32;
+            Typist *larger=realloc(*storage,next*sizeof(*larger));
+            if (!larger) break;
+            *storage=larger;
+            *capacity=next;
+        }
+        (*storage)[count++]=(Typist){peer->workspace,peer->channel,thread,peer->user};
+    }
+    Typist *items=*storage;
+    if (count>1) {
+        qsort(items,count,sizeof(*items),typing_order);
+        size_t unique=1;
+        for (size_t i=1;i<count;i++)
+            if (typing_order(&items[i],&items[unique-1])) items[unique++]=items[i];
+        count=unique;
+    }
+    for (LivePeer *peer=peers;peer;peer=peer->next) {
+        if (peer->denied || *peer->meeting || peer->channel<1 || peer->channel!=atomic_load(&peer->watch)) continue;
+        Id main=0, person=0, replies=0, replying=0;
+        Id thread=atomic_load(&peer->thread);
+        if (peer->typing_allowed && count) {
+            typing_group(items,count,peer,0,&main,&person);
+            if (thread) typing_group(items,count,peer,thread,&replies,&replying);
+        }
+        if (peer->typing_channel==peer->channel && peer->typing_thread==thread && peer->main_count==main &&
+            peer->main_user==person && peer->thread_count==replies && peer->thread_user==replying) continue;
+        bool show=main || replies || (peer->typing_channel==peer->channel && (peer->main_count || peer->thread_count));
+        peer->typing_channel=peer->channel;
+        peer->typing_thread=thread;
+        peer->main_count=main;
+        peer->main_user=person;
+        peer->thread_count=replies;
+        peer->thread_user=replying;
+        if (!show) continue;
+        Json *out=json_object_new_object();
+        add(out,"typing",json_object_new_boolean(true));
+        add_int(out,"channel",peer->channel);
+        add_int(out,"thread",thread);
+        typing_json(db,out,"main",peer,main,person);
+        typing_json(db,out,"replies",peer,replies,replying);
+        pthread_mutex_lock(&peer->mailbox);
+        snprintf(peer->typing_frame,sizeof(peer->typing_frame),"%s",json_object_to_json_string_ext(out,JSON_C_TO_STRING_PLAIN));
+        pthread_mutex_unlock(&peer->mailbox);
+        json_object_put(out);
+    }
+}
+
 static void *live_worker(void *context)
 {
     LiveUpdates *live=context;
     sqlite3 *db=NULL;
     sqlite3_stmt *versions=NULL;
     LivePeer *peers=NULL;
+    Typist *typists=NULL;
+    size_t capacity=0;
     while (!atomic_load(&live->stopping)) {
         accept_peers(live,&peers);
         purge(&peers,false);
@@ -282,11 +422,13 @@ static void *live_worker(void *context)
             Id now=time(NULL);
             for (LivePeer *peer=peers;peer;peer=peer->next)
                 advance(versions,peer,now,current);
+            send_typing(db,peers,&typists,&capacity,now);
         }
         nanosleep(&(struct timespec){.tv_nsec=200000000},NULL);
     }
     accept_peers(live,&peers);
     purge(&peers,true);
+    free(typists);
     sqlite3_finalize(versions);
     sqlite3_close(db);
     return NULL;

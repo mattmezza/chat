@@ -190,13 +190,16 @@ bare_response *view_sidebar(Context *c, Json *state)
     Json *me = item(state, "me"), *ws = item(state, "workspaces");
     buf(&b, "<template data-slot=\"profile-toggle\">");
     view_avatar(&b, me, person_presence(me,"seen"));
-    Id expiry = val(me, "status_until");
+    const bool on_call=*str(me,"live_call_status");
+    const char *status=str(me,on_call ? "live_call_status" : "status_text");
+    const char *emoji=str(me,on_call ? "live_call_emoji" : "status_emoji");
+    Id expiry = on_call ? 0 : val(me, "status_until");
     bool active_status = !expiry || expiry > (Id)time(NULL);
-    if (active_status && *str(me, "status_emoji")) {
+    if (active_status && *emoji) {
         buf(&b, "<span class=\"profile-status-badge\" title=\"");
-        escape(&b, str(me, "status_text"));
+        escape(&b,status);
         buf(&b, "\">");
-        escape(&b, str(me, "status_emoji"));
+        escape(&b,emoji);
         buf(&b, "</span>");
     }
     buf(&b, "</template><template data-slot=\"profile-label\"><div class=\"account-summary\">");
@@ -206,18 +209,18 @@ bare_response *view_sidebar(Context *c, Json *state)
     buf(&b, "</b><small>");
     escape(&b, str(me, "email"));
     buf(&b, "</small></div></div>");
-    if ((active_status && (*str(me,"status_text") || *str(me,"status_emoji"))) || val(me,"snoozed_until")>(Id)time(NULL))
+    if ((active_status && (*status || *emoji)) || val(me,"snoozed_until")>(Id)time(NULL))
         buf(&b,"<div class=\"account-statuses\">");
-    if (active_status && (*str(me,"status_text") || *str(me,"status_emoji"))) {
+    if (active_status && (*status || *emoji)) {
         buf(&b,"<span class=\"account-status\">");
-        escape(&b,str(me,"status_emoji"));
+        escape(&b,emoji);
         buf(&b," ");
-        escape(&b,str(me,"status_text"));
+        escape(&b,status);
         buf(&b,"</span>");
     }
     if (val(me,"snoozed_until")>(Id)time(NULL))
         buf(&b,"<span class=\"account-status account-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i> Notifications snoozed</span>");
-    if ((active_status && (*str(me,"status_text") || *str(me,"status_emoji"))) || val(me,"snoozed_until")>(Id)time(NULL))
+    if ((active_status && (*status || *emoji)) || val(me,"snoozed_until")>(Id)time(NULL))
         buf(&b,"</div>");
     buf(&b, "</template><template data-slot=\"rail-workspace\">");
     Json *current=NULL;

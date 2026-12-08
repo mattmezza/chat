@@ -274,8 +274,12 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "(c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%')) group_dm,"
             "coalesce(up.initials,u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
             "coalesce(up.presence,u.presence) presence,u.id avatar_user,c.workspace_id profile_ws,coalesce(up.avatar_version,u.avatar_version) avatar_version,coalesce(nullif(p.timezone,''),u.timezone) timezone,"
-            "coalesce(up.status_text,u.status_text) status_text,coalesce(up.status_emoji,u.status_emoji) status_emoji,"
-            "CASE WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,"
+            "coalesce((SELECT a.status_text FROM active_call_status a WHERE a.workspace_id=c.workspace_id AND a.user_id=u.id),"
+            "up.status_text,u.status_text) status_text,"
+            "coalesce((SELECT a.status_emoji FROM active_call_status a WHERE a.workspace_id=c.workspace_id AND a.user_id=u.id),"
+            "up.status_emoji,u.status_emoji) status_emoji,"
+            "CASE WHEN EXISTS(SELECT 1 FROM active_call_status a WHERE a.workspace_id=c.workspace_id AND a.user_id=u.id)"
+            " THEN NULL WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
             "THEN (SELECT json_group_array(json_object('name',name,'zone',timezone)) FROM (SELECT " CHAT_USER_NAME("u2","?13") " name,"
             "coalesce(nullif(p2.timezone,''),u2.timezone) timezone FROM channel_members x JOIN workspace_people u2 ON u2.id=x.user_id AND u2.workspace_id=c.workspace_id "
@@ -516,8 +520,13 @@ static const char *const projection =
     "CASE WHEN m.user_id=?2 THEN m.nonce END nonce,coalesce(m.original_author,"
     CHAT_SCOPED_NAME("u","up","?1") ",'Former teammate') name,"
     "coalesce(up.initials,u.initials,'?') initials,coalesce(u.color,'lavender') color,u.id avatar_user,coalesce(up.avatar_version,u.avatar_version) avatar_version,up.workspace_id profile_ws,"
-    "coalesce(up.status_emoji,u.status_emoji) status_emoji,coalesce(up.status_text,u.status_text) status_text,"
-    "CASE WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,"
+    "coalesce((SELECT a.status_emoji FROM active_call_status a WHERE a.workspace_id=scope.workspace_id AND a.user_id=u.id),"
+    "up.status_emoji,u.status_emoji) status_emoji,"
+    "coalesce((SELECT a.status_text FROM active_call_status a WHERE a.workspace_id=scope.workspace_id AND a.user_id=u.id),"
+    "up.status_text,u.status_text) status_text,"
+    "CASE WHEN EXISTS(SELECT 1 FROM active_call_status a WHERE a.workspace_id=scope.workspace_id AND a.user_id=u.id)"
+    " THEN NULL WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,"
+    "EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,"
     "EXISTS(SELECT 1 FROM members wm WHERE wm.user_id=u.id AND wm.workspace_id="
     "(SELECT workspace_id FROM channels WHERE id=m.channel_id)) workspace_member,"
     "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
@@ -530,7 +539,8 @@ static const char *const projection =
     "EXISTS(SELECT 1 FROM pinned_messages p WHERE p.message_id=m.id) pinned,"
     "(SELECT archived IS NULL FROM channels WHERE id=m.channel_id) pinnable,"
     "(SELECT kind='dm' FROM channels WHERE id=m.channel_id) direct,"
-    "cr.id call_room,cr.ready call_ready,cr.ended call_ended "
+    "cr.id call_room,cr.ready call_ready,cr.ended call_ended,cr.created call_created,cr.mode call_mode,"
+    "(SELECT count(DISTINCT user_id) FROM participants WHERE room_id=cr.id) call_people "
     "FROM messages m JOIN channels scope ON scope.id=m.channel_id LEFT JOIN users u ON u.id=m.user_id "
     "LEFT JOIN workspace_profiles up ON up.workspace_id=scope.workspace_id AND up.user_id=m.user_id "
     "LEFT JOIN messages q ON q.id=m.quote_id "
@@ -544,27 +554,38 @@ static void call_card(Buffer *b, Json *message, const Context *c, bool joined)
     const char *room=str(message,"call_room");
     bool active=*room && flag(message,"call_ready") && !val(message,"call_ended") && flag(message,"pinnable");
     Id id=val(message,"id"), replies=val(message,"replies");
-    buf(b,"<article class=\"call-history\" id=\"message-%lld\" data-message=\"%lld\" data-call-room=\"%s\">"
-          "<div class=\"call-history-icon\">",id,id,room);
-    icon(b,!strcmp(str(message,"body"),"Voice call started") ? "mic" : "video");
-    buf(b,"</div><div class=\"call-history-main\"><div class=\"call-history-title\"><strong>");
-    escape(b,str(message,"body"));
-    buf(b,"</strong><span class=\"call-history-status\" data-call-status>%s</span></div>"
-          "<div class=\"call-history-meta\">",active ? "In progress" : "Ended");
-    escape(b,str(message,"name"));
-    buf(b," <span aria-hidden=\"true\">·</span> <time data-time=\"%lld\"></time></div></div>"
-          "<div class=\"call-history-actions\"><button type=\"button\" class=\"secondary\" data-do=\"open-call-thread\" data-thread=\"%lld\">",
-          val(message,"created"),id);
-    icon(b,"chat");
-    if (replies) buf(b,"<span>%lld %s</span>",replies,replies==1 ? "reply" : "replies");
-    else buf(b,"<span>Call chat</span>");
-    buf(b,"</button>");
+    bool voice=!strcmp(str(message,"call_mode"),"voice") || !strcmp(str(message,"body"),"Voice call started");
+    buf(b,"<article class=\"message system-message call-history\" id=\"message-%lld\" data-message=\"%lld\" data-call-room=\"%s\">"
+          "<span class=\"system-message-icon\">",id,id,room);
+    icon(b,voice ? "mic" : "video");
+    buf(b,"</span><div class=\"message-content\"><div class=\"message-byline\"><b data-call-status>%s call %s</b>"
+          "<time data-time=\"%lld\"></time></div><div class=\"message-body call-history-meta\">",
+          voice ? "Voice" : "Video",active ? "started" : "ended",val(message,"created"));
+    if (active) {
+        buf(b,"Started by ");
+        escape(b,str(message,"name"));
+    } else {
+        Id seconds=val(message,"call_ended")-val(message,"call_created");
+        Id people=val(message,"call_people");
+        if (seconds<60) buf(b,"Less than a minute");
+        else if (seconds>=3600) buf(b,"%lld hr %lld min",seconds/3600,seconds%3600/60);
+        else buf(b,"%lld min",seconds/60);
+        buf(b," <span aria-hidden=\"true\">·</span> %lld %s",people,people==1 ? "participant" : "participants");
+    }
+    buf(b,"</div><div class=\"call-history-actions\">");
+    if (replies || active) {
+        buf(b,"<button type=\"button\" class=\"replies\" data-do=\"open-call-thread\" data-thread=\"%lld\">",id);
+        icon(b,"chat");
+        if (replies) buf(b,"<span>%lld %s</span>",replies,replies==1 ? "reply" : "replies");
+        else buf(b,"<span>Call chat</span>");
+        buf(b,"</button>");
+    }
     if (active && joined && app->call_control) {
-        buf(b,"<button type=\"button\" class=\"primary\" data-do=\"join-history-call\" data-room=\"%s\">",room);
+        buf(b,"<button type=\"button\" class=\"replies call-history-join\" data-do=\"join-history-call\" data-room=\"%s\">",room);
         icon(b,"video");
         buf(b,"<span>Join call</span></button>");
     }
-    buf(b,"</div></article>");
+    buf(b,"</div></div></article>");
 }
 
 static void reaction_button(Buffer *b, const char *emoji, const char *css, bool mine, Id total)
@@ -671,9 +692,20 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
             buf(b, "<%s class=\"message-media\" controls preload=\"metadata\" src=\"/files/%lld\"></%s>", tag,
                 f, tag);
         }
-        if (!strncmp(mime, "image/", 6))
-            buf(b, "<img class=\"message-image\" src=\"/files/%lld\" loading=\"lazy\" alt=\"Attachment\">", f);
-        buf(b, "<a class=\"file-card\" href=\"/files/%lld?download=1\" download><span class=\"file-icon\">", f);
+        Id thread=val(m,"thread_id");
+        if (!thread) thread=id;
+        if (!strncmp(mime, "image/", 6)) {
+            buf(b,"<button type=\"button\" class=\"attachment-image\">"
+                  "<img class=\"message-image\" src=\"/files/%lld\" loading=\"lazy\" alt=\"Preview ",f);
+            escape(b,str(file,"name"));
+            buf(b,"\"></button>");
+        }
+        buf(b,"<div class=\"file-card\"><a class=\"attachment-open\" href=\"/files/%lld\" data-do=\"open-attachment\" "
+              "data-file=\"%lld\" data-chat=\"%lld\" data-workspace=\"%lld\" data-thread=\"%lld\" data-mime=\"",f,f,c->channel,c->workspace,thread);
+        escape(b,mime);
+        buf(b,"\" data-name=\"");
+        escape(b,str(file,"name"));
+        buf(b,"\"><span class=\"file-icon\">");
         icon(b, "file");
         buf(b, "</span><span><strong>");
         escape(b, str(file, "name"));
@@ -685,9 +717,10 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
             buf(b, "%.1f KB", (double)amount / 1024);
         else
             buf(b, "%.1f MB", (double)amount / (1024 * 1024));
-        buf(b, "</small></span>");
-        icon(b, "download");
-        buf(b, "</a>");
+        buf(b,"</small></span></a><a class=\"icon-button attachment-download\" href=\"/files/%lld?download=1\" "
+              "download aria-label=\"Download attachment\">",f);
+        icon(b,"download");
+        buf(b,"</a></div>");
     }
     json_object_put(files);
     Json *react = rows(db,
@@ -771,6 +804,27 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     buf(b, "</div></article>");
 }
 
+static Json *timeline_rows(const Context *c, Id thread, Id display, Id created, Id id,
+                           bool ascending, int limit)
+{
+    Buffer statement={0};
+    buf(&statement,"%s WHERE m.channel_id=? AND ",projection);
+    buf(&statement,thread ? "(m.thread_id=? OR m.id=?) " : "m.thread_id IS NULL ");
+    buf(&statement,"AND (m.created,m.id)%s(?,?) ORDER BY m.created %s,m.id %s LIMIT %d",
+        ascending ? ">" : "<",ascending ? "ASC" : "DESC",ascending ? "ASC" : "DESC",limit);
+    Json *result=thread ? rows(c->db,statement.data,"iiiiiii",display,c->actor->id,c->channel,thread,thread,created,id)
+                        : rows(c->db,statement.data,"iiiii",display,c->actor->id,c->channel,created,id);
+    clear(&statement);
+    return result;
+}
+
+static void timeline_cursor(Buffer *b, Json *message, bool newer)
+{
+    const char *direction=newer ? "after" : "before";
+    buf(b,"<button class=\"older timeline-edge\" type=\"button\" data-%s=\"%lld\" data-%s-time=\"%lld\">Load %s messages</button>",
+        direction,val(message,"id"),direction,val(message,"created"),newer ? "newer" : "earlier");
+}
+
 bare_response *timeline(bare_request *r)
 {
     Context c;
@@ -780,86 +834,78 @@ bare_response *timeline(bare_request *r)
         sqlite3_close(c.db);
         return problem(r, 503, "Try loading the conversation again.");
     }
-    Id thread = integer(query(r, "thread")), before = integer(query(r, "before")),
-       around = integer(query(r, "around"));
-    Id through = before ? before : around;
-    Id upper = (Id)9223372036854775807LL;
-    Id date_bound = through ? number(c.db, "SELECT created FROM messages WHERE channel_id=? AND id=?", "ii",
-                                     c.channel, through)
-                            : upper;
-    if (!date_bound && before)
-        date_bound = integer(query(r, "before_at"));
-    Id id_bound = before ? before : around ? around + 1 : upper;
-    Buffer statement = {0};
-    buf(&statement, "%s WHERE m.channel_id=? AND ", projection);
-    if (thread)
-        buf(&statement, "(m.thread_id=? OR m.id=?) ");
-    else
-        buf(&statement, "m.thread_id IS NULL ");
-    buf(&statement, "AND (m.created,m.id)<(?,?) ORDER BY m.created DESC,m.id DESC LIMIT 41");
-    Json *prefs = account_profile(c.db,c.actor->id,c.workspace);
-    Id display_names = flag(prefs,"show_display");
-    Json *messages = thread ? rows(c.db, statement.data, "iiiiiii", display_names,c.actor->id, c.channel, thread, thread,
-                                   date_bound, id_bound)
-                            : rows(c.db, statement.data, "iiiii", display_names,c.actor->id, c.channel, date_bound, id_bound);
-    clear(&statement);
-    size_t total = json_object_array_length(messages);
-    Buffer b = {0};
-    Id latest = number(c.db, "SELECT coalesce(max(id),0) FROM messages WHERE channel_id=?", "i", c.channel);
-    Id revision = number(c.db, "SELECT revision FROM channels WHERE id=?", "i", c.channel);
-    buf(&b, "<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\">", latest, revision);
-    if (around)
-        buf(&b, "<button class=\"older\" type=\"button\" data-do=\"latest\">Jump to latest</button>");
-    Buffer cards[40] = {0};
-    size_t count = 0, payload = 0;
-    bool more = total > 40;
+    Id thread=integer(query(r,"thread")), before=integer(query(r,"before")), after=integer(query(r,"after")),
+       around=integer(query(r,"around")), day=integer(query(r,"day"));
+    const Id upper=9223372036854775807LL;
+    if (day && !thread) {
+        around=number(c.db,"SELECT id FROM messages WHERE channel_id=? AND thread_id IS NULL AND created>=? "
+                           "ORDER BY created,id LIMIT 1","ii",c.channel,day);
+        if (!around)
+            around=number(c.db,"SELECT id FROM messages WHERE channel_id=? AND thread_id IS NULL "
+                               "ORDER BY created DESC,id DESC LIMIT 1","i",c.channel);
+    }
+    Id bound=before ? before : after ? after : around;
+    Id created=bound ? number(c.db,"SELECT created FROM messages WHERE channel_id=? AND id=?","ii",c.channel,bound) : upper;
+    if (!created) created=integer(query(r,after ? "after_at" : "before_at"));
+    Json *prefs=account_profile(c.db,c.actor->id,c.workspace);
+    Id display=flag(prefs,"show_display");
+    bool anchored=around && !before && !after && created;
+    Json *older=after ? NULL : timeline_rows(&c,thread,display,created,anchored ? around+1 : bound ? bound : upper,
+                                              false,anchored ? 21 : 41);
+    Json *newer=after || anchored ? timeline_rows(&c,thread,display,created,bound,true,anchored ? 21 : 41) : NULL;
+    Id latest=number(c.db,"SELECT coalesce(max(id),0) FROM messages WHERE channel_id=?","i",c.channel);
+    Id revision=number(c.db,"SELECT revision FROM channels WHERE id=?","i",c.channel);
+    Buffer b={0}, cards[2][40]={0};
+    Json *pages[]={older,newer};
+    size_t count[2]={0}, payload=0, cap=anchored ? 20 : 40;
+    bool more[2]={false};
     bool joined=channel_joined(c.db,c.channel,c.actor->id);
-    for (; count < total && count < 40; count++) {
-        message_card(&cards[count], c.db, json_object_array_get_idx(messages, count), &c,prefs,joined);
-        if (cards[count].failed || payload + cards[count].len > 740000) {
-            more = true;
-            break;
+    for (size_t side=0;side<2;side++) {
+        if (!pages[side]) continue;
+        size_t total=json_object_array_length(pages[side]);
+        for (; count[side]<total && count[side]<cap; count[side]++) {
+            Buffer *card=&cards[side][count[side]];
+            message_card(card,c.db,json_object_array_get_idx(pages[side],count[side]),&c,prefs,joined);
+            if (card->failed || payload+card->len>(anchored ? 350000u*(side+1) : 740000u))
+                break;
+            payload+=card->len;
         }
-        payload += cards[count].len;
+        more[side]=total>count[side];
     }
-    if (more && count) {
-        Json *oldest = json_object_array_get_idx(messages, count - 1);
-        buf(&b,
-            "<button class=\"older\" type=\"button\" data-before=\"%lld\" data-before-time=\"%lld\">Load "
-            "earlier messages</button>",
-            val(oldest, "id"), val(oldest, "created"));
-    }
-    if (!count && !before) {
-        buf(&b, "<div class=\"empty-thread\"><span>");
-        icon(&b, "chat");
-        buf(&b, "</span><h3>%s</h3><p>%s</p></div>",
-            thread ? "This message is unavailable" : "A new conversation",
+    buf(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\">",
+         latest,revision,anchored ? around : (Id)0);
+    if (more[0] && count[0]) timeline_cursor(&b,json_object_array_get_idx(older,count[0]-1),false);
+    if (!count[0] && !count[1] && !before && !after) {
+        buf(&b,"<div class=\"empty-thread\"><span>");
+        icon(&b,"chat");
+        buf(&b,"</span><h3>%s</h3><p>%s</p></div>",thread ? "This message is unavailable" : "A new conversation",
             thread ? "It may have been deleted or expired." : "Be the first to say hello.");
     }
-    Id date = -1;
-    for (size_t i = count; i > 0; i--) {
-        Json *m = json_object_array_get_idx(messages, i - 1);
-        Id day = val(m, "created") / 86400;
-        if (!thread && day != date) {
-            buf(&b, "<div class=\"date-rule\"><span data-day=\"%lld\"></span></div>", val(m, "created"));
-            date = day;
+    for (size_t side=0;side<2;side++) {
+        Id date=-1;
+        for (size_t i=0;i<count[side];i++) {
+            size_t index=side ? i : count[side]-i-1;
+            Json *message=json_object_array_get_idx(pages[side],index);
+            Id when=val(message,"created");
+            if (!thread && when/86400!=date) {
+                buf(&b,"<div class=\"date-rule\"><button type=\"button\" data-do=\"jump-date\" data-day=\"%lld\"></button></div>",when);
+                date=when/86400;
+            }
+            buf(&b,"%s",cards[side][index].data);
         }
-        buf(&b, "%s", cards[i - 1].data);
+        for (size_t i=0;i<40;i++) clear(&cards[side][i]);
+        if (side && more[1] && count[1]) timeline_cursor(&b,json_object_array_get_idx(newer,count[1]-1),true);
+        json_object_put(pages[side]);
     }
-    for (size_t i = 0; i < 40; i++)
-        clear(&cards[i]);
     json_object_put(prefs);
-    buf(&b, "</div>");
-    run_sql(c.db, "COMMIT", "");
-    if (!thread && latest && !before && !around && strcmp(query(r,"read"),"0") &&
+    buf(&b,"</div>");
+    run_sql(c.db,"COMMIT","");
+    if (!thread && latest && !bound && !day && strcmp(query(r,"read"),"0") &&
         !number(c.db,"SELECT 1 FROM user_preferences WHERE user_id=? AND workspace_id=? AND mark_read=0","ii",c.actor->id,c.workspace))
-        run_sql(c.db,
-                "INSERT INTO channel_reads VALUES(?,?,?) ON CONFLICT(channel_id,user_id) DO UPDATE SET "
-                "last_id=max(last_id,excluded.last_id)",
-                "iii", c.channel, c.actor->id, latest);
+        run_sql(c.db,"INSERT INTO channel_reads VALUES(?,?,?) ON CONFLICT(channel_id,user_id) DO UPDATE SET "
+                     "last_id=max(last_id,excluded.last_id)","iii",c.channel,c.actor->id,latest);
     sqlite3_close(c.db);
-    json_object_put(messages);
-    return html(r, &b, 200);
+    return html(r,&b,200);
 }
 
 static bool belongs(Context *c, Id id)
@@ -1135,7 +1181,8 @@ bare_response *media_read(bare_request *r)
     if (fd < 0)
         return problem(r, 503, "Attachment storage is unavailable. Try again.");
     bool download =
-        *query(r, "download") || !strcmp(mime, "application/octet-stream") || !strcmp(mime, "application/pdf");
+        *query(r,"download") || !strcmp(mime,"application/octet-stream") ||
+        (!strcmp(mime,"application/pdf") && strcmp(query(r,"preview"),"1"));
     char etag[70] = "";
     if (*key)
         snprintf(etag, sizeof(etag), "\"%s\"", key);
