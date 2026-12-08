@@ -185,6 +185,7 @@ workflows: try {
     await register(member,'Browser Member','member@example.test',invite.url);
     await register(guest,'Browser Guest','guest@example.test',guestInvite.url);
     assert.equal(await guest.getByRole('button',{name:'Create channel',exact:true}).count(),0);
+    assert.equal(await owner.locator('#composer .cm-content').evaluate(el=>getComputedStyle(el).fontSize),'16px');
 
     const guestSocket=await guest.evaluateHandle(async ([ws,channel])=>{
         const socket=new WebSocket(`ws://${location.host}/w/${ws}/live`);
@@ -285,6 +286,9 @@ workflows: try {
         assert.ok(moved.x<origin.x-80 && moved.y>origin.y+45);
         await owner.getByRole('button',{name:'People',exact:true}).click();
         await owner.locator('#panel-page').getByRole('heading',{name:'People',exact:true}).waitFor(timeout);
+        const name=owner.locator('.directory-card .people-row b').first();
+        await name.waitFor(timeout);
+        assert.equal(await name.evaluate(el=>getComputedStyle(el).fontSize),'17px');
         await writeEditor(memberCall.getByRole('textbox',{name:'Message to call'}),'Still connected while minimized');
         await memberCall.getByRole('button',{name:'Send message',exact:true}).click();
         await owner.locator('#meeting-mini').getByRole('button',{name:/Return to call/}).click();

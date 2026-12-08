@@ -3664,11 +3664,21 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
 .bookmark-folder-content [data-bookmark-drop=after]::after { bottom: -2px; }
 
 @media (min-width: 921px) {
-  :root { --chat-font-size: 17px; --chat-reading-size: 16px; }
-  .people-row b, .result-row b, .feature-row strong, .search-trigger, .side-primary button,
-  .side-row, .side-add, .drawer-link, .composer :is(textarea,.cm-content) { font-size: 1rem; }
+  :root {
+    --chat-font-size: 17px;
+    --chat-reading-size: 17px;
+    --chat-time-size: 14px;
+    --chat-control-size: 16px;
+    --chat-secondary-size: 14px;
+  }
+  .people-row b, .result-row b, .feature-row strong { font-size: var(--chat-font-size); }
+  .search-trigger, .side-primary button, .side-row, .side-add, .drawer-link,
+  .composer :is(textarea,.cm-content), :is(.shell,.dialog) :is(.primary,.secondary,.danger-button) {
+    font-size: var(--chat-control-size);
+  }
   .people-row small, .result-row small, .feature-row small, .directory-membership,
-  .people-row .secondary-name, .section-name, .channel-heading p, .preference-side a { font-size: .875rem; }
+  .people-row .secondary-name, .section-name, .channel-heading p, .preference-side a,
+  .dialog-content p, .form-caption { font-size: var(--chat-secondary-size); }
   .directory-card .people-row { min-height: 62px; padding-inline: 12px; }
 }
 @media (max-width: 690px), (max-height: 520px) and (pointer: coarse) {
