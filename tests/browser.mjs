@@ -355,6 +355,12 @@ workflows: try {
         await owner.locator('.call-history').getByText('Video call ended',{exact:true}).waitFor(timeout);
         await owner.locator('#profile-toggle .profile-status-badge[title="Reviewing"]').waitFor(timeout);
         assert.equal(await owner.locator('.call-history [data-room="'+room+'"]').count(),0);
+        const endedCall=owner.locator('.call-history').filter({hasText:'Video call ended'});
+        await endedCall.hover();
+        await endedCall.getByRole('button',{name:'More message actions'}).click();
+        await endedCall.getByRole('button',{name:'Save message'}).waitFor(timeout);
+        assert.equal(await endedCall.getByRole('button',{name:'Edit message'}).count(),0);
+        await owner.keyboard.press('Escape');
         await owner.locator('.call-history').getByRole('button',{name:/reply|replies/}).click();
         await owner.locator('#thread-timeline').getByText('Notes from the call',{exact:true}).waitFor(timeout);
         await owner.locator('#thread-timeline').getByText('Still connected while minimized',{exact:true}).waitFor(timeout);

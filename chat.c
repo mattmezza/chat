@@ -603,20 +603,14 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
     if (quick) quick_reactions(b,prefs,react);
     if (root) {
         buf(b,"<button type=\"button\" class=\"icon-button message-reply-action\" data-action=\"thread\" "
-            "title=\"Reply in thread\" aria-label=\"Reply in thread\">");
+            "title=\"Reply in thread\">");
         icon(b,"chat");
-        buf(b,"</button>");
+        buf(b,"<span class=\"reply-action-label\">Reply in thread</span></button>");
     }
     buf(b,"<button type=\"button\" class=\"icon-button message-more\" data-action=\"more\" "
         "title=\"More message actions\" aria-label=\"More message actions\" aria-expanded=\"false\">");
     icon(b,"ellipsis");
     buf(b,"</button></div><div class=\"message-menu\" popover=\"manual\" role=\"group\" aria-label=\"More message actions\">");
-    if (root) {
-        buf(b,"<button type=\"button\" class=\"mobile-message-action\" data-action=\"thread\">");
-        icon(b,"chat");
-        buf(b,"<span>Reply in thread</span></button>");
-    }
-    if (quick) quick_reactions(b,prefs,react);
     static const char *const actions[][3] = {
         {"react", "smile", "Add reaction"},   {"quote", "quote", "Quote message"},
         {"save", "bookmark", "Save message"}, {"edit", "edit", "Edit message"},

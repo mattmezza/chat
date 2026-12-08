@@ -2284,11 +2284,12 @@ document.addEventListener("mousedown", (event) => {
 let openMessageMenu;
 function closeMessageMenu(restoreFocus = false) {
   if (!openMessageMenu) return;
-  const { menu, trigger, listeners } = openMessageMenu;
+  const { menu, trigger, listeners, moved } = openMessageMenu;
   openMessageMenu = undefined;
   listeners.abort();
   trigger.setAttribute("aria-expanded", "false");
   if (menu.matches(":popover-open")) menu.hidePopover();
+  trigger.before(...moved);
   if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
 }
 function showMessageMenu(article, trigger, keyboard) {
@@ -2298,7 +2299,10 @@ function showMessageMenu(article, trigger, keyboard) {
   closeMessageMenu();
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
-  openMessageMenu = { menu, trigger, listeners };
+  const moved = [...trigger.parentElement.querySelectorAll(".quick-reactions, .message-reply-action")]
+    .filter((action) => getComputedStyle(action).display === "none");
+  menu.prepend(...moved);
+  openMessageMenu = { menu, trigger, listeners, moved };
   trigger.setAttribute("aria-expanded", "true");
   function position() {
     if (!menu.isConnected) return closeMessageMenu();

@@ -3288,7 +3288,7 @@ button.mention:hover { text-decoration: underline; }
 #mobile-workspace-icon { flex: none; }
 #mobile-workspace-icon:empty { display: none; }
 .top-profile .avatar { font-size: 12px; }
-.search-trigger, .side-primary button, .side-row, .side-add, .drawer-link { font-size: 15px; }
+.search-trigger, .side-primary button, .side-row, .drawer-link { font-size: 15px; }
 .section-name, .recent-trigger, .channel-heading p, .composer-hint { font-size: 14px; }
 .panel-page, .dialog { font-size: var(--chat-font-size); }
 :is(.shell, .dialog) :is(.primary, .secondary, .danger-button) { font-size: 15px; }
@@ -3353,6 +3353,7 @@ button.mention:hover { text-decoration: underline; }
   color: var(--muted);
 }
 .message-actions { border-radius: var(--control-radius, 8px); }
+.message-actions .reply-action-label { @apply sr-only; }
 .message:has(> .message-menu:popover-open) .message-actions { opacity: 1; pointer-events: auto; }
 .message-menu {
   position: fixed;
@@ -3385,9 +3386,8 @@ button.mention:hover { text-decoration: underline; }
 .message-menu > button .icon { color: var(--muted); font-size: 15px; }
 .message-menu button:is(:hover, :focus-visible) { background: var(--soft); }
 .message-menu .message-delete, .message-menu .message-delete .icon { color: var(--danger); }
-.message-menu > .mobile-message-action { display: none; }
+.message-menu > .message-reply-action { justify-content: flex-start; width: auto; height: auto; }
 .message-menu > .quick-reactions {
-  display: none;
   justify-content: space-evenly;
   padding: 2px 0 4px;
   margin: 0 1px 4px;
@@ -3569,8 +3569,6 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
     padding: 0;
   }
   .message-actions > :is(.quick-reactions, .message-reply-action) { display: none; }
-  .message-menu > .quick-reactions { display: flex; }
-  .message-menu > button.mobile-message-action { display: flex; }
   .message-actions .message-more { width: 44px; height: 44px; }
   .message-menu > button { min-height: 44px; font-size: 15px; }
   .composer-format { gap: 0; padding: 2px 3px; }
