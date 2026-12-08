@@ -1,6 +1,6 @@
 export const origin = "https://supersimple.chat";
 export const repo = "https://github.com/mattmezza/supersimple.chat";
-export const version = "v0.7.6";
+export const version = "v0.7.8";
 export const install = "curl -fsSL https://supersimple.chat/install.sh | sudo sh";
 export const mailbox = "info@supersimple.chat";
 export const operator = "Merola Software &amp; Services";

@@ -357,9 +357,9 @@ Super Simple Chat renders timelines, the sidebar, directory pages, profiles, set
 
 New messages appear in the conversation while they send. If a send fails, retry it from the message using the same delivery ID. Messages composed while offline stay in the local outbox and send when the app reconnects.
 
-The v0.7.6 loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 20.5 MiB RSS after initial owner setup and peaked at 42.5 MiB. An idle HTTP fallback check took 144 ms at p95 with an empty response body. A full workspace snapshot took 270 ms at p95 and returned 2,546 bytes in this fixture.
+The v0.7.8 loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 20.9 MiB RSS after initial owner setup and peaked at 43.5 MiB. An idle HTTP fallback check took 129 ms at p95 with an empty response body. A full workspace snapshot took 250 ms at p95 and returned 2,643 bytes in this fixture.
 
-Directory, permissions, and group roster HTML pages took 160, 159, and 180 ms at p95. A group roster search for a teammate near the end of the roster took 385 ms at p95. The timeline, indexed mention picker, and selective message search took 170, 154, and 139 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Directory, permissions, and group roster HTML pages took 167, 166, and 156 ms at p95. A group roster search for a teammate near the end of the roster took 331 ms at p95. The timeline, indexed mention picker, and selective message search took 172, 153, and 137 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -369,9 +369,9 @@ The write benchmark sent concurrent `@all` messages to 128 members in a busy wor
 
 | Quiet workspace p95 | Shared, idle | Shared, busy neighbor | Dedicated, busy neighbor |
 | --- | ---: | ---: | ---: |
-| Send response | 14.3 ms | 861.0 ms | 23.1 ms |
-| Writer lock probe | 0.11 ms | 532.08 ms | 0.53 ms |
-| Send to WebSocket update | 220 ms | 970 ms | 211 ms |
+| Send response | 12.9 ms | 647.5 ms | 13.2 ms |
+| Writer lock probe | 0.11 ms | 429.39 ms | 0.32 ms |
+| Send to WebSocket update | 210 ms | 800 ms | 210 ms |
 
 ```sh
 uv run --no-project --with websockets python tests/write_benchmark.py
