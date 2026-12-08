@@ -1,6 +1,6 @@
 ## Invitations and workspace signup
 
-Workspaces are invitation-only by default. In **Workspace settings → Permissions**, invite a teammate by email address and choose a role. A guest invitation also needs a channel. Copy the invitation code or link to share it yourself or check **Email the invitation** to send it through your configured SMTP relay. An invitee can paste either one on the sign-in screen. Pending invitations expire after seven days. The pending list shows delivery status and lets you revoke an invitation or edit it and generate a fresh link.
+Workspaces are invitation-only by default. In **Workspace settings → Permissions**, invite a teammate by email address and choose a role. A guest invitation also needs a channel. Copy the invitation code or link to share it yourself or check **Email the invitation** to send it through your configured SMTP relay. An invitee can paste it under **Sign up or join a workspace** on the sign-in screen. Pending invitations expire after seven days. The pending list shows delivery status and lets you revoke an invitation or edit it and generate a fresh link.
 
 Under **Workspace signup → Edit signup rules**, allow an exact email domain such as `@example.com` or enter an approved address per line. Share **Copy signup link** with the people you want to onboard. Signup sends a 60-minute confirmation link, checks the current rule again when the recipient uses it and adds them as a member. An exact domain only includes addresses at that domain. A Google or OIDC identity that the broker has verified can also join through the workspace signup link.
 
@@ -8,7 +8,7 @@ Use the authenticated sender address in `SSC_MAIL_FROM` and set `BARE_ORIGIN` to
 
 ### Password resets
 
-Choose **Forgot your password?** from the sign-in screen. Password accounts can reset their password with a 30-minute email link. A completed reset invalidates existing sessions and outstanding reset links. Accounts that use SSO exclusively recover access with their identity provider.
+Choose **Forgot your password?** from the sign-in screen. Password accounts can reset their password with a 30-minute email link when SMTP is configured. A completed reset invalidates existing sessions and outstanding reset links. Accounts that use SSO exclusively recover access with their identity provider.
 
 ## Single sign-on
 

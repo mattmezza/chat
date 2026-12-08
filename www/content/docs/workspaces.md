@@ -8,6 +8,8 @@ Choose **Record voice message** or **Record video message** in the composer. Che
 
 The default installation has one local SQLite database. If one workspace needs its own region, backup schedule, or independent writer lock, move it to a separate Super Simple Chat process with its own SQLite file and media store. Run its HTTP, WebSocket, and background workers in that region. Use a separate HTTPS hostname and optionally share an OIDC sign-in provider. Each workspace has one writable home. Sessions, activity, and organization analytics are local to each instance.
 
+On a shared installation, use the workspace switcher before opening **Preferences**. Profile details, photo, status, manual availability, and preferences such as notification delivery, Home, Navigation and Appearance apply to the active workspace. The account email and sign-in credentials are shared. Your browser's push permission applies to the installation, and you can choose separately which workspaces send push notifications.
+
 ## Move a workspace
 
 1. Back up SQLite and media, stop writes to the original instance, and keep it stopped through extraction. Apply current migrations to the stopped database.

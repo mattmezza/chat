@@ -352,9 +352,11 @@ Visible tabs receive conversation, active call, scheduled message, and unread ac
 
 Super Simple Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The bundled Videocalls SDK loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The v0.7.0 loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 19.5 MiB RSS after initial owner setup and peaked at 36.6 MiB. An idle HTTP fallback check took 117 ms at p95 with an empty response body. A full workspace snapshot took 172 ms at p95 and returned 2,388 bytes in this fixture.
+New messages appear in the conversation while they send. If a send fails, retry it from the message using the same delivery ID. Messages composed while offline stay in the local outbox and send when the app reconnects.
 
-Directory, permissions, and group roster HTML pages took 110, 118, and 114 ms at p95. A group roster search for a teammate near the end of the roster took 296 ms at p95. The timeline, indexed mention picker, and selective message search took 116, 98, and 109 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+The v0.7.1 loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 20.0 MiB RSS after initial owner setup and peaked at 37.5 MiB. An idle HTTP fallback check took 112 ms at p95 with an empty response body. A full workspace snapshot took 181 ms at p95 and returned 2,453 bytes in this fixture.
+
+Directory, permissions, and group roster HTML pages took 119, 120, and 118 ms at p95. A group roster search for a teammate near the end of the roster took 289 ms at p95. The timeline, indexed mention picker, and selective message search took 131, 124, and 118 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -364,9 +366,9 @@ The write benchmark sent concurrent `@all` messages to 128 members in a busy wor
 
 | Quiet workspace p95 | Shared, idle | Shared, busy neighbor | Dedicated, busy neighbor |
 | --- | ---: | ---: | ---: |
-| Send response | 10.2 ms | 132.1 ms | 11.5 ms |
-| Writer lock probe | 0.10 ms | 729.7 ms | 0.35 ms |
-| Send to WebSocket update | 210 ms | 250 ms | 210 ms |
+| Send response | 10.9 ms | 650.8 ms | 12.0 ms |
+| Writer lock probe | 0.10 ms | 629.71 ms | 0.37 ms |
+| Send to WebSocket update | 250 ms | 829 ms | 219 ms |
 
 ```sh
 uv run --no-project --with websockets python tests/write_benchmark.py
