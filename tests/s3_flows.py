@@ -79,6 +79,7 @@ def run(folder):
             owner.call(chat + "/media?name=old.webm", local, code=201, mime="audio/webm")
             user = owner.call("/state")["me"]["id"]
             owner.call("/profile/avatar", avatar, mime="image/png")
+            owner.call(f"/w/{ws}/profile/avatar", avatar, mime="image/png")
             owner.call(f"/w/{ws}/icon", avatar, mime="image/png")
         env.update(CHAT_S3_ENDPOINT=endpoint, CHAT_S3_ACCESS_KEY=access, CHAT_S3_SECRET_KEY=secret,
                    CHAT_S3_CA_FILE=str(cert))
@@ -104,6 +105,12 @@ def test_remote_storage(env, endpoint, curl, ws, channel, chat, user, local, rem
             key, backend = db.execute("SELECT avatar_key,avatar_storage FROM users WHERE id=?", (user,)).fetchone()
         assert backend == 2 and subprocess.check_output(curl + [endpoint + "/" + key]) == avatar
         assert owner.call(f"/avatars/{user}") == avatar
+        assert owner.call(f"/w/{ws}/avatars/{user}") == avatar
+        with sqlite3.connect(env["BARE_DB"]) as db:
+            scoped_key, backend = db.execute("SELECT avatar_key,avatar_storage FROM workspace_profiles "
+                "WHERE workspace_id=? AND user_id=?", (ws,user)).fetchone()
+        assert backend == 2 and scoped_key != key
+        assert subprocess.check_output(curl + [endpoint + "/" + scoped_key]) == avatar
         assert owner.call(f"/w/{ws}/icon") == avatar
         with sqlite3.connect(env["BARE_DB"]) as db:
             icon, backend = db.execute("SELECT icon_key,icon_storage FROM workspaces WHERE id=?", (ws,)).fetchone()

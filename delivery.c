@@ -141,10 +141,11 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
 static void dispatch_push(sqlite3 *db, Id now)
 {
     if (!push_configured() || !run_sql(db,"BEGIN IMMEDIATE","")) return;
-    Json *targets=rows(db,"SELECT s.* FROM push_subscriptions s JOIN users u ON u.id=s.user_id "
-        "WHERE s.next_attempt<=?1 AND (u.status_snooze=0 OR coalesce(u.status_until,0)<=?1) "
+    Json *targets=rows(db,"SELECT s.* FROM push_subscriptions s JOIN users recipient_user ON recipient_user.id=s.user_id "
+        "WHERE s.next_attempt<=?1 "
         "AND EXISTS(SELECT 1 FROM activity a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id "
         "LEFT JOIN user_preferences p ON p.workspace_id=c.workspace_id AND p.user_id=s.user_id "
+        "LEFT JOIN workspace_profiles recipient ON recipient.workspace_id=c.workspace_id AND recipient.user_id=s.user_id "
         "WHERE a.user_id=s.user_id AND a.read_at IS NULL AND a.id>s.last_activity AND " CHAT_PUSH_ACTIVITY_ALLOWED("?1") ") "
         "ORDER BY s.next_attempt,s.id LIMIT 6","i",now);
     for (size_t i=0;i<json_object_array_length(targets);i++)

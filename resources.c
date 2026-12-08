@@ -194,10 +194,11 @@ static void pins_list(Buffer *b,const Context *c)
 {
     Id cursor=integer(query(c->req,"before"));
     Json *pins=rows(c->db,"SELECT p.message_id,m.thread_id,m.body,m.created,coalesce(m.original_author,"
-        CHAT_USER_NAME("u","?3") ",'Former teammate') author FROM pinned_messages p "
-        "JOIN messages m ON m.id=p.message_id LEFT JOIN users u ON u.id=m.user_id WHERE p.channel_id=?1 "
+        CHAT_SCOPED_NAME("u","up","?3") ",'Former teammate') author FROM pinned_messages p "
+        "JOIN messages m ON m.id=p.message_id LEFT JOIN users u ON u.id=m.user_id "
+        "LEFT JOIN workspace_profiles up ON up.workspace_id=?4 AND up.user_id=m.user_id WHERE p.channel_id=?1 "
         "AND (?2=0 OR p.message_id<?2) ORDER BY p.message_id DESC LIMIT 21",
-        "iii",c->channel,cursor,(Id)prefers_display_names(c));
+        "iiii",c->channel,cursor,(Id)prefers_display_names(c),c->workspace);
     buf(b,"<div class=\"pin-list\">");
     if (!view_count(pins)) buf(b,"<p class=\"feature-empty\">No pinned messages yet.</p>");
     for (size_t i=0;i<view_count(pins) && i<20;i++) {
@@ -273,9 +274,10 @@ bare_response *files_overview(bare_request *r)
         return problem(r,422,"Check the file search fields.");
     }
     Json *files=rows(c.db,"SELECT f.id,f.name,f.size,f.mime,m.id message,m.thread_id,m.created,c.id channel,c.kind,c.name slug,"
-        "coalesce(" CHAT_USER_NAME("u","?5") ",m.original_author,'Former teammate') author "
+        "coalesce(" CHAT_SCOPED_NAME("u","up","?5") ",m.original_author,'Former teammate') author "
         "FROM files f JOIN messages m ON m.id=f.message_id JOIN channels c ON c.id=m.channel_id "
         "JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 LEFT JOIN users u ON u.id=f.user_id "
+        "LEFT JOIN workspace_profiles up ON up.workspace_id=c.workspace_id AND up.user_id=f.user_id "
         "WHERE c.workspace_id=?2 AND f.id<?3 AND (?4='' OR instr(lower(f.name),lower(?4))>0) AND "
         "CASE ?6 WHEN 'all' THEN 1 WHEN 'mine' THEN f.user_id=?1 ELSE f.user_id IS NOT ?1 END ORDER BY f.id DESC LIMIT 41",
         "iiisis",c.actor->id,c.workspace,before?before:9223372036854775807LL,needle,(Id)prefers_display_names(&c),filter);

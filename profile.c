@@ -42,20 +42,28 @@ const char *person_alternate(Json *person, bool display)
 
 Json *account_profile(sqlite3 *db, Id user, Id workspace)
 {
-    Json *list = rows(db, "SELECT u.id,u.name,u.email,u.initials,u.color,u.first_name,u.last_name,u.display_name,"
-        "u.job_title,u.profile_key,u.pronouns,u.location,u.bio,u.status_text,u.status_emoji,u.status_until,u.status_snooze,"
-        "u.presence,coalesce(nullif(p.timezone,''),u.timezone) timezone,u.timezone detected_timezone,"
+    Json *list = rows(db, "SELECT u.id,coalesce(w.name,u.name) name,u.email,coalesce(w.initials,u.initials) initials,"
+        "u.color,coalesce(w.first_name,u.first_name) first_name,coalesce(w.last_name,u.last_name) last_name,"
+        "coalesce(w.display_name,u.display_name) display_name,coalesce(w.job_title,u.job_title) job_title,u.profile_key,"
+        "coalesce(w.pronouns,u.pronouns) pronouns,coalesce(w.location,u.location) location,coalesce(w.bio,u.bio) bio,"
+        "coalesce(w.status_text,u.status_text) status_text,coalesce(w.status_emoji,u.status_emoji) status_emoji,"
+        "CASE WHEN w.status_text IS NULL THEN u.status_until ELSE w.status_until END status_until,"
+        "coalesce(w.status_snooze,u.status_snooze) status_snooze,coalesce(w.presence,u.presence) presence,"
+        "coalesce(nullif(p.timezone,''),u.timezone) timezone,u.timezone detected_timezone,"
         "coalesce(p.timezone<>'',0) timezone_manual,"
-        "coalesce(nullif(p.digest_timezone,''),nullif(p.timezone,''),u.timezone) digest_timezone,u.avatar_version,"
-        "coalesce((SELECT max(seen) FROM members WHERE user_id=u.id AND (?2=0 OR workspace_id=?2)),0) seen,"
+        "coalesce(nullif(p.digest_timezone,''),nullif(p.timezone,''),u.timezone) digest_timezone,"
+        "coalesce(w.avatar_version,u.avatar_version) avatar_version,m.workspace_id profile_ws,coalesce(m.seen,0) seen,"
         "p.theme,p.font,coalesce(p.accent,'workspace') accent,p.show_display,p.format_toolbar,p.compact,p.previews,"
         "coalesce(p.corner_radius,'medium') corner_radius,coalesce(p.link_previews,1) link_previews,"
         "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
         "p.message_size,p.message_time,p.quick_reactions,p.reaction_1,p.reaction_2,p.reaction_3,"
         "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview,"
-        "max(coalesce(p.paused_until,0),CASE WHEN u.status_snooze THEN coalesce(u.status_until,0) ELSE 0 END) snoozed_until "
-        "FROM users u LEFT JOIN user_preferences p ON p.user_id=u.id AND p.workspace_id=?2 WHERE u.id=?1", "ii", user,workspace);
+        "max(coalesce(p.paused_until,0),CASE WHEN coalesce(w.status_snooze,u.status_snooze) "
+        "THEN coalesce(CASE WHEN w.status_text IS NULL THEN u.status_until ELSE w.status_until END,0) ELSE 0 END) snoozed_until "
+        "FROM users u LEFT JOIN workspace_profiles w ON w.user_id=u.id AND w.workspace_id=?2 "
+        "LEFT JOIN members m ON m.user_id=u.id AND m.workspace_id=?2 "
+        "LEFT JOIN user_preferences p ON p.user_id=u.id AND p.workspace_id=?2 WHERE u.id=?1", "ii", user,workspace);
     Json *profile = json_object_get(json_object_array_get_idx(list, 0));
     json_object_put(list);
     return profile;
@@ -172,6 +180,12 @@ static bool update_settings(Context *c, Json *p, const char *tab)
     return false;
 }
 
+static bool ensure_workspace_profile(const Context *c)
+{
+    return c->workspace && run_sql(c->db,"INSERT OR IGNORE INTO workspace_profiles(workspace_id,user_id) VALUES(?,?)",
+        "ii",c->workspace,c->actor->id);
+}
+
 bare_response *account_write(bare_request *r)
 {
     Context c;
@@ -191,14 +205,14 @@ bare_response *account_write(bare_request *r)
             char initials[3] = {'?', 0, 0};
             if (isalpha((unsigned char)*first)) initials[0] = (char)toupper((unsigned char)*first);
             if (isalpha((unsigned char)*last)) initials[1] = (char)toupper((unsigned char)*last);
-            success = run_sql(c.db,
-                "UPDATE users SET first_name=trim(?1),last_name=trim(?2),name=trim(trim(?1)||' '||trim(?2)),"
+            success = ensure_workspace_profile(&c) && run_sql(c.db,
+                "UPDATE workspace_profiles SET first_name=trim(?1),last_name=trim(?2),name=trim(trim(?1)||' '||trim(?2)),"
                 "display_name=trim(?3),job_title=trim(?4),initials=?5,"
-                "pronouns=CASE WHEN ?6 THEN trim(?7) ELSE pronouns END,"
-                "location=CASE WHEN ?8 THEN trim(?9) ELSE location END,"
-                "bio=CASE WHEN ?10 THEN trim(?11) ELSE bio END WHERE id=?12",
-                "sssssisisisi", first,last,display,title,initials,(Id)(item(p,"pronouns")!=NULL),pronouns,
-                (Id)(item(p,"location")!=NULL),location,(Id)(item(p,"bio")!=NULL),bio,me);
+                "pronouns=CASE WHEN ?6 THEN trim(?7) ELSE coalesce(pronouns,(SELECT pronouns FROM users WHERE id=?12)) END,"
+                "location=CASE WHEN ?8 THEN trim(?9) ELSE coalesce(location,(SELECT location FROM users WHERE id=?12)) END,"
+                "bio=CASE WHEN ?10 THEN trim(?11) ELSE coalesce(bio,(SELECT bio FROM users WHERE id=?12)) END WHERE user_id=?12 AND workspace_id=?13",
+                "sssssisisisii", first,last,display,title,initials,(Id)(item(p,"pronouns")!=NULL),pronouns,
+                (Id)(item(p,"location")!=NULL),location,(Id)(item(p,"bio")!=NULL),bio,me,c.workspace);
         }
     } else if (!strcmp(tab, "status")) {
         const char *emoji = str(p,"emoji"), *status = str(p,"status");
@@ -208,27 +222,33 @@ bare_response *account_write(bare_request *r)
         success = optional_text(emoji,64) && optional_text(status,120) &&
             (!until || (until>now && until<=now+366*86400LL)) &&
             (!snooze || (has_status && until>now)) &&
-            run_sql(c.db, "UPDATE users SET status_emoji=trim(?),status_text=trim(?),status_until=nullif(?,0),"
-                "status_snooze=CASE WHEN ?=0 THEN 0 WHEN ?<0 THEN status_snooze ELSE ? END WHERE id=?",
-                "ssiiiii", emoji,status,has_status?until:0,has_status?until:0,item(p,"snooze")?(Id)snooze:-1,(Id)snooze,me);
+            ensure_workspace_profile(&c) &&
+            run_sql(c.db, "UPDATE workspace_profiles SET status_emoji=trim(?1),status_text=trim(?2),status_until=nullif(?3,0),"
+                "status_snooze=CASE WHEN ?3=0 THEN 0 WHEN ?4<0 THEN coalesce(status_snooze,"
+                "(SELECT status_snooze FROM users WHERE id=?5)) ELSE ?4 END WHERE user_id=?5 AND workspace_id=?6",
+                "ssiiii", emoji,status,has_status?until:0,item(p,"snooze")?(Id)snooze:-1,me,c.workspace);
     } else if (!strcmp(tab,"snooze")) {
         Id now=time(NULL), until=val(p,"until");
         success=item(p,"until") && json_object_is_type(item(p,"until"),json_type_int) &&
             (!until || (until>now && until<=now+366*86400LL)) &&
             run_sql(c.db,"INSERT INTO user_preferences(workspace_id,user_id,paused_until) VALUES(?,?,?) "
                 "ON CONFLICT(workspace_id,user_id) DO UPDATE SET paused_until=excluded.paused_until","iii",c.workspace,me,until) &&
-            (until || run_sql(c.db,"UPDATE users SET status_snooze=0 WHERE id=?","i",me));
+            (until || (ensure_workspace_profile(&c) && run_sql(c.db,
+                "UPDATE workspace_profiles SET status_snooze=0 WHERE user_id=? AND workspace_id=?","ii",me,c.workspace)));
     } else if (!strcmp(tab, "presence")) {
         const char *presence = str(p,"presence");
         success = one_of(presence,(const char *const[]){"automatic","online","away","busy","offline",NULL}) &&
-            run_sql(c.db,"UPDATE users SET presence=? WHERE id=?","si",presence,me);
+            ensure_workspace_profile(&c) &&
+            run_sql(c.db,"UPDATE workspace_profiles SET presence=? WHERE user_id=? AND workspace_id=?","sii",presence,me,c.workspace);
     } else if (!strcmp(tab, "detect-zone")) {
         const char *zone = str(p,"timezone");
         int offset;
         success = zone_offset(zone,time(NULL),&offset) &&
             run_sql(c.db,"UPDATE users SET timezone=? WHERE id=? AND timezone_manual=0 AND timezone<>?","sis",zone,me,zone);
     } else if (!strcmp(tab, "avatar-remove")) {
-        success = run_sql(c.db, "UPDATE users SET avatar_key='',avatar_bytes=0,avatar_version=0 WHERE id=?", "i", me);
+        success = ensure_workspace_profile(&c) && run_sql(c.db,
+            "UPDATE workspace_profiles SET avatar_key='',avatar_storage=0,avatar_mime='',avatar_bytes=0,avatar_version=0 "
+            "WHERE user_id=? AND workspace_id=?", "ii", me,c.workspace);
     } else {
         success = update_settings(&c, p, tab);
     }
@@ -237,10 +257,9 @@ bare_response *account_write(bare_request *r)
         success=run_sql(c.db,"INSERT INTO digest_due(workspace_id,user_id,due) "
             "SELECT DISTINCT c.workspace_id,?1,unixepoch() FROM activity a JOIN messages m ON m.id=a.message_id "
             "JOIN channels c ON c.id=m.channel_id JOIN members mb ON mb.workspace_id=c.workspace_id AND mb.user_id=?1 "
-            "WHERE a.user_id=?1 AND a.read_at IS NULL AND (?2=0 OR c.workspace_id=?3) "
-            "ON CONFLICT(workspace_id,user_id) DO UPDATE SET due=excluded.due,failures=0","iii",me,
-            (Id)(!strcmp(tab,"notifications") || !strcmp(tab,"region") || (!strcmp(tab,"snooze") && val(p,"until"))),
-            c.workspace);
+            "WHERE a.user_id=?1 AND a.read_at IS NULL AND (?2=0 OR c.workspace_id=?2) "
+            "ON CONFLICT(workspace_id,user_id) DO UPDATE SET due=excluded.due,failures=0","ii",me,
+            !strcmp(tab,"detect-zone") ? 0 : c.workspace);
     success = success && run_sql(c.db,"COMMIT","");
     Json *out = success ? account_profile(c.db,me,c.workspace) : NULL;
     json_object_put(p);
@@ -274,10 +293,14 @@ bare_response *avatar_upload(bare_request *r)
     sqlite3_close(c.db);
     if (!staged || !storage_publish(r,NULL,key) || !context_open(&c,r,true))
         return problem(r,503,"Avatar storage is temporarily unavailable.");
-    bool saved = run_sql(c.db, "UPDATE users SET avatar_key=?,avatar_storage=?,avatar_mime=?,"
-        "avatar_bytes=?,avatar_version=max(avatar_version+1,unixepoch()) WHERE id=?",
-        "sisii", key,(Id)app->storage,mime,(Id)size,c.actor->id) &&
-        run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
+    bool saved = c.workspace ?
+        ensure_workspace_profile(&c) && run_sql(c.db,"UPDATE workspace_profiles SET avatar_key=?,avatar_storage=?,"
+            "avatar_mime=?,avatar_bytes=?,avatar_version=max(coalesce(avatar_version,0)+1,unixepoch()) "
+            "WHERE user_id=? AND workspace_id=?","sisiii",key,(Id)app->storage,mime,(Id)size,c.actor->id,c.workspace) :
+        run_sql(c.db, "UPDATE users SET avatar_key=?,avatar_storage=?,avatar_mime=?,"
+            "avatar_bytes=?,avatar_version=max(avatar_version+1,unixepoch()) WHERE id=?",
+            "sisii",key,(Id)app->storage,mime,(Id)size,c.actor->id);
+    saved = saved && run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
     sqlite3_close(c.db);
     return saved ? ok(r) : problem(r,503,"The avatar could not be saved.");
 }
@@ -287,7 +310,10 @@ bare_response *avatar_read(bare_request *r)
     Context c;
     if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
     Id id = integer(param(r,"user"));
-    sqlite3_stmt *s = sql(c.db,"SELECT avatar_key,avatar_storage,avatar_mime,avatar_bytes FROM users u "
+    sqlite3_stmt *s = c.workspace ?
+        sql(c.db,"SELECT avatar_key,avatar_storage,avatar_mime,avatar_bytes FROM workspace_people "
+            "WHERE id=? AND workspace_id=? AND avatar_key<>''","ii",id,c.workspace) :
+        sql(c.db,"SELECT avatar_key,avatar_storage,avatar_mime,avatar_bytes FROM users u "
         "WHERE u.id=?1 AND avatar_key<>'' AND (u.id=?2 OR EXISTS(SELECT 1 FROM members other JOIN members me "
         "ON me.workspace_id=other.workspace_id AND me.user_id=?2 WHERE other.user_id=u.id))",
         "ii",id,c.actor->id);
@@ -315,7 +341,7 @@ typedef struct {
 } PreferenceTab;
 
 static const PreferenceTab tabs[] = {
-    {"profile","Profile","Choose how teammates see you across Super Simple Chat."},
+    {"profile","Profile","Choose how teammates see you in this workspace."},
     {"status","Status & availability","Share what you’re doing and set when you’re available."},
     {"notifications","Notifications","Choose which conversations can interrupt you and when."},
     {"home","Home","Choose which conversations appear in your sidebar."},

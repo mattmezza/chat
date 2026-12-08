@@ -253,8 +253,9 @@ static bare_response *call_events(Context *c, const char *room)
 {
     Json *out=json_object_new_object();
     add(out,"people",rows(c->db,"SELECT p.peer,u.id," CHAT_USER_NAME("u","?2") " name,u.initials,u.color,"
-        "u.id avatar_user,u.avatar_version,coalesce(r.recording_by=u.id AND r.recording_until>unixepoch(),0) recording "
-        "FROM participants p JOIN users u ON u.id=p.user_id JOIN rooms r ON r.id=p.room_id "
+        "u.id avatar_user,u.avatar_version,u.workspace_id profile_ws,coalesce(r.recording_by=u.id AND r.recording_until>unixepoch(),0) recording "
+        "FROM participants p JOIN rooms r ON r.id=p.room_id JOIN channels c ON c.id=r.channel_id "
+        "JOIN workspace_people u ON u.id=p.user_id AND u.workspace_id=c.workspace_id "
         "WHERE p.room_id=?1 AND p.left_at IS NULL ORDER BY p.joined LIMIT 24",
         "si",room,(Id)prefers_display_names(c)));
     add(out,"events",rows(c->db,"SELECT id,kind,sender,payload FROM signals WHERE room_id=? AND id>? ORDER BY id LIMIT 200",

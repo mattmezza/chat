@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const char channel_name_error[] =
+    "Start the channel name with a lowercase letter or number. Use up to 80 lowercase letters, numbers, hyphens, or underscores.";
+
 static Id member(Context *c, Id id)
 {
     return number(c->db, "SELECT user_id FROM members WHERE workspace_id=? AND user_id=?", "ii", c->workspace,
@@ -268,8 +271,10 @@ bare_response *workspace_action(bare_request *r)
         }
     } else if (!strcmp(action, "profile")) {
         if (name_ok(name, 80))
-            success = run_sql(c.db,"UPDATE users SET name=trim(?1),first_name=substr(trim(?1),1,instr(trim(?1)||' ',' ')-1),"
-                "last_name=trim(substr(trim(?1),instr(trim(?1)||' ',' ')+1)) WHERE id=?2","si",name,actor);
+            success = run_sql(c.db,"INSERT INTO workspace_profiles(workspace_id,user_id,name,first_name,last_name) "
+                "VALUES(?3,?2,trim(?1),substr(trim(?1),1,instr(trim(?1)||' ',' ')-1),"
+                "trim(substr(trim(?1),instr(trim(?1)||' ',' ')+1))) ON CONFLICT(workspace_id,user_id) DO UPDATE SET "
+                "name=excluded.name,first_name=excluded.first_name,last_name=excluded.last_name","sii",name,actor,ws);
     } else if (choice(action,"invite","invite-edit") || !strcmp(action,"invite-revoke")) {
         success=manage_invitation(&c,p,out,action,&denied,invitation_token,invitation_id);
     } else if (!strcmp(action,"signup-policy")) {
@@ -433,12 +438,13 @@ bare_response *workspace_action(bare_request *r)
     sqlite3_close(c.db);
     if (success && *invitation_token && flag(p,"send_mail"))
         deliver_invitation(r,ws,actor,p,out,invitation_token,invitation_id);
+    bool invalid_name = !strcmp(action,"channel") && !slug_ok(name);
     json_object_put(p);
     if (!success) {
         json_object_put(out);
         return problem(r, denied ? 403 : 422,
                        denied ? "Your role does not allow this action."
-                              : "Check the fields. The name or entry may already exist.");
+                       : invalid_name ? channel_name_error : "Check the fields. The name or entry may already exist.");
     }
     add_int(out, "id", id);
     return reply(r, out, 200);
@@ -457,9 +463,8 @@ bare_response *channel_action(bare_request *r)
         Json *out = json_object_new_object();
         add(out, "members",
             rows(c.db,
-                 "SELECT u.id,u.name,u.display_name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,u.profile_key,m.role,m.seen,cm.manager FROM channel_members cm JOIN "
-                 "users u ON u.id=cm.user_id "
-                 "JOIN members m ON m.user_id=u.id AND m.workspace_id=? WHERE cm.channel_id=? ORDER BY "
+                 "SELECT u.id,u.name,u.display_name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,u.profile_key,u.role,u.seen,u.workspace_id profile_ws,cm.manager FROM channel_members cm JOIN "
+                 "workspace_people u ON u.id=cm.user_id AND u.workspace_id=? WHERE cm.channel_id=? ORDER BY "
                  "cm.manager DESC,cm.user_id LIMIT 6",
                  "ii", c.workspace, c.channel));
         add_int(out, "member_count", number(c.db, "SELECT count(*) FROM channel_members WHERE channel_id=?", "i", c.channel));
@@ -570,12 +575,14 @@ bare_response *channel_action(bare_request *r)
         snprintf(detail, sizeof(detail), "Channel %lld; member %lld", ch, user);
         audit(c.db, c.workspace, actor, event, detail);
     }
+    bool invalid_name = (!strcmp(action,"update") || !strcmp(action,"convert")) && !slug_ok(name);
     json_object_put(p);
     success = success && run_sql(c.db, "COMMIT", "");
     sqlite3_close(c.db);
     return success ? ok(r)
                    : problem(r, denied ? 403 : 422,
-                             denied ? "You cannot make this change to the channel." : "Check the channel details.");
+                             denied ? "You cannot make this change to the channel."
+                             : invalid_name ? channel_name_error : "Check the channel details.");
 }
 
 static void counts(Json *out, Context *c, Id since)

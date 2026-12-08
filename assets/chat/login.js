@@ -14,15 +14,17 @@ function showError(message) {
   error.hidden = false;
 }
 
-function invitationCode(input) {
+function joinLocation(input) {
   const value = input.trim();
-  if (/^[0-9a-f]{64}$/.test(value)) return value;
+  if (/^[0-9a-f]{64}$/.test(value)) return "/login?invite=" + value;
   const link = new URL(value, location.href);
-  const code = link.searchParams.get("invite");
-  if (link.origin !== location.origin || link.pathname !== "/login" || !/^[0-9a-f]{64}$/.test(code || "")) {
-    throw Error("Enter a valid invitation link or code for this server.");
+  if (link.origin === location.origin && link.pathname === "/login") {
+    const invite = link.searchParams.get("invite") || "";
+    const workspace = link.searchParams.get("join") || "";
+    if (/^[0-9a-f]{64}$/.test(invite)) return "/login?invite=" + invite;
+    if (/^[0-9a-f]{10}$/.test(workspace)) return "/login?join=" + workspace;
   }
-  return code;
+  throw Error("Enter a valid signup link or invitation code for this server.");
 }
 
 async function authenticate(intent, data) {
@@ -67,7 +69,7 @@ form?.addEventListener("submit", async (event) => {
   form.setAttribute("aria-busy","true");
   try {
     if (intent === "use-invite") {
-      location.replace("/login?invite=" + invitationCode(data.code));
+      location.replace(joinLocation(data.code));
       return;
     }
     const response = await authenticate(intent, data);

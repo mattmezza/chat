@@ -368,6 +368,34 @@ workflows: try {
     assert.equal(await panelWidth(sidebar),beforeSide+38);
     assert.equal(await panelWidth(drawer),beforeDrawer+32);
 
+    const sendRoute=`**/w/${ws}/c/${channel}/messages/send`;
+    let breakSend, allowRetry;
+    await owner.route(sendRoute,async route=>{
+        await new Promise(resolve=>{ breakSend=resolve; });
+        await route.abort('failed');
+    },{times:1});
+    await post(owner,'Retry this optimistic send');
+    const pending=owner.locator('#pending-timeline [data-pending-message]').filter({hasText:'Retry this optimistic send'});
+    await pending.getByText('Sending…').waitFor(timeout);
+    assert.equal(await owner.locator('#message-body').inputValue(),'');
+    await owner.waitForFunction(()=>!!document.querySelector('[data-pending-message]'),null,timeout);
+    while (!breakSend) await new Promise(resolve=>setTimeout(resolve,10));
+    breakSend();
+    await pending.getByText('Failed to send').waitFor(timeout);
+    await owner.reload();
+    await pending.getByText('Failed to send').waitFor(timeout);
+    await owner.route(sendRoute,async route=>{
+        await new Promise(resolve=>{ allowRetry=resolve; });
+        await route.continue();
+    },{times:1});
+    await pending.getByRole('button',{name:'Retry'}).click();
+    await pending.getByText('Sending…').waitFor(timeout);
+    while (!allowRetry) await new Promise(resolve=>setTimeout(resolve,10));
+    allowRetry();
+    await message(owner,'Retry this optimistic send');
+    await pending.waitFor({state:'detached',...timeout});
+    assert.equal(await owner.locator('#timeline [data-message]').filter({hasText:'Retry this optimistic send'}).count(),1);
+
     const compose=editor(owner), source=owner.locator('#message-body');
     await writeEditor(compose,'selected text');
     await compose.press('ControlOrMeta+a');
@@ -521,7 +549,21 @@ workflows: try {
     await owner.locator('#panel-page').getByText('Browser quote',{exact:true}).waitFor(timeout);
     await openRole(owner,'Home').click();
 
+    let completeSearch;
+    await owner.route(`**/w/${ws}/panels/search?*`,async route=>{
+        await new Promise(resolve=>{ completeSearch=resolve; });
+        await route.continue();
+    },{times:1});
     await owner.locator('#top-search').click();
+    await owner.locator('#page-progress').waitFor(timeout);
+    assert.equal(await owner.locator('#shell').evaluate(el=>el.inert),true);
+    while (!completeSearch) await new Promise(resolve=>setTimeout(resolve,10));
+    completeSearch();
+    await owner.getByRole('searchbox').waitFor(timeout);
+    assert.equal(await owner.locator('#shell').evaluate(el=>el.inert),false);
+    const searchBox=await owner.locator('.search-page-form input').boundingBox();
+    const searchButton=await owner.locator('.search-page-form button').boundingBox();
+    assert.equal(searchBox.height,searchButton.height);
     await owner.getByRole('searchbox').fill('Browser quote');
     await owner.locator('#panel-page [data-result]').first().waitFor(timeout);
     await owner.keyboard.press('Escape');
@@ -541,6 +583,10 @@ workflows: try {
     await owner.waitForFunction(()=>document.documentElement.dataset.theme==='light',{},timeout);
     await owner.locator('.rail [data-do=chat]').click();
 
+    await owner.locator('[data-do=new-channel]').first().click();
+    await owner.locator('#channel-name-rules').getByText(/Start with a letter or number/).waitFor(timeout);
+    await owner.mouse.click(10,10);
+    await owner.locator('#dialog').waitFor({state:'hidden',...timeout});
     await owner.locator('[data-do=new-channel]').first().click();
     await owner.getByLabel('Channel name').fill('browser-lab');
     await owner.getByLabel('Topic').fill('Created by the browser test');
@@ -647,7 +693,7 @@ workflows: try {
     await editor(owner).fill('Queued while offline');
     assert.match(await editor(owner).textContent(),/Queued while offline/);
     await openRole(owner,'Send message').click();
-    await owner.getByText(/Message queued/).waitFor(timeout);
+    await owner.locator('#pending-timeline').getByText('Waiting for connection').waitFor(timeout);
     await owner.context().setOffline(false);
     await message(member,'Queued while offline');
     assert.equal(await member.locator('#timeline .message-body').getByText('Queued while offline',{exact:true}).count(),1);
@@ -717,7 +763,22 @@ workflows: try {
         const avatar=document.querySelector('#channel-badge .avatar').getBoundingClientRect();
         return badge.x===avatar.x && badge.y===avatar.y && badge.width===avatar.width && badge.height===avatar.height;
     }),true);
-    await openRole(mobile,'Start call').waitFor({state:videocalls?'visible':'hidden',...timeout});
+    await openRole(mobile,'Start call').waitFor(timeout);
+    const mobileWorkspace=await json(owner,endpoint+'/workspace',{name:'Mobile preview'});
+    await mobile.reload();
+    await mobile.locator('#mobile-sidebar').click();
+    await mobile.locator('#workspace-toggle').click();
+    await mobile.locator('#workspace-menu').getByRole('button',{name:/Mobile preview/}).click();
+    await mobile.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
+    assert.equal((await json(mobile,`/w/${mobileWorkspace.id}/state`)).workspaces.find(row=>row.id===mobileWorkspace.id).name,'Mobile preview');
+    await mobile.locator('#mobile-sidebar').click();
+    await mobile.locator('#workspace-toggle').click();
+    await mobile.locator(`#workspace-menu [data-switch="${ws}"]`).click();
+    await mobile.locator(`#workspace-menu [data-switch="${ws}"][aria-current=true]`).waitFor({state:'attached',...timeout});
+    await mobile.locator('#mobile-sidebar').click();
+    await mobile.locator('#workspace-sidebar').waitFor(timeout);
+    await mobile.touchscreen.tap(317,120);
+    await mobile.locator('#workspace-sidebar').waitFor({state:'hidden',...timeout});
     if (process.env.CHAT_SCREENSHOTS) await mobile.screenshot({path:'build/chat-mobile-dm.png'});
     const convert=owner.getByRole('button',{name:'Convert to private channel',exact:true});
     if (!await convert.isVisible()) await openRole(owner,'Browser Member, Browser Third').click();

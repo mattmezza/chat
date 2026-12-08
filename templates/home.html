@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=18"></script>
+<script type="module" src="/assets/chat/app.js?v=19"></script>
 {{{reload}}}
 </head>
 <body>
@@ -61,7 +61,6 @@
 <main class="body-grid" id="body-grid">
     <nav class="rail" aria-label="Workspace navigation">
         <button class="rail-workspace" id="rail-workspace" title="Switch workspace" @click.stop="workspace=!workspace" :aria-expanded="workspace ? 'true' : 'false'">·</button>
-        <div class="pop-menu workspace-menu" id="workspace-menu" x-cloak x-show="workspace" @click.outside="workspace=false" @click="workspace=false"></div>
         <div class="rail-rule"></div>
         <button class="rail-button active" type="button" data-do="chat" title="Home"><i class="icon i-house" aria-hidden="true"></i><span>Home</span></button>
         <button class="rail-button" type="button" data-do="dms" title="Direct messages"><i class="icon i-messages-square" aria-hidden="true"></i><span>DMs</span></button>
@@ -107,7 +106,7 @@
             <div id="channel-preview"></div>
             <div id="channel-resources"></div>
             <div id="call-banner" class="call-banner" hidden><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button data-do="join-call">Join call</button></div>
-            <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
+            <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div><div class="pending-timeline" id="pending-timeline" aria-live="polite"></div></div>
             <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>
             <div class="conversation-notice" id="archived-notice" hidden>This channel is archived. Use conversation details to restore it.</div>
             <div class="composer-area" id="composer-area">
@@ -139,7 +138,6 @@
             </div>
         </section>
         <section class="panel-page" id="panel-page" hidden></section>
-        <div class="page-progress" id="page-progress" role="status" hidden><div class="loading-status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading…</span></div></div>
     </section>
     <aside class="drawer" id="drawer" aria-label="Channel details">
         <div class="panel-resizer" data-resize="drawer" role="separator" tabindex="0" aria-label="Resize details panel" aria-orientation="vertical" aria-controls="drawer"></div>
@@ -147,7 +145,10 @@
         <div class="drawer-scroll" id="drawer-body"></div>
     </aside>
 </main>
+<button type="button" class="side-dismiss" data-do="dismiss-side" aria-label="Close side panel" tabindex="-1"></button>
+<div class="pop-menu workspace-menu" id="workspace-menu" x-cloak x-show="workspace" @click.outside="workspace=false" @click="workspace=false"></div>
 </div>
+<div class="page-progress" id="page-progress" role="status" tabindex="-1" hidden><div class="loading-status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading…</span></div></div>
 <dialog id="dialog" class="dialog"><div id="dialog-body"></div></dialog>
 <dialog id="meeting" class="meeting" aria-labelledby="meeting-title"><div id="meeting-body"></div></dialog>
 <section class="meeting-mini" id="meeting-mini" aria-label="Active call" hidden>
@@ -178,6 +179,7 @@
             <div class="meeting-chat-messages">
                 <p class="meeting-chat-empty" role="status">Loading call chat…</p>
                 <div class="meeting-chat-feed"></div>
+                <div class="pending-timeline meeting-chat-pending" aria-live="polite"></div>
             </div>
             <form class="meeting-chat-form">
                 <label class="sr-only" for="meeting-chat-input">Message to call</label>
@@ -314,6 +316,7 @@
 </template>
 <template id="template-thread">
     <div id="thread-timeline"></div>
+    <div class="pending-timeline" id="thread-pending" aria-live="polite"></div>
     <section class="scheduled-inline" id="thread-scheduled" aria-label="Scheduled replies" hidden></section>
     <form class="composer thread-compose" id="thread-form">
         {{>composer_format}}
@@ -329,6 +332,25 @@
             </div>
         </div>
     </form>
+</template>
+<template id="template-pending-message">
+    <article class="message pending-message">
+        <div data-pending-avatar></div>
+        <div class="message-content">
+            <div class="message-byline"><b data-pending-author></b><small class="pending-status" data-pending-status></small></div>
+            <p class="pending-quote" data-pending-quote hidden></p>
+            <div class="message-body pending-body" data-pending-body></div>
+            <div class="pending-actions" hidden>
+                <span data-pending-error></span>
+                <button type="button" class="secondary" data-do="retry-message">Retry</button>
+                <button type="button" class="secondary" data-do="discard-message">Discard</button>
+            </div>
+        </div>
+    </article>
+</template>
+<template id="template-calls-unavailable">
+    <p>Ask a workspace administrator to connect a Videocalls server to enable voice and video calls.</p>
+    <a class="secondary" href="https://supersimple.chat/docs/calls/" target="_blank" rel="noopener">View call setup</a>
 </template>
 <template id="template-loading">
     <div class="loading-status" data-pending-placeholder role="status"><span class="loading-spinner" aria-hidden="true"></span><span data-loading-label>Loading…</span></div>

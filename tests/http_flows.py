@@ -246,6 +246,29 @@ def run(base, database):
     assert owner.call(f"/w/{second}/state")["me"]["digest_timezone"]=="Europe/Zurich"
     assert not owner.call(endpoint+"/state")["me"]["notify"]
     member.call(f"/w/{second}/account/appearance",{"theme":"dark","font":"geist"},code=403)
+    other = f"/w/{second}"
+    owner_id = root["me"]["id"]
+    alias = {"first_name":"Alternate","last_name":"Owner","display_name":"Workshop","job_title":"Builder"}
+    owner.call(other+"/account/profile",alias)
+    owner.call(other+"/account/presence",{"presence":"busy"})
+    owner.call(other+"/account/home",{"unread_only":True})
+    owner.call(other+"/account/navigation",{"rail_labels":False})
+    other_now = int(time.time())
+    owner.call(other+"/account/status",{"status":"Focus","emoji":"🎧","until":other_now+600,"snooze":True})
+    original, scoped = owner.call(endpoint+"/state")["me"], owner.call(other+"/state")["me"]
+    assert (original["name"], original["presence"], original["snoozed_until"]) == ("Owner One","automatic",0)
+    assert (scoped["name"], scoped["presence"], scoped["snoozed_until"]) == ("Alternate Owner","busy",other_now+600)
+    assert (scoped["unread_only"], scoped["rail_labels"]) == (1,0)
+    assert b"Alternate Owner" in owner.call(other+f"/profiles/{owner_id}")
+    assert b"Alternate Owner" not in owner.call(endpoint+f"/profiles/{owner_id}")
+    other_channel = owner.call(other+"/state")["channels"][0]["id"]
+    other_chat = other+f"/c/{other_channel}"
+    other_body = {"body":"Scoped author test","nonce":"scoped-own-message"}
+    assert owner.call(other_chat+"/messages/send",other_body)==owner.call(other_chat+"/messages/send",other_body)
+    other_timeline = owner.call(other_chat+"/timeline")
+    assert b"Alternate Owner" in other_timeline and b'data-message-nonce="scoped-own-message"' in other_timeline
+    assert owner.call(other+"/insights/search?q=from:Workshop")["messages"][0]["author"]=="Alternate Owner"
+    assert b"Workshop" in owner.call(other_chat+"/mentions?q=Work")
 
     with sqlite3.connect(database) as conn:
         conn.executemany("INSERT INTO channels(workspace_id,name,kind) VALUES(?,?,'public')",
@@ -400,6 +423,13 @@ def run(base, database):
     member.call("/profile/avatar",png,mime="image/png")
     assert owner.call(f"/avatars/{mid}")==png
     member.call("/profile/avatar",b'<svg xmlns="http://www.w3.org/2000/svg"/>',mime="image/svg+xml",code=422)
+    owner.call(other+"/profile/avatar",png,mime="image/png")
+    assert owner.call(other+f"/avatars/{owner_id}")==png
+    assert f"{other}/avatars/{owner_id}?v=".encode() in owner.call(other+"/state?fragment=1")
+    owner.call(endpoint+f"/avatars/{owner_id}",code=404)
+    member.call(other+f"/avatars/{owner_id}",code=403)
+    owner.call(other+"/account/avatar-remove",{})
+    owner.call(other+f"/avatars/{owner_id}",code=404)
 
     owner.call(chat+"/details/add",{"user":mid})
     guest.call("/account/presence",{"presence":"online"})

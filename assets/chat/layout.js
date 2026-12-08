@@ -1,9 +1,8 @@
-export function resizePanels(grid, local) {
+export function resizePanels(grid, local, scope) {
   const limits = { sidebar: [168, 540], drawer: [208, 560] };
   const key = (name) => `chat-panel-width-${name}`;
+  const scopedKey = (name) => key(name) + "-" + scope();
   const handles = [...grid.querySelectorAll("[data-resize]")];
-  const saved = Object.fromEntries(handles.map(({ dataset: { resize } }) =>
-    [resize, Number(local.get(key(resize)))]));
   const current = {};
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
@@ -25,7 +24,8 @@ export function resizePanels(grid, local) {
       const range = bounds[panel];
       range[0] = Math.max(0, Math.min(range[0], range[1]));
       range[1] = Math.max(range[0], range[1]);
-      current[panel] = clamp(saved[panel] || defaults[panel], ...range);
+      const saved = Number(local.get(scopedKey(panel), local.get(key(panel))));
+      current[panel] = clamp(saved || defaults[panel], ...range);
     }
     if (desktop && drawerOpen) {
       const first = name === "drawer" ? "sidebar" : "drawer";
@@ -48,8 +48,7 @@ export function resizePanels(grid, local) {
   }
 
   function remember(name) {
-    saved[name] = current[name];
-    local.set(key(name), String(saved[name]));
+    local.set(scopedKey(name), String(current[name]));
   }
 
   for (const handle of handles) {

@@ -4,7 +4,7 @@ export function createPanels(ui) {
   const {
     $, api, fragment, template, toast, popup, openDialog, bindForm, confirmAction,
     showPanel, selectChannel, switchWorkspace, refresh, loadDetails, loadingPlaceholder, pageProgress, buttonPending,
-    workspacePath, path, getState, getChannel, viewVersion, local, queued, queueKey, applyPreferences, setViewUrl, jumpToActivity, modalForm, fillProfileTime,
+    workspacePath, path, getState, getChannel, viewVersion, queued, discardJob, applyPreferences, setViewUrl, jumpToActivity, modalForm, fillProfileTime,
   } = ui;
   const panel = $("#panel-page");
   const dialog = $("#dialog");
@@ -16,6 +16,9 @@ export function createPanels(ui) {
   const url = (route, params) => route + "?" + new URLSearchParams({ fragment: "1", ...params });
   const insights = (name, params, base = workspacePath()) => url(base + "/insights/" + name, params);
   let pageRequest, dialogRequest;
+  dialog.addEventListener("close", () => {
+    if (!dialog.open && dialogRequest?.fromDialog) dialogRequest.abort();
+  });
 
   async function page(nav, route, options) {
     pageRequest?.abort();
@@ -41,6 +44,7 @@ export function createPanels(ui) {
   async function dialogView(name, args = {}, submit) {
     dialogRequest?.abort();
     const current = new AbortController();
+    current.fromDialog = dialog.open;
     dialogRequest = current;
     const version = viewVersion();
     const pending = dialog.open ? document.activeElement?.closest("button") : null;
@@ -569,7 +573,7 @@ export function createPanels(ui) {
       }
       if ("avatarUpload" in field.dataset && field.files[0]) {
         try {
-          await api("/profile/avatar", field.files[0]);
+          await api(workspacePath() + "/profile/avatar", field.files[0]);
           await refresh();
           await preferences(tab, { history: false });
         } catch (reason) { error(reason); }
@@ -594,14 +598,15 @@ export function createPanels(ui) {
       finally { if (submit) submit.disabled = false; }
     };
     const outbox = $("[data-outbox]", panel);
-    if (outbox && queued().length) {
+    const workspaceJobs = outbox ? queued().filter((job) => job.workspace === getState().workspace && !job.sent) : [];
+    if (workspaceJobs.length) {
       const layout = template("outbox");
-      for (const job of queued()) {
+      for (const job of workspaceJobs) {
         const row = template("outbox-row");
         $("[data-job-text]", row).textContent = job.message.body.slice(0, 100) + (job.failed ? " · Needs attention" : "");
         $("[data-copy-job]", row).onclick = () => navigator.clipboard.writeText(job.message.body).then(() => toast("Message copied."), error);
         $("[data-drop-job]", row).onclick = (event) => {
-          local.set(queueKey(), JSON.stringify(queued().filter((item) => item.message.nonce !== job.message.nonce)));
+          discardJob(job.message.nonce);
           event.currentTarget.closest("p").remove();
         };
         $(".data-box", layout).append(row);

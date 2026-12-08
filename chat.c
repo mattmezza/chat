@@ -266,18 +266,19 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "coalesce((SELECT max(x.created) FROM messages x WHERE x.channel_id=c.id),c.created) activity_at,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
             "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT " CHAT_USER_NAME("u2","?13") " person FROM channel_members x "
-            "JOIN users u2 ON u2.id=x.user_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
+            "JOIN workspace_people u2 ON u2.id=x.user_id AND u2.workspace_id=c.workspace_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
             "ORDER BY x.user_id LIMIT 8)), 'Group message') WHEN c.kind='dm' THEN "
-            "coalesce(" CHAT_USER_NAME("u","?13") ",'Direct message') ELSE c.name END AS name,"
-            "CASE WHEN u.display_name<>'' AND u.display_name<>u.name "
-            "THEN CASE WHEN ?13 THEN u.name ELSE '@'||u.display_name END ELSE '' END alternate_name,"
+            "coalesce(" CHAT_SCOPED_NAME("u","up","?13") ",'Direct message') ELSE c.name END AS name,"
+            "CASE WHEN coalesce(up.display_name,u.display_name)<>'' AND coalesce(up.display_name,u.display_name)<>coalesce(up.name,u.name) "
+            "THEN CASE WHEN ?13 THEN coalesce(up.name,u.name) ELSE '@'||coalesce(up.display_name,u.display_name) END ELSE '' END alternate_name,"
             "(c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%')) group_dm,"
-            "coalesce(u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
-            "u.presence,u.id avatar_user,u.avatar_version,coalesce(nullif(p.timezone,''),u.timezone) timezone,"
-            "u.status_text,u.status_emoji,u.status_until,"
+            "coalesce(up.initials,u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
+            "coalesce(up.presence,u.presence) presence,u.id avatar_user,c.workspace_id profile_ws,coalesce(up.avatar_version,u.avatar_version) avatar_version,coalesce(nullif(p.timezone,''),u.timezone) timezone,"
+            "coalesce(up.status_text,u.status_text) status_text,coalesce(up.status_emoji,u.status_emoji) status_emoji,"
+            "CASE WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
             "THEN (SELECT json_group_array(json_object('name',name,'zone',timezone)) FROM (SELECT " CHAT_USER_NAME("u2","?13") " name,"
-            "coalesce(nullif(p2.timezone,''),u2.timezone) timezone FROM channel_members x JOIN users u2 ON u2.id=x.user_id "
+            "coalesce(nullif(p2.timezone,''),u2.timezone) timezone FROM channel_members x JOIN workspace_people u2 ON u2.id=x.user_id AND u2.workspace_id=c.workspace_id "
             "LEFT JOIN user_preferences p2 ON p2.workspace_id=c.workspace_id AND p2.user_id=u2.id "
             "WHERE x.channel_id=c.id AND x.user_id<>cm.user_id AND coalesce(nullif(p2.timezone,''),u2.timezone)<>'' "
             "ORDER BY x.user_id LIMIT 8)) ELSE '[]' END recipient_times,"
@@ -291,7 +292,8 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "LEFT JOIN channel_members other ON c.kind='dm' AND other.channel_id=c.id AND "
             "other.user_id=(SELECT min(o.user_id) FROM channel_members o WHERE o.channel_id=c.id AND "
             "o.user_id<>?5) "
-            "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN members m2 ON m2.workspace_id=c.workspace_id "
+            "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN workspace_profiles up ON up.workspace_id=c.workspace_id AND up.user_id=u.id "
+            "LEFT JOIN members m2 ON m2.workspace_id=c.workspace_id "
             "AND m2.user_id=u.id LEFT JOIN user_preferences p ON p.workspace_id=c.workspace_id AND p.user_id=u.id "
             "WHERE c.workspace_id=?6 AND c.id>?7 AND (?8=0 OR c.id=?9) AND "
             "(?10<>0 OR (c.archived IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id "
@@ -314,6 +316,11 @@ static uint64_t change_text(uint64_t stamp, const char *text)
     return change_number(stamp,0);
 }
 
+static Id profile_version(const Context *c)
+{
+    return number(c->db,"SELECT version FROM workspace_profile_versions WHERE workspace_id=?","i",c->workspace);
+}
+
 static bool workspace_stamp(const Context *c, char out[17])
 {
     sqlite3_stmt *s=sql(c->db,
@@ -325,6 +332,7 @@ static bool workspace_stamp(const Context *c, char out[17])
         "ii",c->actor->id,c->workspace);
     if (!s) return false;
     uint64_t stamp=change_text(UINT64_C(14695981039346656037),c->role);
+    stamp=change_number(stamp,profile_version(c));
     int status;
     while ((status=sqlite3_step(s))==SQLITE_ROW) {
         for (int i=0;i<5;i++) stamp=change_number(stamp,sqlite3_column_int64(s,i));
@@ -421,6 +429,7 @@ bare_response *state_view(bare_request *r)
     if (!page_only) {
         add(out, "me", account_profile(c.db,a,preference_workspace(&c)));
         add_int(out, "activity_unread", activity_count(c.db,a));
+        add_int(out,"profile_version",profile_version(&c));
         add_int(out, "demo", c.actor->demo);
         const app_state *app=bare_request_app_context(r);
         add(out,"calls",json_object_new_boolean(app->call_control!=NULL));
@@ -503,16 +512,17 @@ bare_response *state_view(bare_request *r)
 
 static const char *const projection =
     "SELECT "
-    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,coalesce(m.original_author,"
-    "CASE WHEN ?1 THEN nullif(u.display_name,'') END,u.name,'Former "
-    "teammate') name,"
-    "coalesce(u.initials,'?') initials,coalesce(u.color,'lavender') color,u.id avatar_user,u.avatar_version,"
-    "u.status_emoji,u.status_text,u.status_until,EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,"
+    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,"
+    "CASE WHEN m.user_id=?2 THEN m.nonce END nonce,coalesce(m.original_author,"
+    CHAT_SCOPED_NAME("u","up","?1") ",'Former teammate') name,"
+    "coalesce(up.initials,u.initials,'?') initials,coalesce(u.color,'lavender') color,u.id avatar_user,coalesce(up.avatar_version,u.avatar_version) avatar_version,up.workspace_id profile_ws,"
+    "coalesce(up.status_emoji,u.status_emoji) status_emoji,coalesce(up.status_text,u.status_text) status_text,"
+    "CASE WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,"
     "EXISTS(SELECT 1 FROM members wm WHERE wm.user_id=u.id AND wm.workspace_id="
     "(SELECT workspace_id FROM channels WHERE id=m.channel_id)) workspace_member,"
     "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
     "CASE WHEN q.channel_id=m.channel_id THEN substr(q.body,1,512) ELSE '' END quote_body,"
-    "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author," CHAT_USER_NAME("qu","?1") ",'Former teammate') ELSE '' "
+    "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author," CHAT_SCOPED_NAME("qu","qp","?1") ",'Former teammate') ELSE '' "
     "END quote_name,"
     "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id) replies,"
     "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?2) saved,"
@@ -521,8 +531,12 @@ static const char *const projection =
     "(SELECT archived IS NULL FROM channels WHERE id=m.channel_id) pinnable,"
     "(SELECT kind='dm' FROM channels WHERE id=m.channel_id) direct,"
     "cr.id call_room,cr.ready call_ready,cr.ended call_ended "
-    "FROM messages m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN messages q ON q.id=m.quote_id "
-    "LEFT JOIN users qu ON qu.id=q.user_id LEFT JOIN rooms cr ON cr.message_id=m.id ";
+    "FROM messages m JOIN channels scope ON scope.id=m.channel_id LEFT JOIN users u ON u.id=m.user_id "
+    "LEFT JOIN workspace_profiles up ON up.workspace_id=scope.workspace_id AND up.user_id=m.user_id "
+    "LEFT JOIN messages q ON q.id=m.quote_id "
+    "LEFT JOIN users qu ON qu.id=q.user_id "
+    "LEFT JOIN workspace_profiles qp ON qp.workspace_id=scope.workspace_id AND qp.user_id=q.user_id "
+    "LEFT JOIN rooms cr ON cr.message_id=m.id ";
 
 static void call_card(Buffer *b, Json *message, const Context *c, bool joined)
 {
@@ -581,7 +595,13 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     bool system = conversion || recording;
     buf(b, "<article class=\"message group%s\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"",system?" system-message":"",id,id);
     escape(b, who);
-    buf(b, "\" data-mine=\"%d\">", val(m, "user_id") == c->actor->id);
+    buf(b, "\" data-mine=\"%d\"", val(m, "user_id") == c->actor->id);
+    if (*str(m,"nonce")) {
+        buf(b," data-message-nonce=\"");
+        escape(b,str(m,"nonce"));
+        buf(b,"\"");
+    }
+    buf(b,">");
     Id author = val(m, "user_id");
     bool contact = !system && author && flag(m,"workspace_member");
     if (contact) {

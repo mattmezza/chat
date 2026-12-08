@@ -1166,7 +1166,10 @@ bare_response *view_dialog(bare_request *r)
     Json *record = NULL;
     Buffer b = {0};
     int status = 200;
-    const char *slug = "data-focus required maxlength=\"80\" pattern=\"[a-z0-9][a-z0-9_\\-]*\"";
+    const char *slug = "data-focus required maxlength=\"80\" pattern=\"[a-z0-9][a-z0-9_\\-]*\" "
+        "aria-describedby=\"channel-name-rules\" title=\"Use lowercase letters, numbers, hyphens, or underscores. Start with a letter or number.\"";
+    const char *slug_help = "<p class=\"setting-note\" id=\"channel-name-rules\">Use up to 80 lowercase letters, numbers, hyphens, or underscores. "
+        "Start with a letter or number. For example, <code>product-design</code>.</p>";
     if (!strcmp(view, "search")) {
         dialog_head(&b, "Search workspace", NULL);
         buf(&b, "<div class=\"dialog-search\">");
@@ -1178,7 +1181,7 @@ bare_response *view_dialog(bare_request *r)
         field(&b, "name", "Workspace name", "", "data-focus maxlength=\"80\" required");
         dialog_submit(&b, "Create workspace");
     } else if (!strcmp(view, "preferences")) {
-        record = one(c.db, "SELECT name FROM users WHERE id=?", c.actor->id);
+        record = account_profile(c.db,c.actor->id,c.workspace);
         dialog_form(&b, "Preferences");
         field(&b, "name", "Display name", str(record, "name"), "data-focus required maxlength=\"80\"");
         buf(&b, "<label>Appearance<select name=\"theme\">");
@@ -1285,10 +1288,12 @@ bare_response *view_dialog(bare_request *r)
             dialog_form(&b, "Convert to a private channel");
             buf(&b, "<p>Everyone in this conversation will keep access. Anyone added to the channel can read its previous messages and files.</p>");
             field(&b, "name", "Channel name", "", slug);
+            buf(&b,"%s",slug_help);
             dialog_submit(&b, "Convert to private channel");
         } else if ((create && !guest) || (edit && manage)) {
             dialog_form(&b, edit ? "Edit channel" : "Create a channel");
             field(&b, "name", "Channel name", str(record, "name"), slug);
+            buf(&b,"%s",slug_help);
             field(&b, "topic", "Topic", str(record, "topic"), "maxlength=\"300\" placeholder=\"What is this channel about?\"");
             if (create) buf(&b, "<label class=\"checkbox\"><input type=\"checkbox\" name=\"private\"> Private channel</label>");
             dialog_submit(&b, edit ? "Save changes" : "Create channel");

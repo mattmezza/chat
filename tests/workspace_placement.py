@@ -58,6 +58,10 @@ def run(folder):
         assert b"Other workspace private marker" in owner.call(other_chat + "/timeline")
 
     subprocess.run([app, "migrate", "apply"], env=env, check=True, stdout=subprocess.DEVNULL)
+    with sqlite3.connect(env["BARE_DB"]) as db:
+        db.execute("INSERT INTO workspace_profiles(workspace_id,user_id,display_name) "
+                   "SELECT workspace_id,user_id,CASE workspace_id WHEN ? THEN 'Scoped owner' ELSE 'Other owner' END "
+                   "FROM members WHERE role='owner'", (original["id"],))
     snapshot = [app, "workspace", "snapshot"]
     key = original["url_key"]
     failed = subprocess.run(snapshot + ["0000000000", destination], env=env, capture_output=True)
@@ -70,6 +74,7 @@ def run(folder):
 
     with sqlite3.connect(destination) as db:
         assert db.execute("SELECT id FROM workspaces").fetchall() == [(original["id"],)]
+        assert db.execute("SELECT display_name FROM workspace_profiles").fetchall() == [("Scoped owner",)]
         assert db.execute("SELECT name,password,issuer,email FROM users WHERE id=?", (former_id,)).fetchone()[:3] == (
             "Former Writer", None, None)
         assert db.execute("SELECT 1 FROM users WHERE email IN ('other@example.test','former@example.test')").fetchone() is None
@@ -84,6 +89,8 @@ def run(folder):
     with sqlite3.connect(env["BARE_DB"]) as db:
         assert db.execute("SELECT count(*) FROM workspaces").fetchone() == (2,)
         assert db.execute("SELECT count(*) FROM files").fetchone() == (2,)
+    with sqlite3.connect(remainder) as db:
+        assert db.execute("SELECT display_name FROM workspace_profiles").fetchall() == [("Other owner",)]
     assert b"Other workspace private marker" not in destination.read_bytes()
     env.update(BARE_DB=str(destination), CHAT_WORKSPACE_KEY=key)
     inventory = subprocess.check_output([app, "workspace", "objects"], env=env, text=True).splitlines()

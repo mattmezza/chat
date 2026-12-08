@@ -157,7 +157,7 @@ bare_response *scheduled_list(bare_request *r)
     Buffer statement={0};
     buf(&statement,"SELECT s.id,s.channel_id,s.thread_id,s.due,s.state,s.generation,%s,"
         "CASE WHEN ch.kind='dm' THEN coalesce((SELECT group_concat(name,', ') FROM (SELECT " CHAT_USER_NAME("u","?5") " name FROM channel_members cm "
-        "JOIN users u ON u.id=cm.user_id WHERE cm.channel_id=ch.id AND cm.user_id<>s.user_id ORDER BY u.id LIMIT 8)),"
+        "JOIN workspace_people u ON u.id=cm.user_id AND u.workspace_id=ch.workspace_id WHERE cm.channel_id=ch.id AND cm.user_id<>s.user_id ORDER BY u.id LIMIT 8)),"
         "'Direct message') ELSE '#'||ch.name END channel "
         "FROM scheduled_messages s JOIN channels ch ON ch.id=s.channel_id "
         "WHERE ch.workspace_id=?1 AND s.user_id=?2 AND s.state<>'sent' AND "

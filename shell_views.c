@@ -17,9 +17,12 @@ void view_avatar(Buffer *b, Json *person, const char *presence)
     const char *initials = str(person, "initials");
     Id avatar_user = val(person,"avatar_user") ? val(person,"avatar_user") : val(person,"id");
     Id version = val(person,"avatar_version");
-    if (avatar_user && version)
-        buf(b, "<img src=\"/avatars/%lld?v=%lld\" alt=\"\" loading=\"lazy\">", avatar_user, version);
-    else escape(b, *initials ? initials : "?");
+    if (avatar_user && version) {
+        Id workspace = val(person,"profile_ws");
+        buf(b,"<img src=\"");
+        if (workspace) buf(b,"/w/%lld",workspace);
+        buf(b,"/avatars/%lld?v=%lld\" alt=\"\" loading=\"lazy\">",avatar_user,version);
+    } else escape(b, *initials ? initials : "?");
     buf(b, "</span>");
     if (presence)
         buf(b, "<span class=\"presence-indicator %s\" title=\"%s\" aria-label=\"%s\" role=\"img\"></span>",

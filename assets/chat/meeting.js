@@ -2,12 +2,22 @@ import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-v0
 
 export function createMeeting(ui) {
   const { api, path, upload, toast, esc, avatar, getState, refresh, template,
-    fragment, prepareTimeline, openThread, nonce } = ui;
+    fragment, prepareTimeline, openThread, nonce, enqueueMessage, renderOutbox } = ui;
   const modal = document.querySelector("#meeting");
   const root = document.querySelector("#meeting-body");
   const mini = document.querySelector("#meeting-mini");
   const $ = (name) => root.querySelector(name);
   let call = null;
+
+  function pendingChat() {
+    if (!call || call.minimized || call.sidebar !== "chat") return;
+    renderOutbox($(".meeting-chat-pending"), $(".meeting-chat-feed"), call.ws, call.channel, call.thread);
+  }
+  window.addEventListener("chat-outbox",pendingChat);
+  window.addEventListener("chat-outbox-delivered", ({ detail: job }) => {
+    if (call && call.ws === job.workspace && call.channel === job.channel && call.thread === job.message.thread)
+      loadChat(call, true);
+  });
 
   function label(name, text, i, active) {
     const element = $(`[data-call="${name}"]`);
@@ -81,7 +91,10 @@ export function createMeeting(ui) {
       $(`.meeting-${type}`).hidden = !visible;
       $(`.meeting-actions [data-call=${type}]`).setAttribute("aria-expanded", String(visible));
     }
-    if (current.sidebar === "chat") loadChat(current);
+    if (current.sidebar === "chat") {
+      pendingChat();
+      loadChat(current);
+    }
     if (current.sidebar === "devices") devices(current).catch((error) => notice(error.message));
     reportTiles(current);
   }
@@ -109,6 +122,7 @@ export function createMeeting(ui) {
       const feed = $(".meeting-chat-feed");
       feed.replaceChildren(...replies);
       prepareTimeline(feed);
+      pendingChat();
       current.chatRevision = requestedRevision ?? -1;
       if (live || force) list.scrollTop = list.scrollHeight;
     } catch (reason) {
@@ -123,19 +137,18 @@ export function createMeeting(ui) {
   }
   function installChat(current) {
     const form = $(".meeting-chat-form"), input = form.elements.body;
-    form.addEventListener("submit", async (event) => {
+    form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const body = input.value.trim(), send = form.querySelector("button");
-      if (!body || send.disabled || !current.thread) return;
-      send.disabled = true;
+      const body = input.value.trim();
+      if (!body || !current.thread) return;
       try {
-        await api(path(current.channel, current.ws) + "/messages/send", { body, thread: current.thread, nonce: nonce() });
-        if (input.value.trim() === body) input.value = "";
-        loadChat(current, true);
+        enqueueMessage({ body, thread: current.thread, nonce: nonce() }, "",
+          { channel: current.channel, workspace: current.ws }, current.profile);
+        input.value = "";
+        const list = $(".meeting-chat-messages");
+        list.scrollTop = list.scrollHeight;
       } catch (error) {
         notice(error.message);
-      } finally {
-        send.disabled = false;
       }
     });
     input.addEventListener("keydown", (event) => {
@@ -177,6 +190,7 @@ export function createMeeting(ui) {
       room: roomId,
       channel,
       ws,
+      profile: state.data.me,
       origin: path(channel, ws) + "/meeting/",
       mode,
       title: conversation ? (conversation.kind === "dm" ? "" : "#") + conversation.name : "Call",
@@ -876,6 +890,14 @@ export function createMeeting(ui) {
     }
   };
   modal.addEventListener("click", control);
+  let backdropPointer;
+  modal.addEventListener("pointerdown", (event) => {
+    backdropPointer = event.target === modal;
+  });
+  modal.addEventListener("click", (event) => {
+    if (backdropPointer && event.target === modal && call) minimize(call);
+    backdropPointer = false;
+  });
   mini.addEventListener("click", control);
   modal.addEventListener("cancel", (event) => {
     event.preventDefault();

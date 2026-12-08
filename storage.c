@@ -250,11 +250,16 @@ bare_status storage_migrate(app_state *app)
     if (app->storage!=2) return BARE_INVALID;
     sqlite3 *db=chat_db(app);
     if (!db) return BARE_IO;
-    Id attachments=0, avatars=0, icons=0;
+    Id attachments=0, avatars=0, workspace_avatars=0, icons=0;
     bare_status result=migrate_objects(app,db,
         "SELECT id,object_key,storage,size,data FROM files WHERE storage<>2 AND id>? ORDER BY id LIMIT 1",
         "UPDATE files SET data=X'',object_key=?,storage=2 WHERE id=? AND storage=? AND coalesce(object_key,'') IS ?",
         &attachments);
+    if (result==BARE_OK) result=migrate_objects(app,db,
+        "SELECT rowid,avatar_key,avatar_storage,avatar_bytes,NULL FROM workspace_profiles "
+        "WHERE avatar_storage=1 AND avatar_key<>'' AND rowid>? ORDER BY rowid LIMIT 1",
+        "UPDATE workspace_profiles SET avatar_key=?,avatar_storage=2 WHERE rowid=? AND avatar_storage=? AND avatar_key IS ?",
+        &workspace_avatars);
     if (result==BARE_OK) result=migrate_objects(app,db,
         "SELECT id,avatar_key,avatar_storage,avatar_bytes,NULL FROM users "
         "WHERE avatar_storage=1 AND avatar_key<>'' AND id>? ORDER BY id LIMIT 1",
@@ -268,6 +273,7 @@ bare_status storage_migrate(app_state *app)
     sqlite3_close(db);
     printf("Migrated %lld attachment(s) to S3.\n",attachments);
     printf("Migrated %lld avatar(s) to S3.\n",avatars);
+    printf("Migrated %lld workspace avatar(s) to S3.\n",workspace_avatars);
     printf("Migrated %lld workspace icon(s) to S3.\n",icons);
     return result;
 }

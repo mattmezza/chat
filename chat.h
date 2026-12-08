@@ -93,6 +93,9 @@ const char *person_name(Json *, bool);
 const char *person_alternate(Json *, bool);
 #define CHAT_USER_NAME(alias, preference) \
     "coalesce(CASE WHEN " preference " THEN nullif(" alias ".display_name,'') END," alias ".name)"
+#define CHAT_SCOPED_NAME(user, profile, preference) \
+    "coalesce(CASE WHEN " preference " THEN nullif(coalesce(" profile ".display_name," user ".display_name),'') END," \
+    profile ".name," user ".name)"
 void workspace_url_key(sqlite3 *, Id, char [11]);
 bool channel_access(sqlite3 *, Id, Id, Id *, const char **);
 bool channel_joined(sqlite3 *, Id, Id);
@@ -125,6 +128,8 @@ Json *push_activity_rows(sqlite3 *, Id, Id, Id);
 #define CHAT_PUSH_ACTIVITY_ALLOWED(clock) \
     "coalesce(p.push,1)=1 AND coalesce(p.notify,'mentions')<>'nothing' " \
     "AND (a.reason>1 OR p.notify='all') AND coalesce(p.paused_until,0)<=" clock " " \
+    "AND (coalesce(recipient.status_snooze,recipient_user.status_snooze,0)=0 OR " \
+    "coalesce(CASE WHEN recipient.status_text IS NULL THEN recipient_user.status_until ELSE recipient.status_until END,0)<=" clock ") " \
     "AND a.created<=" clock "-15 AND a.created>" clock "-86400"
 bare_response *bot_channels(bare_request *);
 bare_response *bot_messages(bare_request *);

@@ -261,6 +261,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         sqlite3 *db=chat_db(state);
         Id migrated=number(db,"SELECT NOT (EXISTS(SELECT 1 FROM files WHERE storage<>2) OR "
             "EXISTS(SELECT 1 FROM users WHERE avatar_key<>'' AND avatar_storage<>2) OR "
+            "EXISTS(SELECT 1 FROM workspace_profiles WHERE avatar_key<>'' AND avatar_storage<>2) OR "
             "EXISTS(SELECT 1 FROM workspaces WHERE icon_key<>'' AND icon_storage<>2))","");
         sqlite3_close(db);
         if (!migrated) {

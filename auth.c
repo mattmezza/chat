@@ -401,9 +401,10 @@ bare_response *login_page(bare_request *r)
             notice="Password reset by email is unavailable. Contact your workspace administrator.";
             unavailable=true;
         }
-    } else if (!strcmp(view,"invite")) {
-        title="Use an invitation."; summary="Paste the invitation link or code shared by your workspace admin.";
-        intent="use-invite"; action="Open invitation";
+    } else if (!strcmp(view,"invite") || !strcmp(view,"signup")) {
+        title="Join a workspace.";
+        summary="Paste the invitation link, code, or signup link shared by your workspace admin.";
+        intent="use-invite"; action="Continue";
     } else if (!strcmp(query(r,"updated"),"1")) {
         notice="Password updated. Sign in with your new password.";
     }
@@ -418,7 +419,7 @@ bare_response *login_page(bare_request *r)
         if (*reset && resetting) login_hidden(&body,"reset",reset);
         if (*join && request_mail) login_hidden(&body,"join",join);
         if (use_invite)
-            login_field(&body,"Invitation link or code","code","","required autocomplete=\"off\" maxlength=\"600\" spellcheck=\"false\"");
+            login_field(&body,"Signup link or invitation code","code","","required autocomplete=\"off\" maxlength=\"600\" spellcheck=\"false\"");
         else {
             if (registering)
                 login_field(&body,"Full name","name","","required autocomplete=\"name\" maxlength=\"80\"");
@@ -434,7 +435,7 @@ bare_response *login_page(bare_request *r)
                     "type=\"password\" required autocomplete=\"new-password\" minlength=\"10\" maxlength=\"256\"");
             }
         }
-        if (signing_in && mail)
+        if (signing_in)
             buf(&body,"<div class=\"auth-form-meta\"><a href=\"/login?view=forgot\">Forgot your password?</a></div>");
         buf(&body,"<p id=\"login-error\" class=\"form-error\" role=\"alert\" hidden></p>"
             "<button type=\"submit\" class=\"primary auth-submit\"><span>%s</span><span class=\"auth-spinner\" aria-hidden=\"true\"></span></button>"
@@ -453,9 +454,9 @@ bare_response *login_page(bare_request *r)
         buf(&alternatives,"<button type=\"button\" class=\"login-sso\" data-demo-member>Try the demo as a workspace member</button>");
     buf(&alternatives,"<div class=\"auth-links\">");
     if (signing_in && !join_existing && !unavailable) {
-        buf(&alternatives,"<a href=\"/login?view=invite\">Use an invitation</a>");
         if (!app->dedicated_workspace && enabled("CHAT_OPEN_SIGNUP"))
             buf(&alternatives,"<a href=\"/login?view=register\">Create an account</a>");
+        buf(&alternatives,"<a href=\"/login?view=signup\">Sign up or join a workspace</a>");
     } else buf(&alternatives,"<a href=\"/login\">Back to sign in</a>");
     buf(&alternatives,"</div>");
 

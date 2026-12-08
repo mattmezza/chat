@@ -1,7 +1,7 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=10";
+import { createPanels } from "/assets/chat/panels.js?v=11";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=3";
-import { resizePanels } from "/assets/chat/layout.js?v=2";
+import { resizePanels } from "/assets/chat/layout.js?v=3";
 import { liveUpdates } from "/assets/chat/live.js";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
 import {
@@ -21,7 +21,7 @@ const esc = (value) =>
       ],
   );
 const icon = (name) => `<i class="icon i-${name}" aria-hidden="true"></i>`;
-const avatar = ({ initials, color, name } = {}, presence = false) => {
+const avatar = ({ initials, color, name, id, avatar_user, avatar_version, profile_ws } = {}, presence = false) => {
   const style = [
     "lavender",
     "pink",
@@ -33,7 +33,11 @@ const avatar = ({ initials, color, name } = {}, presence = false) => {
   ].includes(color)
     ? color
     : "lavender";
-  return `<span class="avatar-wrap"><span class="avatar ${style}" title="${esc(name)}">${esc(initials || "?")}</span>${presence ? '<span class="presence-indicator"></span>' : ""}</span>`;
+  const user = Number(avatar_user || id), version = Number(avatar_version), ws = Number(profile_ws);
+  const inside = user > 0 && version > 0
+    ? `<img src="${ws > 0 ? "/w/" + ws : ""}/avatars/${user}?v=${version}" alt="" loading="lazy">`
+    : esc(initials || "?");
+  return `<span class="avatar-wrap"><span class="avatar ${style}" title="${esc(name)}">${inside}</span>${presence ? '<span class="presence-indicator"></span>' : ""}</span>`;
 };
 const chat = $("#conversation");
 const grid = $("#body-grid");
@@ -62,7 +66,6 @@ const local = {
     } catch {}
   },
 };
-const fitPanels = resizePanels(grid, local);
 const state = {
   workspace: 0,
   channel: 0,
@@ -74,6 +77,9 @@ const state = {
   view: "chat",
   timelineVersion: null,
 };
+const preferenceScope = () => `${state.data?.me.id || 0}-${state.workspace}`;
+const drawerPreference = () => "chat-drawer-" + preferenceScope();
+const fitPanels = resizePanels(grid, local, preferenceScope);
 const isAdmin = () => ["owner", "admin"].includes(state.data?.role);
 const workspace = () =>
   state.data?.workspaces?.find((w) => w.id === state.workspace);
@@ -320,14 +326,28 @@ function loadingPlaceholder(host, label, skeleton = false) {
   host.replaceChildren(placeholder);
   return () => placeholder.remove();
 }
-let progressToken;
+let progressToken, progressFocus;
 function pageProgress(label) {
-  const status = $("#page-progress"), token = Symbol();
+  const status = $("#page-progress"), shell = $("#shell"), token = Symbol();
+  if (!progressToken) progressFocus = document.activeElement;
   progressToken = token;
   status.querySelector(".loading-status span:last-child").textContent = label;
   status.hidden = false;
+  shell.inert = true;
+  $("#meeting-mini").inert = true;
+  if (!dialog.open) status.focus({ preventScroll: true });
   return () => {
-    if (progressToken === token) status.hidden = true;
+    if (progressToken !== token) return;
+    progressToken = null;
+    shell.inert = false;
+    $("#meeting-mini").inert = false;
+    if (document.activeElement === status && !dialog.open) {
+      const target = progressFocus?.isConnected && progressFocus.getClientRects().length
+        ? progressFocus : $("#panel-page:not([hidden]) h1") || timeline.closest("[tabindex]");
+      target?.focus({ preventScroll: true });
+    }
+    status.hidden = true;
+    progressFocus = null;
   };
 }
 function buttonPending(button, active) {
@@ -373,9 +393,14 @@ dialog.addEventListener("close", () => {
   destroyMarkup(dialogBody);
   focused?.focus?.();
 });
+let backdropPointer;
+dialog.addEventListener("pointerdown", (event) => {
+  backdropPointer = event.target === dialog;
+});
 dialog.addEventListener("click", (event) => {
-  if (event.target.closest("[data-close-dialog]")) dialog.close();
-  else if (event.target === dialog && $(".recent-chats", dialog)) dialog.close();
+  if (event.target.closest("[data-close-dialog]") ||
+      (backdropPointer && event.target === dialog)) dialog.close();
+  backdropPointer = false;
 });
 function confirmAction(title, body, label, callback) {
   const fields = template("confirm");
@@ -502,7 +527,7 @@ function refreshHeader() {
   $("#composer-area").hidden = !channel.joined || !!channel.archived;
   if ($("#thread-form")) $("#thread-form").hidden = !channel.joined || !!channel.archived;
   $("#archived-notice").hidden = !channel.archived;
-  $("#call-button").hidden = !state.data.calls || !channel.joined || !!channel.archived;
+  $("#call-button").hidden = !channel.joined || !!channel.archived;
   const warning = $("#timezone-notice");
   warning.hidden = true;
   if (dm && state.data.me.timezone_warning !== 0) {
@@ -548,6 +573,7 @@ function refreshHeader() {
 function sidebarOpen(open) {
   grid.classList.toggle("side-open", open);
   $("#mobile-sidebar").setAttribute("aria-expanded", String(open));
+  if (!open) window.dispatchEvent(new Event("chat-close-workspace"));
 }
 function drawerOpen(open) {
   grid.classList.toggle("no-drawer", !open);
@@ -689,12 +715,14 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
       revision: Number(page.dataset.revision),
       anchored: !!jump,
     };
+    renderPending();
     if (jump) reveal(jump);
     else if (scroll || first || nearBottom)
       scroller.scrollTop = scroller.scrollHeight;
     else scroller.scrollTop = scrollBefore;
   } else {
     slot.replaceChildren(page);
+    renderPending(section);
     if (jump) reveal(jump, slot);
   }
 }
@@ -756,7 +784,6 @@ function showChat() {
   state.view = "chat";
   chat.hidden = false;
   const panel = $("#panel-page");
-  $("#page-progress").hidden = true;
   panel.hidden = true;
   panel.replaceChildren();
   document
@@ -772,7 +799,6 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
   state.view = nav;
   chat.hidden = true;
   const panel = $("#panel-page");
-  $("#page-progress").hidden = true;
   panel.hidden = false;
   highlightBlocks(content);
   panel.replaceChildren(content);
@@ -791,7 +817,8 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
   const heading = $("h1", panel);
   if (heading) {
     document.title = `${heading.textContent}${workspace()?.name ? " · " + workspace().name : ""} · Super Simple Chat`;
-    heading.focus();
+    if (progressToken) progressFocus = heading;
+    else heading.focus();
   }
   highlightChannel();
   watchLive();
@@ -840,7 +867,8 @@ async function selectChannel(
   if (push !== null) rememberConversation(id);
   setUrl(push, { m: jump, t: thread });
   refreshHeader();
-  const revealDetails = innerWidth > 920 && local.get("chat-drawer", "1") === "1";
+  renderPending();
+  const revealDetails = innerWidth > 920 && local.get(drawerPreference(), local.get("chat-drawer", "1")) === "1";
   if (!change && !jump && !thread) {
     if (leavingThread) {
       state.thread = 0;
@@ -930,7 +958,8 @@ async function refreshWorkspace(ws) {
     } catch (reason) { if (reason.status !== 404) throw reason; }
   }
   if (ws !== state.workspace) return;
-  if (["show_display","link_previews","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
+  const profilesChanged = state.data.profile_version !== fresh.profile_version;
+  if (profilesChanged || ["show_display","link_previews","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
     (key) => state.data.me[key] !== fresh.me[key])) state.timelineVersion = null;
   state.data = fresh;
   await syncSidebar();
@@ -949,6 +978,7 @@ async function refreshWorkspace(ws) {
   }
   refreshHeader();
   if (state.view === "chat" && state.channel && selected()) await loadDetails();
+  if (profilesChanged && state.view === "chat" && state.thread) await loadTimeline({ section: state.thread });
   await refreshTimelines();
 }
 
@@ -1060,38 +1090,30 @@ async function openThread(id, jump = 0) {
   bindMarkup(reply);
   bindMentions(reply, threadForm, fragment, path);
   markupInput(reply).addEventListener("keydown", (event) => composerKey(event, reply), true);
-  threadForm.addEventListener("submit", async (event) => {
+  threadForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const input = event.currentTarget.elements.body;
-    const button = $(".send-button", threadForm);
-    const body = mentionPayload(input).trim(),
-      thread = state.thread;
-    if (!body || button.disabled) return;
-    buttonPending(button, true);
+    const body = mentionPayload(input).trim();
+    if (!body) return;
     try {
-      await api(path() + "/messages/send", { body, thread, nonce: nonce() });
-      if (!threadForm.isConnected) return;
-      if (mentionPayload(input).trim() === body) {
-        input.value = "";
-        syncMarkup(input);
-        forgetMentions(input);
-      }
-      await Promise.all([loadTimeline({ section: thread }), loadTimeline()]);
-      detailsBody.scrollTop = detailsBody.scrollHeight;
+      enqueueMessage({ body, thread: id, nonce: nonce() });
+      input.value = "";
+      syncMarkup(input);
+      forgetMentions(input);
     } catch (error) {
       showError(error);
     } finally {
-      buttonPending(button, false);
       if (threadForm.isConnected) markupInput(input).focus();
     }
   });
+  renderPending(id);
   await Promise.all([loadTimeline({ section: id, jump }), loadScheduled()]);
 }
 function closeDrawer() {
   const thread = state.thread;
   state.thread = 0;
   drawerOpen(false);
-  local.set("chat-drawer", "0");
+  local.set(drawerPreference(), "0");
   renderDetails();
   if (thread) setUrl();
 }
@@ -1147,56 +1169,126 @@ function queued() {
     return [];
   }
 }
-let flushing = false, flushRetry;
-function retryQueue() {
-  if (flushRetry || !navigator.onLine || document.hidden) return;
-  flushRetry = setTimeout(() => {
-    flushRetry = undefined;
-    flushQueue().catch(showError);
-  }, 2200);
+const sending = new Set();
+const jobNonce = (job) => job.message.nonce;
+function changeQueue(edit, required = false) {
+  const serialized = JSON.stringify(edit(queued()));
+  local.set(queueKey(), serialized);
+  if (required && local.get(queueKey()) !== serialized)
+    throw Error("Device storage is full. Your draft is still in the composer.");
 }
-async function flushQueue() {
-  if (flushing || !initialized || !navigator.onLine || document.hidden) return;
-  flushing = true;
-  try {
-    const rows = queued();
-    for (const job of rows) {
-      try {
-        await api(
-          path(job.channel, job.workspace) + "/messages/send",
-          job.message,
-        );
-        local.set(
-          queueKey(),
-          JSON.stringify(
-            queued().filter((item) => item.message.nonce !== job.message.nonce),
-          ),
-        );
-        await afterWrite(job.channel);
-      } catch (reason) {
-        if (!reason.status || reason.status >= 500) {
-          retryQueue();
-          break;
-        }
-        local.set(
-          queueKey(),
-          JSON.stringify(
-            queued().map((item) =>
-              item.message.nonce === job.message.nonce
-                ? { ...item, failed: true }
-                : item,
-            ),
-          ),
-        );
-        if (!job.failed)
-          toast(
-            "A queued message needs attention. Open Preferences to copy or discard it.",
-          );
-      }
-    }
-  } finally {
-    flushing = false;
+function replaceJob(job, fields) {
+  changeQueue((jobs) => jobs.map((item) =>
+    jobNonce(item) === jobNonce(job) ? { ...item, ...fields } : item));
+}
+function discardJob(key) {
+  changeQueue((jobs) => jobs.filter((job) => jobNonce(job) !== key));
+  refreshPending();
+}
+function refreshPending() {
+  renderPending();
+  if (state.thread) renderPending(state.thread);
+  window.dispatchEvent(new Event("chat-outbox"));
+}
+function renderPending(thread = 0) {
+  const host = $(thread ? "#thread-pending" : "#pending-timeline");
+  const messages = thread ? $("#thread-timeline") : timeline;
+  renderOutbox(host, messages, state.workspace, state.channel, thread);
+}
+function renderOutbox(host, messages, ws, channel, thread) {
+  const me = state.data?.me;
+  if (!host || !messages || !me) return;
+  const jobs = queued().filter((job) => job.workspace === ws &&
+    job.channel === channel && (job.message.thread || 0) === thread);
+  const delivered = new Set([...messages.querySelectorAll("[data-message-nonce]")].map((row) => row.dataset.messageNonce));
+  for (const job of jobs)
+    if (job.sent && messages.querySelector(`[data-message="${Number(job.sent)}"]`)) delivered.add(jobNonce(job));
+  if (jobs.some((job) => delivered.has(jobNonce(job))))
+    changeQueue((records) => records.filter((job) => !delivered.has(jobNonce(job))));
+  const cards = document.createDocumentFragment();
+  for (const job of jobs) {
+    const key = jobNonce(job);
+    if (delivered.has(key)) continue;
+    const card = template("pending-message").firstElementChild;
+    const busy = sending.has(key);
+    card.dataset.pendingMessage = key;
+    card.dataset.delivery = busy ? "sending" : job.sent ? "sent" : job.failed ? "failed" : "queued";
+    $("[data-pending-avatar]",card).innerHTML = avatar(job.author || me);
+    $("[data-pending-author]",card).textContent = personLabel(job.author || me);
+    $("[data-pending-body]",card).textContent = job.message.body.replace(/@\[([^\]]+)\]\((?:user|group):\d+\)/g,"@$1");
+    const quote = $("[data-pending-quote]",card);
+    quote.textContent = job.preview || "";
+    quote.hidden = !quote.textContent;
+    $("[data-pending-status]",card).textContent = {
+      sending: "Sending…", sent: "Sent", failed: "Failed to send", queued: "Waiting for connection",
+    }[card.dataset.delivery];
+    const actions = $(".pending-actions",card);
+    actions.hidden = busy || !!job.sent || (!job.failed && !job.retryOnConnect);
+    $("[data-pending-error]",card).textContent = job.failure || "";
+    cards.append(card);
   }
+  host.replaceChildren(cards);
+}
+function personLabel(person) {
+  return person.show_display && person.display_name ? person.display_name : person.name;
+}
+function enqueueMessage(message, preview = "", scope = state, author = state.data.me) {
+  const { name, initials, color, display_name, show_display, id, avatar_version, profile_ws } = author;
+  const job = { channel: scope.channel, workspace: scope.workspace, message, preview,
+    author: { name, initials, color, display_name, show_display, id, avatar_version, profile_ws } };
+  if (queued().length >= 40) throw Error("The outbox is full. Retry or discard a message before sending.");
+  changeQueue((jobs) => [...jobs, job], true);
+  const delivery = sendQueued(job);
+  if (job.channel === state.channel && job.workspace === state.workspace &&
+      (!message.thread || message.thread === state.thread)) {
+    const scroll = message.thread ? detailsBody : scroller;
+    scroll.scrollTop = scroll.scrollHeight;
+  }
+  return delivery;
+}
+async function sendQueued(job) {
+  const key = jobNonce(job), thread = job.message.thread || 0;
+  if (sending.has(key) || job.sent) return;
+  const current = () => job.workspace === state.workspace && job.channel === state.channel;
+  const update = refreshPending;
+  if (!navigator.onLine) {
+    replaceJob(job, { failed: false, retryOnConnect: true, failure: "" });
+    update();
+    return;
+  }
+  sending.add(key);
+  update();
+  const request = new AbortController();
+  const deadline = setTimeout(() => request.abort(), 20000);
+  try {
+    const { id } = await api(path(job.channel, job.workspace) + "/messages/send", job.message,
+      { signal: request.signal });
+    replaceJob(job, { sent: id, failed: false, retryOnConnect: false });
+  } catch (reason) {
+    replaceJob(job, {
+      failed: true,
+      retryOnConnect: false,
+      failure: reason.status ? reason.message : "The connection was interrupted.",
+    });
+    return;
+  } finally {
+    clearTimeout(deadline);
+    sending.delete(key);
+    update();
+  }
+  window.dispatchEvent(new CustomEvent("chat-outbox-delivered", { detail: job }));
+  if (current() && state.view === "chat") {
+    const loads = [loadTimeline({ scroll: !thread })];
+    if (thread && thread === state.thread) loads.push(loadTimeline({ section: thread }));
+    await Promise.allSettled(loads);
+  }
+  return true;
+}
+function recoverOutbox() {
+  changeQueue((jobs) => jobs.map((job) =>
+    job.sent || job.failed || job.retryOnConnect || sending.has(jobNonce(job)) ? job
+      : { ...job, failed: true, failure: "Ready to retry." }));
+  refreshPending();
 }
 $("#composer").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1210,57 +1302,41 @@ $("#composer").addEventListener("submit", async (event) => {
   const message = { body, quote: state.quote?.id || 0, nonce: nonce() };
   const button = $(".send-button", event.currentTarget);
   if (button.disabled) return;
-  buttonPending(button, true);
+  const sameConversation = () => state.channel === current.channel && state.workspace === current.workspace;
+  const finish = () => {
+    local.remove(draftKey());
+    composer.value = "";
+    clearContext();
+    markupInput(composer).focus();
+  };
+  const command = !current.id && navigator.onLine && /^\/[\da-z_-]+(?:\s|$)/.test(body);
   try {
-    if (!current.id && navigator.onLine && /^\/[\da-z_-]+(?:\s|$)/.test(body)) {
+    if (current.id || command) buttonPending(button, true);
+    if (command) {
       const result = await api(path() + "/command", { text: body });
+      if (!sameConversation()) return;
       if (result.handled) {
-        if (state.channel === current.channel && state.workspace === current.workspace) {
-          const reply = $("#command-reply");
-          $("p", reply).textContent = result.text || "";
-          reply.hidden = !result.text;
-          local.remove(draftKey());
-          composer.value = "";
-          syncMarkup(composer);
-          clearContext();
-          await afterWrite(current.channel);
-          markupInput(composer).focus();
-        }
+        const reply = $("#command-reply");
+        $("p", reply).textContent = result.text || "";
+        reply.hidden = !result.text;
+        finish();
+        await afterWrite(current.channel);
         return;
       }
     }
-    if (current.id)
+    if (current.id) {
       await api(path() + "/messages/edit", { id: current.id, body });
-    else {
-      try {
-        await api(path() + "/messages/send", message);
-      } catch (error) {
-        if (error.status || (navigator.onLine && !(error instanceof TypeError)))
-          throw error;
-        const records = queued();
-        if (records.length >= 40) throw Error("The offline queue is full.");
-        const updated = JSON.stringify([...records, { ...current, message }]);
-        local.set(queueKey(), updated);
-        if (local.get(queueKey()) !== updated)
-          throw Error(
-            "Device storage is full. Your draft is still in the composer.",
-          );
-        retryQueue();
-        toast("Message queued. Super Simple Chat will send it when you reconnect.");
-      }
-    }
-    if (state.channel === current.channel) {
-      local.remove(draftKey());
-      composer.value = "";
-      syncMarkup(composer);
-      clearContext();
+      if (!sameConversation()) return;
+      finish();
       await afterWrite(current.channel);
-      markupInput(composer).focus();
+    } else {
+      enqueueMessage(message, state.quote?.snippet);
+      finish();
     }
   } catch (error) {
     showError(error);
   } finally {
-    buttonPending(button, false);
+    if (current.id || command) buttonPending(button, false);
   }
 });
 bindMarkup(composer);
@@ -1374,9 +1450,9 @@ function recordMessage(mode) {
 let meeting;
 async function runMeeting(action, value) {
   const version = selectedGeneration;
-  meeting ??= import("/assets/chat/meeting.js?v=4").then(({ createMeeting }) =>
+  meeting ??= import("/assets/chat/meeting.js?v=5").then(({ createMeeting }) =>
     createMeeting({ api, path, upload, toast, esc, avatar, getState: () => state, refresh: refreshState,
-      template, fragment, prepareTimeline, nonce,
+      template, fragment, prepareTimeline, nonce, enqueueMessage, renderOutbox,
       openThread: async (ws, channel, thread) => {
         if (ws !== state.workspace) await switchWorkspace(ws, channel);
         if (state.workspace === ws) await selectChannel(channel, { thread });
@@ -1416,9 +1492,8 @@ const panels = createPanels({
   fillProfileTime,
   applyPreferences,
   jumpToActivity,
-  local,
   queued,
-  queueKey,
+  discardJob,
 });
 
 async function jumpToActivity(data) {
@@ -1681,6 +1756,16 @@ function conversationAction(action, title, detail) {
 
 const operations = {
   sidebar: () => sidebarOpen(!grid.classList.contains("side-open")),
+  "dismiss-side": () => {
+    if (grid.classList.contains("side-open")) sidebarOpen(false);
+    else closeDrawer();
+  },
+  "retry-message": (target) => {
+    const key = target.closest("[data-pending-message]").dataset.pendingMessage;
+    const job = queued().find((item) => jobNonce(item) === key);
+    if (job) return sendQueued(job);
+  },
+  "discard-message": (target) => discardJob(target.closest("[data-pending-message]").dataset.pendingMessage),
   back: () => history.back(),
   forward: () => history.forward(),
   recent: showRecent,
@@ -1740,7 +1825,7 @@ const operations = {
   details: () => {
     if (!grid.classList.contains("no-drawer")) closeDrawer();
     else {
-      local.set("chat-drawer", "1");
+      local.set(drawerPreference(), "1");
       drawerOpen(true);
       if (channelFragments) renderDetails();
       else return loadDetails();
@@ -1762,6 +1847,7 @@ const operations = {
   "record-voice": () => recordMessage("voice"),
   "record-video": () => recordMessage("video"),
   call: () => {
+    if (!state.data.calls) return popup("Calls aren’t configured", template("calls-unavailable"));
     if (selected().room) return runMeeting("join", selected().room);
     const fields = template("call-fields");
     $("select", fields).value = state.data.me.call_mode || "video";
@@ -1966,6 +2052,7 @@ document.addEventListener("click", async (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
+  if (progressToken) return;
   if (event.key === "Escape") {
     if (!dialog.open && state.view === "search" && state.channel) {
       event.preventDefault();
@@ -1977,6 +2064,8 @@ document.addEventListener("keydown", (event) => {
     }
     window.dispatchEvent(new Event("chat-close-profile"));
     window.dispatchEvent(new Event("chat-close-workspace"));
+    if (grid.classList.contains("side-open")) sidebarOpen(false);
+    else if (innerWidth <= 920 && !grid.classList.contains("no-drawer")) closeDrawer();
   }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
@@ -2012,10 +2101,21 @@ async function openLocation(params) {
 window.addEventListener("popstate", () => {
   if (initialized) openLocation(readLocation(location.pathname + location.search, state.data.workspaces)).catch(showError);
 });
+let reconnectingOutbox = false;
+async function retryOfflineQueue() {
+  if (reconnectingOutbox || !initialized || !navigator.onLine || document.hidden) return;
+  reconnectingOutbox = true;
+  try {
+    for (const job of queued()) {
+      if (!navigator.onLine) break;
+      if (job.retryOnConnect) await sendQueued(job);
+    }
+  } finally { reconnectingOutbox = false; }
+}
 function connectivity() {
   onlineLabel.hidden = navigator.onLine;
   watchLive();
-  if (navigator.onLine && !document.hidden) flushQueue().catch(showError);
+  retryOfflineQueue().catch(showError);
 }
 window.addEventListener("online", connectivity);
 window.addEventListener("offline", connectivity);
@@ -2052,6 +2152,7 @@ async function boot() {
     if (state.view === "chat") setUrl(false);
   } else await openLocation(openAt);
   initialized = true;
+  recoverOutbox();
   connectivity();
   setInterval(() => {
     if (!document.hidden && state.data?.me?.message_time === "relative") messageTimes(document);
@@ -2059,7 +2160,7 @@ async function boot() {
   setInterval(() => {
     if (!document.hidden && navigator.onLine) {
       refreshState().catch(() => {});
-      flushQueue().catch(() => {});
+
     }
   }, 45000);
 }

@@ -9,16 +9,16 @@
 
 #define MEMBER_FIELDS \
     "u.id,u.name,u.initials,u.color,u.presence,u.avatar_version,u.display_name,u.job_title," \
-    "u.profile_key,u.status_emoji,u.status_text,u.status_until,m.role,m.seen,"
+    "u.profile_key,u.status_emoji,u.status_text,u.status_until,u.role,u.seen,u.workspace_id profile_ws,"
 #define MEMBER_SEARCH \
     "(?3='' OR instr(lower(u.name),lower(?3))>0 OR instr(lower(u.display_name),lower(?3))>0"
 
 static const char *const member_query =
     "SELECT " MEMBER_FIELDS
     "CASE WHEN ?7='permissions' THEN u.email ELSE '' END email,coalesce(cm.manager,0) manager "
-    "FROM members m JOIN users u ON u.id=m.user_id "
+    "FROM workspace_people u "
     "LEFT JOIN channel_members cm ON cm.channel_id=?5 AND cm.user_id=u.id "
-    "WHERE m.workspace_id=?1 AND m.user_id>?2 "
+    "WHERE u.workspace_id=?1 AND u.id>?2 "
     "AND " MEMBER_SEARCH " OR "
     "(?7='permissions' AND instr(lower(u.email),lower(?3))>0)) "
     "AND CASE ?7 "
@@ -28,14 +28,13 @@ static const char *const member_query =
     "WHEN 'people' THEN (u.id<>?4 AND (?6<>'guest' OR EXISTS(SELECT 1 FROM channel_members mine "
     "JOIN channels c ON c.id=mine.channel_id JOIN channel_members other ON other.channel_id=c.id "
     "AND other.user_id=u.id WHERE mine.user_id=?4 AND c.workspace_id=?1))) "
-    "WHEN 'dm' THEN (u.id<>?4 AND m.role<>'guest' AND ?6<>'guest') "
+    "WHEN 'dm' THEN (u.id<>?4 AND u.role<>'guest' AND ?6<>'guest') "
     "ELSE 1 END "
-    "ORDER BY m.user_id LIMIT 41";
+    "ORDER BY u.id LIMIT 41";
 
 static const char *const group_query =
     "SELECT " MEMBER_FIELDS "'' email,0 manager "
-    "FROM group_members gm CROSS JOIN members m ON m.workspace_id=?1 AND m.user_id=gm.user_id "
-    "JOIN users u ON u.id=gm.user_id WHERE gm.group_id=?4 AND gm.user_id>?2 AND " MEMBER_SEARCH ") "
+    "FROM group_members gm JOIN workspace_people u ON u.workspace_id=?1 AND u.id=gm.user_id WHERE gm.group_id=?4 AND gm.user_id>?2 AND " MEMBER_SEARCH ") "
     "ORDER BY gm.user_id LIMIT 41";
 
 static void storage_usage(sqlite3 *db, Id workspace, Json *page)

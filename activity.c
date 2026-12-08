@@ -44,8 +44,8 @@ static bool group_mention(sqlite3 *db, Id channel, Id sender, Id message, Id gro
 
 sqlite3_stmt *mention_contact(const Context *c, Id user, bool prefer)
 {
-    return sql(c->db,"SELECT " CHAT_USER_NAME("u","?5") " FROM users u JOIN members m ON m.user_id=u.id "
-        "WHERE m.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,
+    return sql(c->db,"SELECT " CHAT_USER_NAME("u","?5") " FROM workspace_people u "
+        "WHERE u.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,
         "iiiii",c->workspace,user,(Id)!strcmp(c->role,"guest"),c->actor->id,(Id)prefer);
 }
 
@@ -53,8 +53,11 @@ static Id named_recipient(sqlite3 *db, Id ws, const char *name, Id actor, bool g
 {
     return number(db, "SELECT CASE WHEN count(*)=1 THEN max(u.id) ELSE 0 END FROM "
         "(SELECT id FROM users WHERE name=?2 COLLATE NOCASE UNION "
-        "SELECT id FROM users WHERE display_name=?2 COLLATE NOCASE AND display_name<>'') u "
-        "JOIN members m ON m.workspace_id=?1 AND m.user_id=u.id WHERE " VISIBLE_CONTACT,
+        "SELECT id FROM users WHERE display_name=?2 COLLATE NOCASE AND display_name<>'' UNION "
+        "SELECT user_id FROM workspace_profiles WHERE workspace_id=?1 AND name=?2 COLLATE NOCASE UNION "
+        "SELECT user_id FROM workspace_profiles WHERE workspace_id=?1 AND display_name=?2 COLLATE NOCASE) matches "
+        "JOIN workspace_people u ON u.workspace_id=?1 AND u.id=matches.id "
+        "WHERE (u.name=?2 COLLATE NOCASE OR (u.display_name<>'' AND u.display_name=?2 COLLATE NOCASE)) AND " VISIBLE_CONTACT,
         "isii", ws, name, (Id)guest, actor);
 }
 
@@ -186,8 +189,8 @@ bool resolve_mentions(sqlite3 *db, Id ws, Id actor, const char *text, Buffer *ou
             bool user;
             Id target=token_id(label_end,&user);
             if (target<=0) continue;
-            sqlite3_stmt *s=user ? sql(db,"SELECT u.name,u.display_name FROM users u JOIN members m ON m.user_id=u.id "
-                    "WHERE m.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,"iiii",ws,target,(Id)guest,actor)
+            sqlite3_stmt *s=user ? sql(db,"SELECT u.name,u.display_name FROM workspace_people u "
+                    "WHERE u.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,"iiii",ws,target,(Id)guest,actor)
                 : guest ? NULL : sql(db,"SELECT name,'' FROM user_groups WHERE workspace_id=? AND id=?","ii",ws,target);
             buf(out,"%.*s",(int)(p-copy),copy);
             if (s && sqlite3_step(s)==SQLITE_ROW) {
@@ -252,7 +255,8 @@ static bool mention_text(sqlite3 *db, Id ws, Id channel, Id actor, Id message, c
             const char *name=p+1;
             size_t length=strcspn(name," \t\r\n.,!?;:)]}");
             if (!guest && broadcast(name,length) && !mention_population(db,channel,actor,message,4,
-                length==4 ? "cm.user_id IS NOT NULL AND EXISTS(SELECT 1 FROM users u WHERE u.id=m.user_id AND "
+                length==4 ? "cm.user_id IS NOT NULL AND EXISTS(SELECT 1 FROM workspace_people u "
+                    "WHERE u.workspace_id=c.workspace_id AND u.id=m.user_id AND "
                     "(u.presence='online' OR (u.presence='automatic' AND m.seen>=unixepoch()-180)))"
                     : "cm.user_id IS NOT NULL",0)) return false;
         }
@@ -296,6 +300,9 @@ static const char *const activity_join =
     " FROM activity a JOIN messages msg ON msg.id=a.message_id JOIN channels c ON c.id=msg.channel_id "
     "JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=a.user_id LEFT JOIN channel_members cm "
     "ON cm.channel_id=c.id AND cm.user_id=m.user_id LEFT JOIN users u ON u.id=msg.user_id "
+    "LEFT JOIN workspace_profiles author_profile ON author_profile.workspace_id=c.workspace_id AND author_profile.user_id=msg.user_id "
+    "JOIN users recipient_user ON recipient_user.id=a.user_id "
+    "LEFT JOIN workspace_profiles recipient ON recipient.workspace_id=c.workspace_id AND recipient.user_id=a.user_id "
     "LEFT JOIN user_preferences p ON p.workspace_id=c.workspace_id AND p.user_id=a.user_id "
     "WHERE a.user_id=?1 AND " CHANNEL_READER("c");
 
@@ -304,11 +311,11 @@ static Json *read_activity(sqlite3 *db, Id user, Id workspace, Id before, Id aft
     Buffer sqlbuf={0};
     buf(&sqlbuf,"SELECT a.id,a.message_id,a.reason,a.created,a.read_at,c.workspace_id,c.id channel_id,"
         "coalesce(msg.thread_id,0) thread_id,coalesce(msg.original_author,"
-            CHAT_USER_NAME("u","p.show_display") ",'Super Simple Chat') author,"
+            CHAT_SCOPED_NAME("u","author_profile","p.show_display") ",'Super Simple Chat') author,"
         "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE '#'||c.name END conversation,"
         "(SELECT name FROM workspaces WHERE id=c.workspace_id) workspace,"
         "(SELECT url_key FROM workspaces WHERE id=c.workspace_id) workspace_key,c.kind,c.name slug,"
-        "substr(msg.body,1,240) preview,u.id avatar_user,u.avatar_version,u.color,u.initials,m.role viewer_role,"
+        "substr(msg.body,1,240) preview,u.id avatar_user,coalesce(author_profile.avatar_version,u.avatar_version) avatar_version,author_profile.workspace_id profile_ws,u.color,coalesce(author_profile.initials,u.initials) initials,m.role viewer_role,"
         "coalesce(p.show_display,0) show_display,coalesce(p.show_preview,0) show_preview "
         "%s AND a.id<?2 AND a.id>?3 AND (?4=0 OR a.read_at IS NULL) AND (?6=0 OR c.workspace_id=?6) "
         "AND (?7=0 OR (" CHAT_PUSH_ACTIVITY_ALLOWED("?7") ")) ORDER BY a.id DESC LIMIT ?5",
@@ -462,14 +469,16 @@ bare_response *mention_picker(bare_request *r)
         pattern[length++]='%';
         pattern[length]=0;
         people=rows(c.db,"WITH matches AS MATERIALIZED (SELECT id FROM users WHERE name LIKE ?2 ESCAPE '\\' "
-            "UNION SELECT id FROM users WHERE display_name<>'' AND display_name LIKE ?2 ESCAPE '\\') "
-            "SELECT u.id,u.name,u.display_name FROM matches q CROSS JOIN users u ON u.id=q.id "
-            "CROSS JOIN members m ON m.workspace_id=?1 AND m.user_id=u.id WHERE " VISIBLE_CONTACT
-            " ORDER BY m.user_id LIMIT 8","isii",c.workspace,pattern,(Id)guest,c.actor->id);
+            "UNION SELECT id FROM users WHERE display_name<>'' AND display_name LIKE ?2 ESCAPE '\\' "
+            "UNION SELECT user_id FROM workspace_profiles WHERE workspace_id=?1 AND name LIKE ?2 ESCAPE '\\' "
+            "UNION SELECT user_id FROM workspace_profiles WHERE workspace_id=?1 AND display_name LIKE ?2 ESCAPE '\\') "
+            "SELECT u.id,u.name,u.display_name FROM matches q JOIN workspace_people u ON u.id=q.id AND u.workspace_id=?1 "
+            "WHERE (u.name LIKE ?2 ESCAPE '\\' OR u.display_name LIKE ?2 ESCAPE '\\') AND " VISIBLE_CONTACT
+            " ORDER BY u.id LIMIT 8","isii",c.workspace,pattern,(Id)guest,c.actor->id);
     } else {
         people=rows(c.db,"SELECT u.id,u.name,u.display_name "
-            "FROM members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=?1 AND ?2='' AND "
-            VISIBLE_CONTACT " ORDER BY m.user_id LIMIT 8","isii",c.workspace,"",(Id)guest,c.actor->id);
+            "FROM workspace_people u WHERE u.workspace_id=?1 AND ?2='' AND "
+            VISIBLE_CONTACT " ORDER BY u.id LIMIT 8","isii",c.workspace,"",(Id)guest,c.actor->id);
     }
     Json *groups=guest ? json_object_new_array() : rows(c.db,"SELECT id,name FROM user_groups WHERE workspace_id=? "
         "AND (?2='' OR instr(lower(name),lower(?2))=1) ORDER BY name LIMIT 5","is",c.workspace,q);
@@ -555,9 +564,9 @@ bare_response *contact_profile(bare_request *r)
     const bool guest=!strcmp(c.role,"guest");
     Json *list=rows(c.db,"SELECT u.id,u.name,u.display_name,u.job_title,u.initials,u.color,u.avatar_version,"
         "u.profile_key,u.pronouns,u.location,u.bio,coalesce(nullif(p.timezone,''),u.timezone) timezone,"
-        "u.presence,u.status_emoji,u.status_text,u.status_until,m.seen,m.role FROM users u "
-        "JOIN members m ON m.user_id=u.id LEFT JOIN user_preferences p ON p.user_id=u.id AND p.workspace_id=m.workspace_id "
-        "WHERE m.workspace_id=?1 AND u.id=CASE WHEN ?2>0 THEN ?2 ELSE "
+        "u.presence,u.status_emoji,u.status_text,u.status_until,u.seen,u.role,u.workspace_id profile_ws FROM workspace_people u "
+        "LEFT JOIN user_preferences p ON p.user_id=u.id AND p.workspace_id=u.workspace_id "
+        "WHERE u.workspace_id=?1 AND u.id=CASE WHEN ?2>0 THEN ?2 ELSE "
         "(SELECT id FROM users WHERE profile_key=?5 AND profile_key<>'') END AND " VISIBLE_CONTACT,
         "iiiis",c.workspace,id,(Id)guest,c.actor->id,subject);
     Json *person=view_row(list,0);

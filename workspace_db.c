@@ -24,7 +24,8 @@ static bool snapshot_schema_supported(sqlite3 *db)
         "message_search", "messages", "organizations", "participants", "pinned_messages", "push_subscriptions",
         "reactions", "rooms", "saved", "scheduled_messages", "section_channels", "sections", "sessions",
         "sidebar_orders", "sign_in_limits", "signals", "signup_emails", "signup_rules", "slash_commands", "slash_responses", "thread_followers",
-        "user_groups", "user_preferences", "users", "workspace_placement", "workspaces", NULL,
+        "user_groups", "user_preferences", "users", "workspace_placement", "workspace_profile_versions",
+        "workspace_profiles", "workspaces", NULL,
     };
     sqlite3_stmt *s=sql(db,"SELECT name FROM pragma_table_list WHERE schema='main' AND "
                            "type IN ('table','virtual') AND name NOT GLOB 'sqlite_*'","");
@@ -226,6 +227,7 @@ bare_status workspace_db_objects(const app_state *app)
     if (!db) return BARE_IO;
     sqlite3_stmt *s=sql(db,"SELECT storage,object_key,size FROM files WHERE storage IN (1,2) "
         "UNION SELECT avatar_storage,avatar_key,avatar_bytes FROM users WHERE avatar_key<>'' AND avatar_storage IN (1,2) "
+        "UNION SELECT avatar_storage,avatar_key,avatar_bytes FROM workspace_profiles WHERE avatar_key<>'' AND avatar_storage IN (1,2) "
         "UNION SELECT icon_storage,icon_key,icon_bytes FROM workspaces WHERE icon_key<>'' AND icon_storage IN (1,2) "
         "ORDER BY 1,2", "");
     int rc=SQLITE_ERROR;
