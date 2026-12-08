@@ -267,8 +267,25 @@ workflows: try {
             await member.waitForFunction(()=>document.querySelector('#recording-status')?.textContent.includes('Browser Owner'),null,timeout);
             await assert.rejects(()=>json(member,callPath+'record',{room}),/409/);
             await owner.waitForTimeout(1100);
+            const uploadResponse=owner.waitForResponse((response)=>new URL(response.url()).searchParams.get('recording')===room);
             await ownerCall.getByRole('button',{name:'Stop recording',exact:true}).click();
             await owner.getByText('Meeting recording saved.',{exact:true}).waitFor(timeout);
+            const original=await uploadResponse, request=original.request(), headers=request.headers();
+            await ownerCall.getByRole('button',{name:'Chat',exact:true}).click();
+            const feed=ownerCall.locator('.meeting-chat-feed');
+            const source=await feed.locator('video').getAttribute('src');
+            const downloaded=await owner.request.get(base+source);
+            assert.equal(downloaded.status(),200);
+            const replayUrl=new URL(request.url());
+            replayUrl.searchParams.set('name',await feed.locator('.file-card strong').textContent());
+            replayUrl.searchParams.set('caption','Meeting recording');
+            const replay=await owner.request.post(replayUrl.href,{data:await downloaded.body(),headers:{
+                Origin:base, 'Content-Type':downloaded.headers()['content-type'], 'X-CSRF-Token':headers['x-csrf-token'],
+                'X-Recording-Ticket':headers['x-recording-ticket'],
+            }});
+            assert.equal(replay.status(),201,await replay.text());
+            assert.deepEqual(await replay.json(),await original.json());
+            await ownerCall.getByRole('button',{name:'Close call chat'}).click();
         } else {
             await ownerCall.locator('[data-call=record]').waitFor({state:'hidden',...timeout});
             await assert.rejects(()=>json(owner,callPath+'record',{room}),/403/);

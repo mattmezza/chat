@@ -1036,11 +1036,13 @@ bare_response *media_write(bare_request *r)
         sqlite3_close(c.db);
         return problem(r,403,"This call recording cannot be saved.");
     }
-    Id id = *nonce ? number(c.db,
+    const char *same_upload =
         "SELECT m.id FROM messages m JOIN files f ON f.message_id=m.id WHERE m.channel_id=? AND m.user_id=? "
         "AND m.nonce=? AND m.body=? AND coalesce(m.quote_id,0)=? AND coalesce(m.thread_id,0)=? "
-        "AND f.name=? AND f.mime=? AND f.size=?",
-        "iissiissi", c.channel, c.actor->id, nonce, caption, quote, thread, name, mime, (Id)length) : 0;
+        "AND f.name=? AND f.mime=? AND f.size=? AND (?10='' OR (m.system_event='call_recording' AND "
+        "EXISTS (SELECT 1 FROM rooms rr WHERE rr.id=?10 AND rr.message_id=m.thread_id)))";
+    Id id = *nonce ? number(c.db, same_upload, "iissiissis",
+        c.channel, c.actor->id, nonce, caption, quote, thread, name, mime, (Id)length, room) : 0;
     if (recording && !id && !meeting_recording_ticket(&c,room,thread,ticket)) {
         sqlite3_close(c.db);
         return problem(r,409,"The recording reservation has expired or changed.");
@@ -1055,8 +1057,13 @@ bare_response *media_write(bare_request *r)
             return problem(r, 503, "Attachment storage is unavailable. Try again.");
         if (!context_open(&c, r, true) || !c.channel)
             return problem(r, 404, "Channel unavailable.");
-        id = channel_joined(c.db,c.channel,c.actor->id) && (!recording || meeting_recording_ticket(&c,room,thread,ticket)) ?
-            insert_message(&c, caption, quote, thread, nonce) : 0;
+        if (channel_joined(c.db,c.channel,c.actor->id)) {
+            if (!recording || meeting_recording_ticket(&c,room,thread,ticket))
+                id = insert_message(&c, caption, quote, thread, nonce);
+            else
+                id = number(c.db, same_upload, "iissiissis",
+                    c.channel, c.actor->id, nonce, caption, quote, thread, name, mime, (Id)length, room);
+        }
         bool existing = id && number(c.db, "SELECT 1 FROM files WHERE message_id=?", "i", id);
         bool stored = id && (existing
             ? number(c.db, "SELECT 1 FROM files WHERE message_id=? AND name=? AND mime=? AND size=?",
