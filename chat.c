@@ -548,19 +548,127 @@ static const char *const projection =
     "LEFT JOIN workspace_profiles qp ON qp.workspace_id=scope.workspace_id AND qp.user_id=q.user_id "
     "LEFT JOIN rooms cr ON cr.message_id=m.id ";
 
-static void call_card(Buffer *b, Json *message, const Context *c, bool joined)
+static void reaction_button(Buffer *b, const char *emoji, const char *css, bool mine, Id total)
+{
+    buf(b, "<button type=\"button\" class=\"%s%s\" data-action=\"reaction\" aria-pressed=\"%s\" data-emoji=\"",
+        css,mine?" mine":"",mine?"true":"false");
+    escape(b,emoji);
+    buf(b,"\"><span>");
+    escape(b,emoji);
+    buf(b,"</span>");
+    if (total) buf(b," %lld",total);
+    buf(b,"</button>");
+}
+
+static Json *message_reactions(Buffer *b, const Context *c, Id id)
+{
+    Json *react = rows(c->db,
+                       "SELECT emoji,count(*) total,max(user_id=?) mine FROM reactions WHERE message_id=? "
+                       "GROUP BY emoji ORDER BY count(*) DESC,emoji",
+                       "ii", c->actor->id, id);
+    if (json_object_array_length(react)) {
+        buf(b, "<div class=\"reactions\">");
+        for (size_t i = 0; i < json_object_array_length(react); i++) {
+            Json *rx = json_object_array_get_idx(react, i);
+            reaction_button(b,str(rx,"emoji"),"reaction",flag(rx,"mine"),val(rx,"total"));
+        }
+        buf(b, "</div>");
+    }
+    return react;
+}
+
+static void quick_reactions(Buffer *b, Json *prefs, Json *react)
+{
+    const char *keys[] = {"reaction_1", "reaction_2", "reaction_3"};
+    const char *defaults[] = {"👍", "✅", "👀"};
+    buf(b,"<div class=\"quick-reactions\" role=\"group\" aria-label=\"Quick reactions\">");
+    for (size_t i = 0; i < 3; i++) {
+        const char *emoji = str(prefs,keys[i]);
+        if (!*emoji) emoji = defaults[i];
+        bool mine = false;
+        for (size_t j = 0; j < json_object_array_length(react); j++) {
+            Json *rx = json_object_array_get_idx(react,j);
+            if (!strcmp(emoji,str(rx,"emoji"))) mine = flag(rx,"mine");
+        }
+        reaction_button(b,emoji,"icon-button quick-reaction",mine,0);
+    }
+    buf(b,"</div>");
+}
+
+static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, bool joined, bool call_summary, Json *react)
+{
+    bool quick = joined && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"));
+    bool root = !val(m,"thread_id");
+    buf(b,"<div class=\"message-actions\" role=\"group\" aria-label=\"Message actions\">");
+    if (quick) quick_reactions(b,prefs,react);
+    if (root) {
+        buf(b,"<button type=\"button\" class=\"icon-button message-reply-action\" data-action=\"thread\" "
+            "title=\"Reply in thread\" aria-label=\"Reply in thread\">");
+        icon(b,"chat");
+        buf(b,"</button>");
+    }
+    buf(b,"<button type=\"button\" class=\"icon-button message-more\" data-action=\"more\" "
+        "title=\"More message actions\" aria-label=\"More message actions\" aria-expanded=\"false\">");
+    icon(b,"ellipsis");
+    buf(b,"</button></div><div class=\"message-menu\" popover=\"manual\" role=\"group\" aria-label=\"More message actions\">");
+    if (root) {
+        buf(b,"<button type=\"button\" class=\"mobile-message-action\" data-action=\"thread\">");
+        icon(b,"chat");
+        buf(b,"<span>Reply in thread</span></button>");
+    }
+    if (quick) quick_reactions(b,prefs,react);
+    static const char *const actions[][3] = {
+        {"react", "smile", "Add reaction"},   {"quote", "quote", "Quote message"},
+        {"save", "bookmark", "Save message"}, {"edit", "edit", "Edit message"},
+        {"delete", "trash", "Delete message"}};
+    Id author = val(m, "user_id");
+    for (size_t i = 0; i < sizeof(actions) / sizeof(*actions); i++) {
+        if ((!joined && i != 2) || (i >= 3 && call_summary) || (i == 3 && author != c->actor->id) ||
+            (i == 4 && author != c->actor->id && !channel_manage(c)))
+            continue;
+        bool saved = i == 2 && val(m, "saved");
+        buf(b, "<button type=\"button\" class=\"%s\" data-action=\"%s\">",
+            saved ? "marked" : i == 4 ? "message-delete" : "", actions[i][0]);
+        icon(b, actions[i][1]);
+        buf(b, "<span>%s</span></button>", saved ? "Remove from saved" : actions[i][2]);
+    }
+    if (joined && flag(m,"pinnable")) {
+        bool pinned = flag(m,"pinned");
+        const char *label = flag(m,"direct") ? (pinned ? "Unpin from conversation" : "Pin to conversation") :
+            (pinned ? "Unpin from channel" : "Pin to channel");
+        buf(b,"<button type=\"button\" class=\"%s\" data-action=\"%s\">",
+            pinned ? "marked" : "", pinned ? "unpin" : "pin");
+        icon(b,"pin");
+        buf(b,"<span>%s</span></button>",label);
+    }
+    if (joined && !val(m,"thread_id")) {
+        bool following=flag(m,"followed");
+        const char *label=following?"Unfollow thread":"Follow thread";
+        buf(b,"<button type=\"button\" class=\"%s\" data-action=\"%s\">",
+            following ? "marked" : "", following ? "unfollow" : "follow");
+        icon(b,"bell");
+        buf(b,"<span>%s</span></button>",label);
+    }
+    buf(b,"</div>");
+}
+
+static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, bool joined)
 {
     const app_state *app=bare_request_app_context(c->req);
     const char *room=str(message,"call_room");
     bool active=*room && flag(message,"call_ready") && !val(message,"call_ended") && flag(message,"pinnable");
     Id id=val(message,"id"), replies=val(message,"replies");
     bool voice=!strcmp(str(message,"call_mode"),"voice") || !strcmp(str(message,"body"),"Voice call started");
-    buf(b,"<article class=\"message system-message call-history\" id=\"message-%lld\" data-message=\"%lld\" data-call-room=\"%s\">"
-          "<span class=\"system-message-icon\">",id,id,room);
+    buf(b,"<article class=\"message system-message call-history\" id=\"message-%lld\" data-message=\"%lld\" data-call-room=\"%s\" data-author=\"",id,id,room);
+    escape(b,str(message,"name"));
+    buf(b,"\"><span class=\"system-message-icon\" aria-hidden=\"true\">");
     icon(b,voice ? "mic" : "video");
     buf(b,"</span><div class=\"message-content\"><div class=\"message-byline\"><b data-call-status>%s call %s</b>"
-          "<time data-time=\"%lld\"></time></div><div class=\"message-body call-history-meta\">",
+          "<time data-time=\"%lld\"></time>",
           voice ? "Voice" : "Video",active ? "started" : "ended",val(message,"created"));
+    if (flag(message,"pinned"))
+        buf(b,"<small class=\"pinned-label\"><i class=\"icon i-pin\" aria-hidden=\"true\"></i> Pinned</small>");
+    buf(b,"</div><div class=\"message-body call-history-meta\">");
     if (active) {
         buf(b,"Started by ");
         escape(b,str(message,"name"));
@@ -585,25 +693,18 @@ static void call_card(Buffer *b, Json *message, const Context *c, bool joined)
         icon(b,"video");
         buf(b,"<span>Join call</span></button>");
     }
-    buf(b,"</div></div></article>");
-}
-
-static void reaction_button(Buffer *b, const char *emoji, const char *css, bool mine, Id total)
-{
-    buf(b, "<button type=\"button\" class=\"%s%s\" data-action=\"reaction\" aria-pressed=\"%s\" data-emoji=\"",
-        css,mine?" mine":"",mine?"true":"false");
-    escape(b,emoji);
-    buf(b,"\"><span>");
-    escape(b,emoji);
-    buf(b,"</span>");
-    if (total) buf(b," %lld",total);
-    buf(b,"</button>");
+    buf(b,"</div>");
+    Json *react = message_reactions(b,c,id);
+    buf(b,"</div>");
+    message_actions(b,message,c,prefs,joined,true,react);
+    buf(b,"</article>");
+    json_object_put(react);
 }
 
 static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json *prefs, bool joined)
 {
     if (!strcmp(str(m,"system_event"),"call_started")) {
-        call_card(b,m,c,joined);
+        call_card(b,m,c,prefs,joined);
         return;
     }
     Id id = val(m, "id");
@@ -723,85 +824,17 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         buf(b,"</a></div>");
     }
     json_object_put(files);
-    Json *react = rows(db,
-                       "SELECT emoji,count(*) total,max(user_id=?) mine FROM reactions WHERE message_id=? "
-                       "GROUP BY emoji ORDER BY count(*) DESC,emoji",
-                       "ii", c->actor->id, id);
-    if (json_object_array_length(react)) {
-        buf(b, "<div class=\"reactions\">");
-        for (size_t i = 0; i < json_object_array_length(react); i++) {
-            Json *rx = json_object_array_get_idx(react, i);
-            reaction_button(b,str(rx,"emoji"),"reaction",flag(rx,"mine"),val(rx,"total"));
-        }
-        buf(b, "</div>");
-    }
+    Json *react = message_reactions(b,c,id);
     Id replies = val(m, "replies");
     if (replies) {
         buf(b, "<button class=\"replies\" data-action=\"thread\" type=\"button\">");
         icon(b, "chat");
         buf(b, "<span>%lld %s</span></button>", replies, replies == 1 ? "reply" : "replies");
     }
-    buf(b, "</div><div class=\"message-actions\" role=\"group\" aria-label=\"Message actions\">");
-    if (joined && !system && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"))) {
-        const char *keys[] = {"reaction_1", "reaction_2", "reaction_3"};
-        const char *defaults[] = {"👍", "✅", "👀"};
-        buf(b,"<div class=\"quick-reactions\" role=\"group\" aria-label=\"Quick reactions\">");
-        for (size_t i = 0; i < 3; i++) {
-            const char *emoji = str(prefs,keys[i]);
-            if (!*emoji) emoji = defaults[i];
-            bool mine = false;
-            for (size_t j = 0; j < json_object_array_length(react); j++) {
-                Json *rx = json_object_array_get_idx(react,j);
-                if (!strcmp(emoji,str(rx,"emoji"))) mine = flag(rx,"mine");
-            }
-            reaction_button(b,emoji,"icon-button quick-reaction",mine,0);
-        }
-        buf(b,"</div>");
-    }
+    buf(b, "</div>");
+    message_actions(b,m,c,prefs,joined,false,react);
+    buf(b, "</article>");
     json_object_put(react);
-    if (!val(m, "thread_id")) {
-        buf(b, "<button type=\"button\" class=\"icon-button message-reply-action\" data-action=\"thread\" "
-            "title=\"Reply in thread\" aria-label=\"Reply in thread\">");
-        icon(b,"chat");
-        buf(b,"</button>");
-    }
-    buf(b, "<button type=\"button\" class=\"icon-button message-more\" data-action=\"more\" "
-        "title=\"More message actions\" aria-label=\"More message actions\" aria-expanded=\"false\">");
-    icon(b,"ellipsis");
-    buf(b, "</button></div><div class=\"message-menu\" popover=\"auto\" role=\"group\" aria-label=\"More message actions\">");
-    static const char *const actions[][3] = {
-        {"react", "smile", "Add reaction"},   {"quote", "quote", "Quote message"},
-        {"save", "bookmark", "Save message"}, {"edit", "edit", "Edit message"},
-        {"delete", "trash", "Delete message"}};
-    Id author_action = val(m, "user_id");
-    for (size_t i = 0; i < sizeof(actions) / sizeof(*actions); i++) {
-        if ((!joined && i != 2) || (i == 3 && author_action != c->actor->id) ||
-            (i == 4 && author_action != c->actor->id && !channel_manage(c)))
-            continue;
-        bool saved = i == 2 && val(m, "saved");
-        buf(b, "<button type=\"button\" class=\"%s\" data-action=\"%s\">",
-            saved ? "marked" : i == 4 ? "message-delete" : "", actions[i][0]);
-        icon(b, actions[i][1]);
-        buf(b, "<span>%s</span></button>", saved ? "Remove from saved" : actions[i][2]);
-    }
-    if (joined && flag(m,"pinnable") && !system) {
-        bool pinned = flag(m,"pinned");
-        const char *label = flag(m,"direct") ? (pinned ? "Unpin from conversation" : "Pin to conversation") :
-            (pinned ? "Unpin from channel" : "Pin to channel");
-        buf(b,"<button type=\"button\" class=\"%s\" data-action=\"%s\">",
-            pinned ? "marked" : "", pinned ? "unpin" : "pin");
-        icon(b,"pin");
-        buf(b,"<span>%s</span></button>",label);
-    }
-    if (joined && !val(m,"thread_id")) {
-        bool following=flag(m,"followed");
-        const char *label=following?"Unfollow thread":"Follow thread";
-        buf(b,"<button type=\"button\" class=\"%s\" data-action=\"%s\">",
-            following ? "marked" : "", following ? "unfollow" : "follow");
-        icon(b,"bell");
-        buf(b,"<span>%s</span></button>",label);
-    }
-    buf(b, "</div></article>");
 }
 
 static Json *timeline_rows(const Context *c, Id thread, Id display, Id created, Id id,

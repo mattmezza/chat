@@ -85,11 +85,13 @@ export function createMeeting(ui) {
       loadChat(call, true);
   });
 
-  function label(name, text, i, active) {
+  function label(name, text, i, active, action = text) {
     const element = $(`[data-call="${name}"]`);
     if (!element) return;
     element.querySelector(".icon").className = `icon i-${i}`;
     element.querySelector("span").textContent = text;
+    element.setAttribute("aria-label", action);
+    element.title = action;
     element.classList.toggle("active", !!active);
     element.setAttribute("aria-pressed", String(!!active));
   }
@@ -444,7 +446,7 @@ export function createMeeting(ui) {
     const mic = current.local.getAudioTracks().some(track => track.enabled && track.readyState === "live");
     const camera = current.local.getVideoTracks().some(track => track.enabled && track.readyState === "live");
     label("mic", mic ? "Mute" : "Unmute", mic ? "mic" : "mic-off", mic);
-    label("camera", camera ? "Camera off" : "Camera on", camera ? "video" : "video-off", camera);
+    label("camera", "Camera", camera ? "video" : "video-off", camera, camera ? "Camera off" : "Camera on");
     const miniMic = mini.querySelector("[data-call=mic]");
     miniMic.setAttribute("aria-label", mic ? "Mute microphone" : "Unmute microphone");
     miniMic.querySelector(".icon").className = `icon i-${mic ? "mic" : "mic-off"}`;

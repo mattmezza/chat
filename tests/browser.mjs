@@ -227,6 +227,10 @@ workflows: try {
         await Promise.all([connected(owner,2),connected(member,2),connected(guest,2)]);
         await guest.setViewportSize({width:390,height:844});
         const guestCall=guest.locator('#meeting');
+        const mobileCamera=guestCall.locator('[data-call=camera]');
+        assert.equal(await mobileCamera.textContent(),'Camera');
+        assert.equal((await mobileCamera.boundingBox()).height,
+            (await guestCall.locator('[data-call=mic]').boundingBox()).height);
         await guestCall.getByRole('button',{name:'More',exact:true}).click();
         await guestCall.getByRole('button',{name:'Devices',exact:true}).click();
         await guestCall.getByLabel('Microphone',{exact:true}).waitFor(timeout);
@@ -849,7 +853,11 @@ workflows: try {
     await owner.locator('#dialog').getByRole('button',{name:'Convert to private channel',exact:true}).click();
     await owner.getByRole('heading',{name:'group-browser',exact:true}).waitFor(timeout);
     await message(owner,'Group history follows this conversation.');
-    await owner.locator('.system-message').getByText('Converted to a private channel',{exact:true}).waitFor(timeout);
+    const conversion=owner.locator('.system-message').filter({hasText:'Converted to a private channel'});
+    await conversion.hover();
+    await conversion.getByRole('button',{name:'More message actions'}).click();
+    await conversion.getByRole('button',{name:'Save message'}).waitFor(timeout);
+    await owner.keyboard.press('Escape');
     await openRole(owner,'People').click();
     await openRole(owner,'User groups').click();
     await openRole(owner,'New group').click();
@@ -970,12 +978,40 @@ workflows: try {
     assert.ok((await openRole(mobile,'Record voice message').boundingBox()).height>=44);
     assert.equal(await mobile.locator('#mobile-workspace-name').textContent(),root.workspaces[0].name);
     assert.equal(await mobile.locator('#channel-topic').isVisible(),false);
+    assert.deepEqual(await mobile.locator('#composer .composer-format button').evaluateAll(buttons=>
+        [...new Set(buttons.map(button=>button.getBoundingClientRect().top))].length),1);
+    const mobileRow=mobile.locator('#timeline .message:not(.system-message)').last();
+    const mobileMore=mobileRow.getByRole('button',{name:'More message actions',exact:true});
+    const mobileMenu=mobileRow.locator('.message-menu');
+    await mobileMore.click();
+    assert.equal(await mobileMenu.getByRole('button',{name:'Reply in thread',exact:true}).count(),1);
+    assert.equal(await mobileMenu.locator('.quick-reactions button').count(),3);
+    await mobileMore.click();
+    await mobileMenu.waitFor({state:'hidden',...timeout});
+    await mobileMore.click();
+    assert.equal(await mobileMenu.getByRole('button',{name:'Reply in thread',exact:true}).count(),1);
+    await mobile.touchscreen.tap(170,82);
+    await mobileMenu.waitFor({state:'hidden',...timeout});
+    await mobile.locator('#activity-button').click();
+    await mobile.getByRole('heading',{name:'Activity',exact:true}).waitFor(timeout);
+    assert.ok(await mobile.locator('#panel-page').evaluate(el=>el.scrollWidth<=el.clientWidth));
     await openRole(mobile,'Search workspace').click();
     await mobile.getByRole('searchbox').waitFor(timeout);
     await mobile.keyboard.press('Escape');
     await openRole(mobile,'Profile menu').click();
     await openRole(mobile,'Preferences').click();
+    const prefsURL=base+`/app/${workspaceKey}/preferences/`;
+    await mobile.waitForURL(prefsURL+'profile');
+    assert.ok(await mobile.locator('.preferences-page .panel-heading').evaluate(el=>
+        el.querySelector('p').getBoundingClientRect().top >= el.querySelector('h1').getBoundingClientRect().bottom));
+    const tabRequest=mobile.waitForRequest(request=>
+        request.url()===prefsURL+'appearance' && request.headers()['hx-request']==='true');
     await mobile.locator('[data-preference-tab=appearance]').click();
+    await tabRequest;
+    await mobile.waitForURL(prefsURL+'appearance');
+    await mobile.goBack();
+    await mobile.getByLabel('Display name',{exact:true}).waitFor(timeout);
+    await mobile.goForward();
     await mobile.getByLabel('Color scheme').selectOption('dark');
     await openRole(mobile,'Save preferences').click();
     await mobile.waitForFunction(()=>document.documentElement.dataset.theme==='dark',{},timeout);
@@ -1044,8 +1080,16 @@ workflows: try {
     await openRole(owner,'Profile menu').click();
     await openRole(owner,'Preferences').click();
     await owner.getByRole('heading',{name:'Preferences'}).waitFor(timeout);
-    await owner.getByLabel('Display name',{exact:true}).fill('Studio admin');
+    const displayName=owner.getByLabel('Display name',{exact:true});
+    await displayName.fill('Studio admin');
+    const avatar=owner.locator('[data-avatar-upload]');
+    await avatar.setInputFiles('assets/chat/icon-192.png');
+    await owner.locator('.profile-photo img').waitFor(timeout);
+    assert.equal(await displayName.inputValue(),'Studio admin');
+    const profileSave=owner.waitForResponse(response=>response.url().endsWith('/account/profile?preferences=profile') &&
+        response.request().headers()['hx-request']==='true');
     await openRole(owner,'Save profile').click();
+    assert.match((await profileSave).headers()['content-type'],/^text\/html/);
     await owner.getByText('Preferences saved.',{exact:true}).waitFor(timeout);
     await owner.locator('[data-preference-tab=appearance]').click();
     await owner.getByLabel('Font',{exact:true}).selectOption('geist');

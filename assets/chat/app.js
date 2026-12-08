@@ -1,5 +1,5 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=11";
+import { createPanels } from "/assets/chat/panels.js?v=12";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=3";
 import { resizePanels } from "/assets/chat/layout.js?v=3";
 import { liveUpdates } from "/assets/chat/live.js?v=2";
@@ -917,8 +917,10 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
   chat.hidden = true;
   const panel = $("#panel-page");
   panel.hidden = false;
-  highlightBlocks(content);
-  panel.replaceChildren(content);
+  if (content) {
+    highlightBlocks(content);
+    panel.replaceChildren(content);
+  }
   panel.scrollTop = 0;
   sidebarOpen(false);
   drawerOpen(false);
@@ -1794,7 +1796,7 @@ function recordMessage(mode, form) {
 let meeting;
 async function runMeeting(action, value) {
   const version = selectedGeneration;
-  meeting ??= import("/assets/chat/meeting.js?v=6").then(({ createMeeting }) =>
+  meeting ??= import("/assets/chat/meeting.js?v=7").then(({ createMeeting }) =>
     createMeeting({ api, path, upload, toast, esc, avatar, getState: () => state, refresh: refreshState,
       template, fragment, prepareTimeline, nonce, renderOutbox, bindReplyComposer, loadingPlaceholder, watchTyping,
       openThread: async (ws, channel, thread) => {
@@ -1834,7 +1836,7 @@ const panels = createPanels({
   setViewUrl: setUrl,
   modalForm,
   fillProfileTime,
-  applyPreferences,
+  csrf,
   jumpToActivity,
   queued,
   discardJob,
@@ -2279,37 +2281,27 @@ window.addEventListener("appinstalled", () => { installPrompt = null; });
 document.addEventListener("mousedown", (event) => {
   if (event.button === 0 && event.target.closest(".composer-format [data-format]")) event.preventDefault();
 });
-function showMessageMenu(article, trigger) {
+let openMessageMenu;
+function closeMessageMenu(restoreFocus = false) {
+  if (!openMessageMenu) return;
+  const { menu, trigger, listeners } = openMessageMenu;
+  openMessageMenu = undefined;
+  listeners.abort();
+  trigger.setAttribute("aria-expanded", "false");
+  if (menu.matches(":popover-open")) menu.hidePopover();
+  if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+}
+function showMessageMenu(article, trigger, keyboard) {
   const menu = $(".message-menu", article);
-  if (menu.matches(":popover-open")) return menu.hidePopover();
-  const reactions = $(".quick-reactions", article);
-  if (reactions && getComputedStyle(reactions).display === "none")
-    menu.prepend(reactions.cloneNode(true));
-  const reply = $(".message-reply-action", article);
-  if (reply && getComputedStyle(reply).display === "none") {
-    const item = reply.cloneNode(true), label = document.createElement("span");
-    item.className = "";
-    item.dataset.temporaryAction = "";
-    label.textContent = item.getAttribute("aria-label");
-    item.append(label);
-    ($(".quick-reactions", menu) || menu.firstElementChild)?.before(item);
-  }
+  if (!menu) return;
+  if (openMessageMenu?.menu === menu) return closeMessageMenu(true);
+  closeMessageMenu();
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
+  openMessageMenu = { menu, trigger, listeners };
   trigger.setAttribute("aria-expanded", "true");
-  menu.addEventListener("toggle", function toggle(event) {
-    if (event.newState === "open") return;
-    menu.removeEventListener("toggle", toggle);
-    trigger.setAttribute("aria-expanded", "false");
-    $(".quick-reactions", menu)?.remove();
-    $("[data-temporary-action]", menu)?.remove();
-    document.removeEventListener("scroll", position, true);
-    window.visualViewport?.removeEventListener("resize", position);
-  });
   function position() {
-    if (!menu.isConnected) {
-      document.removeEventListener("scroll", position, true);
-      window.visualViewport?.removeEventListener("resize", position);
-      return;
-    }
+    if (!menu.isConnected) return closeMessageMenu();
     const anchor = trigger.getBoundingClientRect();
     const { offsetLeft = 0, offsetTop = 0, width = innerWidth, height = innerHeight } = window.visualViewport || {};
     const gutter = 12;
@@ -2321,9 +2313,24 @@ function showMessageMenu(article, trigger) {
   }
   menu.showPopover({ source: trigger });
   position();
-  document.addEventListener("scroll", position, true);
-  window.visualViewport?.addEventListener("resize", position);
-  $("button", menu)?.focus({ preventScroll: true });
+  document.addEventListener("scroll", position, { ...options, capture: true });
+  window.visualViewport?.addEventListener("resize", position, options);
+  document.addEventListener("pointerdown", (event) => {
+    if (!menu.contains(event.target) && !trigger.contains(event.target)) closeMessageMenu();
+  }, { ...options, capture: true });
+  document.addEventListener("focusin", (event) => {
+    if (!menu.contains(event.target) && !trigger.contains(event.target)) closeMessageMenu();
+  }, options);
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeMessageMenu(true);
+  }, { ...options, capture: true });
+  menu.addEventListener("toggle", () => {
+    if (!menu.matches(":popover-open")) closeMessageMenu();
+  }, options);
+  if (keyboard) [...menu.querySelectorAll("button")].find((item) => item.getClientRects().length)?.focus({ preventScroll: true });
 }
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button,a");
@@ -2375,8 +2382,8 @@ document.addEventListener("click", async (event) => {
     if (data.action && target.closest(".message")) {
       const article = target.closest(".message"),
         id = +article.dataset.message;
-      if (data.action === "more") return showMessageMenu(article, target);
-      if (target.closest(".message-menu")) $(".message-menu", article).hidePopover();
+      if (data.action === "more") return showMessageMenu(article, target, event.detail === 0);
+      if (target.closest(".message-menu")) closeMessageMenu();
       if (data.action === "thread") {
         setUrl(true, { t: id });
         return void (await openThread(id));

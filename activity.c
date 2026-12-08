@@ -383,11 +383,11 @@ bare_response *activity_feed(bare_request *r)
     if (!cursor) {
         Id until=val(me,"snoozed_until");
         bool snoozed=until>(Id)time(NULL);
-        buf(&b,"<div class=\"wide-page\"><header class=\"panel-heading activity-heading\"><div><h1 tabindex=\"-1\">Activity</h1>"
+        buf(&b,"<div class=\"wide-page activity-page\"><header class=\"panel-heading activity-heading\"><div><h1 tabindex=\"-1\">Activity</h1>"
             "<p>Mentions, direct messages, and conversations you follow.</p></div><div class=\"activity-actions\">"
             "<button type=\"button\" class=\"secondary\" data-activity-snooze%s>"
-            "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>%s</button>"
-            "<button class=\"secondary\" data-activity-read=\"0\">Mark all as read</button></div></header>",
+            "<i class=\"icon i-%s\" aria-hidden=\"true\"></i><span>%s</span></button>"
+            "<button class=\"secondary\" data-activity-read=\"0\"><i class=\"icon i-check\" aria-hidden=\"true\"></i><span>Mark all as read</span></button></div></header>",
             snoozed?" data-snoozed":"",snoozed?"bell":"clock",snoozed?"Resume notifications":"Snooze notifications");
         if (snoozed) buf(&b,"<div class=\"activity-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i>"
             "<span>Push and email are snoozed until <time data-local-time=\"%lld\" data-clock></time>.</span></div>",until);
@@ -415,7 +415,7 @@ bare_response *activity_feed(bare_request *r)
 #ifdef APP_HTML
         view_avatar(&b,p,NULL);
 #endif
-        buf(&b,"<span><span><strong>");
+        buf(&b,"<div class=\"activity-event\"><span><strong>");
         escape(&b,str(p,"author"));
         buf(&b,"</strong> %s</span><small>",reason_name(val(p,"reason")));
         escape(&b,str(p,"workspace"));
@@ -423,7 +423,7 @@ bare_response *activity_feed(bare_request *r)
         escape(&b,str(p,"conversation"));
         buf(&b,"</small><p>");
         escape(&b,str(p,"preview"));
-        buf(&b,"</p></span><time data-local-time=\"%lld\" data-clock></time></a></article>",val(p,"created"));
+        buf(&b,"</p></div><time data-local-time=\"%lld\" data-clock></time></a></article>",val(p,"created"));
     }
     if (count>40) buf(&b,"<button class=\"secondary\" data-activity-more=\"%lld\">Load more</button>",
         val(json_object_array_get_idx(list,39),"id"));

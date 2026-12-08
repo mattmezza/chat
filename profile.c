@@ -198,6 +198,16 @@ static bool ensure_workspace_profile(const Context *c)
         "ii",c->workspace,c->actor->id);
 }
 
+#ifdef APP_HTML
+static bare_response *render_preferences(bare_request *r, const char *tab);
+
+static bare_response *preference_write_view(bare_request *r)
+{
+    const char *tab = query(r,"preferences");
+    return bare_htmx_request(r) && preference_tab_exists(tab) ? render_preferences(r,tab) : NULL;
+}
+#endif
+
 bare_response *account_write(bare_request *r)
 {
     Context c;
@@ -276,6 +286,13 @@ bare_response *account_write(bare_request *r)
     Json *out = success ? account_profile(c.db,me,c.workspace) : NULL;
     json_object_put(p);
     sqlite3_close(c.db);
+#ifdef APP_HTML
+    bare_response *view = success ? preference_write_view(r) : NULL;
+    if (view) {
+        json_object_put(out);
+        return view;
+    }
+#endif
     return success ? reply(r,out,200) : problem(r,422,"Check the settings and try again.");
 }
 
@@ -314,6 +331,10 @@ bare_response *avatar_upload(bare_request *r)
             "sisii",key,(Id)app->storage,mime,(Id)size,c.actor->id);
     saved = saved && run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
     sqlite3_close(c.db);
+#ifdef APP_HTML
+    bare_response *view = saved ? preference_write_view(r) : NULL;
+    if (view) return view;
+#endif
     return saved ? ok(r) : problem(r,503,"The avatar could not be saved.");
 }
 
@@ -397,11 +418,19 @@ static void choices(Buffer *b, const char *name, const char *label, const char *
     buf(b,"</select></label>");
 }
 
-static void status_editor(Buffer *b, Json *p)
+static void preference_form(Buffer *b, const char *base, const char *tab, const char *action)
+{
+    buf(b,"<form class=\"form-stack\" data-account=\"%s\" hx-post=\"%s/account/%s?preferences=%s\">",
+        action,base,action,tab);
+}
+
+static void status_editor(Buffer *b, Json *p, const char *base)
 {
     Id now=(Id)time(NULL), until=val(p,"status_until");
     bool current=until>now, active=!until || current;
-    buf(b,"<section class=\"preference-card\"><h3>Custom status</h3><form class=\"form-stack\" data-account=\"status\"><div class=\"status-fields\">");
+    buf(b,"<section class=\"preference-card\"><h3>Custom status</h3>");
+    preference_form(b,base,"status","status");
+    buf(b,"<div class=\"status-fields\">");
     field(b,"Emoji","emoji",active?str(p,"status_emoji"):"","maxlength=\"32\" placeholder=\"☕\"");
     field(b,"Status","status",active?str(p,"status_text"):"","maxlength=\"120\" placeholder=\"What are you up to?\"");
     buf(b,"</div><div class=\"status-suggestions\" aria-label=\"Suggested status emoji\">");
@@ -420,29 +449,48 @@ static void status_editor(Buffer *b, Json *p)
         "<span>Snooze notifications until my status clears</span></label>"
         "<p class=\"setting-note\">Choose when your status clears to pause push notifications and email digests. Activity stays visible.</p>",
         current && flag(p,"status_snooze")?" checked":"",current?"":" disabled");
-    buf(b,"<div class=\"preference-actions\"><button class=\"secondary\" type=\"button\" data-clear-status>Clear status</button>"
-        "<button class=\"primary\">Save status</button></div></form></section>"
-        "<section class=\"preference-card\"><h3>Availability</h3><form class=\"form-stack\" data-account=\"presence\">");
+    buf(b,"<div class=\"preference-actions\"><button class=\"secondary\" type=\"button\" data-clear-status "
+        "hx-post=\"%s/account/status?preferences=status\">Clear status</button>"
+        "<button class=\"primary\" type=\"submit\">Save status</button></div></form></section>"
+        "<section class=\"preference-card\"><h3>Availability</h3>",base);
+    preference_form(b,base,"status","presence");
     choices(b,"presence","Availability",str(p,"presence"),(const char *const[]){"automatic","Automatic",
         "online","Online","away","Away","busy","Busy","offline","Appear offline",NULL});
-    buf(b,"<button class=\"secondary\">Update availability</button></form></section>");
+    buf(b,"<button class=\"secondary\" type=\"submit\">Update availability</button></form></section>");
 }
 
 bare_response *preferences_view(bare_request *r)
 {
+    return render_preferences(r,*param(r,"key") ? param(r,"selection") : param(r,"tab"));
+}
+
+static bare_response *render_preferences(bare_request *r, const char *tab)
+{
     Context c;
     if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
-    const char *tab = param(r,"tab");
     size_t selected = 0;
     for (size_t i=0;i<sizeof(tabs)/sizeof(*tabs);i++)
         if (!strcmp(tab,tabs[i].id)) selected=i;
     tab=tabs[selected].id;
-    Id workspace=preference_workspace(&c);
+    const char *key = param(r,"key");
+    Id workspace = *key ?
+        number(c.db,"SELECT w.id FROM workspaces w JOIN members m ON m.workspace_id=w.id WHERE w.url_key=? AND m.user_id=?",
+            "si",key,c.actor->id) : preference_workspace(&c);
+    if (*key && !workspace) {
+        sqlite3_close(c.db);
+        return problem(r,403,"This page requires permission.");
+    }
     Json *p=account_profile(c.db,c.actor->id,workspace);
-    Json *work=rows(c.db,"SELECT name FROM workspaces WHERE id=?","i",workspace);
+    Json *work=rows(c.db,"SELECT name,url_key FROM workspaces WHERE id=?","i",workspace);
     sqlite3_close(c.db);
+    char base[40] = "", path[64] = "";
+    if (workspace) {
+        snprintf(base,sizeof(base),"/w/%lld",workspace);
+        snprintf(path,sizeof(path),"/app/%s",str(view_row(work,0),"url_key"));
+    }
     Buffer b={0};
-    buf(&b,"<section class=\"wide-page preferences-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Preferences</h1>");
+    buf(&b,"<section class=\"wide-page preferences-page\" data-preferences=\"%s\" hx-target:inherited=\"#panel-page\" "
+        "hx-swap:inherited=\"innerHTML\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Preferences</h1>",tab);
     if (workspace) {
         buf(&b,"<p>You’re editing preferences for ");
         escape(&b,str(view_row(work,0),"name"));
@@ -450,17 +498,27 @@ bare_response *preferences_view(bare_request *r)
     }
     json_object_put(work);
     buf(&b,"</header><div class=\"preferences-layout\"><nav class=\"preference-tabs\" aria-label=\"Preferences sections\">");
-    for (size_t i=0;i<sizeof(tabs)/sizeof(*tabs);i++)
-        buf(&b,"<button type=\"button\" data-preference-tab=\"%s\"%s>%s</button>",tabs[i].id,
-            i==selected?" aria-current=\"page\"":"",tabs[i].label);
+    for (size_t i=0;i<sizeof(tabs)/sizeof(*tabs);i++) {
+        const char *id = tabs[i].id;
+        buf(&b,"<a href=\"");
+        if (*path) buf(&b,"%s/preferences/%s",path,id);
+        else buf(&b,"/?view=preferences&amp;tab=%s",id);
+        buf(&b,"\" hx-get=\"%s/preferences/%s\" data-preference-tab=\"%s\"%s>%s</a>",
+            path,id,id,i==selected?" aria-current=\"page\"":"",tabs[i].label);
+    }
     buf(&b,"</nav><div class=\"preference-content\"><h2>%s</h2><p>%s</p>",tabs[selected].label,tabs[selected].intro);
     if (!strcmp(tab,"profile")) {
         buf(&b,"<section class=\"preference-card\"><div class=\"profile-photo\">");
         view_avatar(&b,p,person_presence(p,"seen"));
         buf(&b,"<div><b>Profile photo</b><p>PNG, JPEG or WebP · up to 4 MiB</p></div>"
-            "<label class=\"secondary photo-upload\">Upload photo<input data-avatar-upload type=\"file\" accept=\"image/png,image/jpeg,image/webp\"></label>");
-        if (val(p,"avatar_version")) buf(&b,"<button type=\"button\" class=\"secondary\" data-avatar-remove>Remove</button>");
-        buf(&b,"</div><form class=\"form-stack\" data-account=\"profile\"><div class=\"profile-name-fields\">");
+            "<div class=\"profile-photo-actions\" hx-target:inherited=\"closest .profile-photo\" hx-select:inherited=\".profile-photo\" hx-swap:inherited=\"outerHTML\">"
+            "<label class=\"secondary photo-upload\">Upload photo<input data-avatar-upload type=\"file\" "
+            "name=\"avatar\" hx-post=\"%s/profile/avatar?preferences=profile\" hx-trigger=\"change\" accept=\"image/png,image/jpeg,image/webp\"></label>",base);
+        if (val(p,"avatar_version"))
+            buf(&b,"<button type=\"button\" class=\"secondary\" data-avatar-remove hx-post=\"%s/account/avatar-remove?preferences=profile\">Remove</button>",base);
+        buf(&b,"</div></div>");
+        preference_form(&b,base,"profile","profile");
+        buf(&b,"<div class=\"profile-name-fields\">");
         field(&b,"First name","first_name",*str(p,"first_name") ? str(p,"first_name") : str(p,"name"),"required maxlength=\"80\"");
         field(&b,"Last name","last_name",str(p,"last_name"),"maxlength=\"80\"");
         buf(&b,"</div>");
@@ -471,11 +529,12 @@ bare_response *preferences_view(bare_request *r)
         field(&b,"Location","location",str(p,"location"),"maxlength=\"100\" placeholder=\"Optional\"");
         buf(&b,"</div><label>About me<textarea name=\"bio\" rows=\"4\" maxlength=\"600\" placeholder=\"Tell your teammates a little about yourself\">");
         escape(&b,str(p,"bio")); buf(&b,"</textarea></label>");
-        buf(&b,"<div class=\"preference-actions\"><button class=\"primary\">Save profile</button></div></form></section>");
+        buf(&b,"<div class=\"preference-actions\"><button class=\"primary\" type=\"submit\">Save profile</button></div></form></section>");
     } else if (!strcmp(tab,"status")) {
-        status_editor(&b,p);
+        status_editor(&b,p,base);
     } else {
-        buf(&b,"<section class=\"preference-card\"><form class=\"form-stack\" data-account=\"%s\">",tab);
+        buf(&b,"<section class=\"preference-card\">");
+        preference_form(&b,base,tab,tab);
         if (!strcmp(tab,"notifications")) {
             choices(&b,"notify","Notify me about",str(p,"notify"),(const char *const[]){"mentions",
                 "Direct messages, mentions, and followed threads","all","All messages in conversations I’ve joined","nothing","Nothing",NULL});
@@ -551,7 +610,7 @@ bare_response *preferences_view(bare_request *r)
             check(&b,"format_toolbar","Show the formatting toolbar above message fields",p,true);
             check(&b,"timezone_warning","Warn when it’s outside a direct-message recipient’s local working hours",p,true);
         }
-        buf(&b,"<div class=\"preference-actions\"><button class=\"primary\">Save preferences</button></div></form></section>");
+        buf(&b,"<div class=\"preference-actions\"><button class=\"primary\" type=\"submit\">Save preferences</button></div></form></section>");
         if (!strcmp(tab,"notifications"))
             buf(&b,"<section class=\"preference-card\"><h3>This device</h3><p>On iPhone or iPad, install Super Simple Chat on your Home Screen first.</p>"
                 "<p data-push-status role=\"status\">Checking push availability…</p>"

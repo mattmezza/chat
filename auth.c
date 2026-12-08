@@ -268,6 +268,10 @@ bare_response *home(bare_request *r)
     bare_status access = chat_authorize(r, BARE_SESSION);
     if (access != BARE_OK) {
         if (access != BARE_UNAUTHENTICATED) return problem(r, 503, "Super Simple Chat is temporarily unavailable.");
+#ifdef APP_HTML
+        if (*key && !strcmp(screen,"preferences") && bare_htmx_fragment(r))
+            return problem(r,401,"Please sign in.");
+#endif
         bare_str query = bare_request_query(r);
         if (query.len > 2048 || (query.len && (memchr(query.data, '\n', query.len) || memchr(query.data, '\r', query.len) ||
             memchr(query.data, '\\', query.len))))
@@ -290,13 +294,20 @@ bare_response *home(bare_request *r)
     if (*key) {
         int status = workspace_page_status(r, a, key, screen, selection);
         if (status != 200) return problem(r, status, status == 403 ? "This page requires permission." : "Page unavailable.");
+        if (!strcmp(screen,"preferences") && bare_htmx_fragment(r)) {
+            bare_response *fragment = preferences_view(r);
+            bare_htmx_vary(fragment);
+            return fragment;
+        }
     }
     bare_html_field fields[] = {
         {.name = "csrf", .value = {a->csrf, 64}},
         social_preview(r),
         {.name = "reload", .trusted_html = true},
     };
-    return render_page(r, "home", fields, sizeof(fields)/sizeof(*fields));
+    bare_response *page = render_page(r, "home", fields, sizeof(fields)/sizeof(*fields));
+    if (*key && !strcmp(screen,"preferences")) bare_htmx_vary(page);
+    return page;
 #else
     (void)a;
     return ok(r);

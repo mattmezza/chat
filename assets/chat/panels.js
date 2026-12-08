@@ -1,10 +1,11 @@
+import htmx from "/assets/htmx.js";
 import { configurePush, localDateTime, preparePush } from "/assets/chat/account.js?v=3";
 
 export function createPanels(ui) {
   const {
     $, api, fragment, template, toast, popup, openDialog, bindForm, confirmAction,
     showPanel, selectChannel, switchWorkspace, refresh, loadDetails, loadingPlaceholder, pageProgress, buttonPending,
-    workspacePath, path, getState, getChannel, viewVersion, queued, discardJob, applyPreferences, setViewUrl, jumpToActivity, modalForm, fillProfileTime,
+    workspacePath, path, getState, getChannel, viewVersion, queued, discardJob, setViewUrl, jumpToActivity, modalForm, fillProfileTime, csrf,
   } = ui;
   const panel = $("#panel-page");
   const dialog = $("#dialog");
@@ -15,12 +16,13 @@ export function createPanels(ui) {
   const channelAction = (action, data, base = path()) => api(base + "/details/" + action, data);
   const url = (route, params) => route + "?" + new URLSearchParams({ fragment: "1", ...params });
   const insights = (name, params, base = workspacePath()) => url(base + "/insights/" + name, params);
-  let pageRequest, dialogRequest;
+  let pageRequest, dialogRequest, preferenceRequest;
   dialog.addEventListener("close", () => {
     if (!dialog.open && dialogRequest?.fromDialog) dialogRequest.abort();
   });
 
   async function page(nav, route, options) {
+    preferenceRequest?.request.abort();
     pageRequest?.abort();
     const current = new AbortController();
     pageRequest = current;
@@ -510,15 +512,113 @@ export function createPanels(ui) {
   }
 
   async function preferences(tab = "profile", options) {
-    const base = getState().workspace ? workspacePath() : "";
-    if (!await page("preferences", base + "/preferences/" + tab, { ...options, params: { tab } })) return;
-    const version = viewVersion();
+    pageRequest?.abort();
+    const workspace = getState().data?.workspaces.find((item) => item.id === getState().workspace);
+    const base = workspace ? `/app/${workspace.url_key}` : "";
+    await htmx.ajax("GET", base + "/preferences/" + tab, {
+      source: panel, target: panel, swap: "innerHTML", preference: { history: options?.history },
+    });
+  }
+
+  window.addEventListener("popstate", () => preferenceRequest?.request.abort());
+  document.addEventListener("htmx:before:request", ({ detail: { ctx } }) => {
+    const source = ctx.sourceElement;
+    if (!ctx.preference && !source.closest("[data-preferences]")) return;
+    ctx.preference ??= {};
+    const request = ctx.request;
+    const write = request.method === "POST";
+    if (write) {
+      let body;
+      if (source.hasAttribute("data-avatar-upload")) {
+        body = source.files[0];
+        if (!body) {
+          request.abort();
+          return;
+        }
+      } else {
+        const form = request.form;
+        const data = Object.fromEntries(request.body);
+        if (source.hasAttribute("data-clear-status")) {
+          body = JSON.stringify({ emoji: "", status: "", until: 0 });
+        } else {
+          if (form) {
+            if (data.bio) data.bio = data.bio.replace(/\r\n/g, "\n");
+            for (const input of form.querySelectorAll("input[type=checkbox]")) data[input.name] = input.checked;
+            if (form.dataset.account === "status")
+              data.until = data.expiry === "custom" ? Math.round(new Date(data.expires).getTime() / 1000) :
+                (+data.expiry ? Math.round(Date.now() / 1000) + +data.expiry : 0);
+            if (form.dataset.account === "notifications")
+              data.paused_until = data.pause ? Math.round(new Date(data.pause).getTime() / 1000) : 0;
+          }
+          body = JSON.stringify(data);
+        }
+      }
+      request.body = body;
+      request.headers["Content-Type"] = typeof body === "string" ? "application/json" : body.type || "application/octet-stream";
+      request.headers["X-CSRF-Token"] = csrf;
+    }
+    preferenceRequest?.request.abort();
+    preferenceRequest = ctx;
+    Object.assign(ctx.preference, {
+      version: viewVersion(), write, workspace: getState().workspace, focused: request.submitter || source,
+      done: pageProgress(write ? "Saving preferences…" : "Loading preferences…"),
+    });
+    panel.setAttribute("aria-busy", "true");
+  });
+  document.addEventListener("htmx:before:swap", (event) => {
+    const { ctx } = event.detail;
+    if (ctx.preference && (ctx !== preferenceRequest || ctx.request.signal.aborted ||
+        ctx.preference.version !== viewVersion() || ctx.response.status >= 400)) event.preventDefault();
+  });
+  document.addEventListener("htmx:after:swap", ({ detail: { ctx } }) => {
+    if (ctx !== preferenceRequest) return;
+    const root = $("[data-preferences]", panel);
+    if (!root) return;
+    const tab = root.dataset.preferences;
+    if (!ctx.preference.write) {
+      panel.onsubmit = null;
+      showPanel("preferences", null, { history: ctx.preference.history, params: { tab } });
+    }
+    if (ctx.target === panel) bindPreferences(root, tab);
+    if (ctx.preference.write) {
+      const field = ctx.preference.focused;
+      const next = field.type === "submit" && ctx.request.form?.dataset.account
+        ? $(`[data-account="${ctx.request.form.dataset.account}"] button[type=submit]`, root) : null;
+      if (next) next.dataset.preferenceRestoreFocus = "";
+      toast("Preferences saved.");
+      if (getState().workspace === ctx.preference.workspace) refresh().catch(error);
+    }
+  });
+  document.addEventListener("htmx:finally:request", ({ detail: { ctx } }) => {
+    if (ctx !== preferenceRequest) return;
+    preferenceRequest = undefined;
+    panel.removeAttribute("aria-busy");
+    ctx.preference.done();
+    const focused = $("[data-preference-restore-focus]", panel);
+    if (focused) {
+      focused.removeAttribute("data-preference-restore-focus");
+      focused.focus({ preventScroll: true });
+    }
+    if (ctx.request.signal.aborted) return;
+    if (ctx.response?.status === 401) {
+      location.href = "/login?" + new URLSearchParams({ next: location.pathname + location.search });
+    } else if (!ctx.response || ctx.response.status >= 400) {
+      let message;
+      try { message = JSON.parse(ctx.text).error; } catch {}
+      toast(message || (ctx.preference.write ? "Preferences could not be saved." : "Preferences could not be loaded."));
+    }
+  });
+
+  function bindPreferences(root, tab) {
+    const nav = $(".preference-tabs", root), selected = $("[aria-current]", nav);
+    const tabsBox = nav.getBoundingClientRect(), selectedBox = selected.getBoundingClientRect();
+    if (selectedBox.right > tabsBox.right) nav.scrollLeft += selectedBox.right - tabsBox.right + 8;
     let pushDevice;
     if (tab === "notifications") {
       const notice = $("[data-push-status]", panel);
       const enable = $('[data-push="on"]', panel), disable = $('[data-push="off"]', panel);
       preparePush(api).then((device) => {
-        if (viewVersion() !== version) return;
+        if (!root.isConnected) return;
         pushDevice = device;
         enable.disabled = !device.bytes;
         disable.disabled = !device.subscription;
@@ -526,29 +626,16 @@ export function createPanels(ui) {
           ? (device.subscription ? "Push is enabled on this device." : "Push is available on this device.")
           : "Web Push needs to be configured by your administrator.";
       }).catch((reason) => {
-        if (viewVersion() === version) notice.textContent = reason.message;
+        if (root.isConnected) notice.textContent = reason.message;
       });
     }
-    const send = async (which, payload) => {
-      const profile = await api(base + "/account/" + which, payload);
-      if (base !== (getState().workspace ? workspacePath() : "")) return;
-      if (["show_display", "name", "display_name", "clock", "link_previews", "quick_reactions", "reaction_1", "reaction_2", "reaction_3"].some(
-        (key) => getState().data.me[key] !== profile[key]))
-        getState().timelineVersion = null;
-      getState().data.me = profile;
-      applyPreferences(profile);
-      toast("Preferences saved.");
-      await refresh();
-      if (viewVersion() === version) await preferences(tab, { history: false });
-    };
-    for (const field of panel.querySelectorAll("[data-date-value]"))
+    for (const field of root.querySelectorAll("[data-date-value]"))
       if (+field.dataset.dateValue) field.value = localDateTime(+field.dataset.dateValue);
-    panel.onclick = async (event) => {
-      const btn = event.target.closest("[data-preference-tab],[data-push],[data-clear-status],[data-avatar-remove],[data-status-emoji]");
+    root.onclick = async (event) => {
+      const btn = event.target.closest("[data-push],[data-status-emoji]");
       if (!btn) return;
       try {
         if (btn.dataset.statusEmoji) btn.form.elements.emoji.value = btn.dataset.statusEmoji;
-        else if (btn.dataset.preferenceTab) await preferences(btn.dataset.preferenceTab);
         else if (btn.dataset.push) {
           if (!pushDevice) return;
           await configurePush(api, btn.dataset.push === "on", pushDevice);
@@ -557,11 +644,10 @@ export function createPanels(ui) {
           if (notice) notice.textContent = pushDevice.subscription
             ? "Push is enabled on this device." : "Push is disabled on this device.";
           toast(btn.dataset.push === "on" ? "Push enabled on this device." : "Push disabled on this device.");
-        } else if ("clearStatus" in btn.dataset) await send("status", { emoji: "", status: "", until: 0 });
-        else await send("avatar-remove", {});
+        }
       } catch (reason) { error(reason); }
     };
-    panel.onchange = async (event) => {
+    root.onchange = (event) => {
       const field = event.target;
       if (field.name === "expiry") {
         const { expires, snooze } = field.form.elements;
@@ -571,31 +657,6 @@ export function createPanels(ui) {
         snooze.disabled = field.value === "0";
         if (snooze.disabled) snooze.checked = false;
       }
-      if ("avatarUpload" in field.dataset && field.files[0]) {
-        try {
-          await api(workspacePath() + "/profile/avatar", field.files[0]);
-          await refresh();
-          await preferences(tab, { history: false });
-        } catch (reason) { error(reason); }
-      }
-    };
-    panel.onsubmit = async (event) => {
-      const form = event.target.closest("[data-account]");
-      if (!form) return;
-      event.preventDefault();
-      const which = form.dataset.account;
-      const data = Object.fromEntries(new FormData(form));
-      if (data.bio) data.bio = data.bio.replace(/\r\n/g, "\n");
-      for (const input of form.querySelectorAll("input[type=checkbox]")) data[input.name] = input.checked;
-      if (which === "status")
-        data.until = data.expiry === "custom" ? Math.round(new Date(data.expires).getTime() / 1000) :
-          (+data.expiry ? Math.round(Date.now() / 1000) + +data.expiry : 0);
-      if (which === "notifications") data.paused_until = data.pause ? Math.round(new Date(data.pause).getTime() / 1000) : 0;
-      const submit = $(":scope button:not([type=button]):last-of-type", form);
-      if (submit) submit.disabled = true;
-      try { await send(which, data); }
-      catch (reason) { error(reason); }
-      finally { if (submit) submit.disabled = false; }
     };
     const outbox = $("[data-outbox]", panel);
     const workspaceJobs = outbox ? queued().filter((job) => job.workspace === getState().workspace && !job.sent) : [];
