@@ -9,21 +9,21 @@
   },
   "shared_idle": {
     "quiet_send": {
-      "p50_ms": 8.94,
-      "p95_ms": 10.95,
-      "p99_ms": 11.59
+      "p50_ms": 10.26,
+      "p95_ms": 14.35,
+      "p99_ms": 16.71
     },
     "quiet_send_to_websocket": {
-      "p50_ms": 200.3,
-      "p95_ms": 250.1,
-      "p99_ms": 250.43
+      "p50_ms": 200.33,
+      "p95_ms": 219.81,
+      "p99_ms": 260.38
     },
     "quiet_writer_lock_probe": {
-      "samples": 161,
+      "samples": 160,
       "busy": 0,
       "p50_ms": 0.07,
-      "p95_ms": 0.1,
-      "p99_ms": 0.29
+      "p95_ms": 0.11,
+      "p99_ms": 8.32
     },
     "hot_completed": 0,
     "hot_http_errors": {},
@@ -32,56 +32,56 @@
   },
   "shared_under_load": {
     "quiet_send": {
-      "p50_ms": 30.52,
-      "p95_ms": 650.8,
-      "p99_ms": 2547.92
+      "p50_ms": 61.4,
+      "p95_ms": 860.96,
+      "p99_ms": 1164.92
     },
     "quiet_send_to_websocket": {
-      "p50_ms": 204.81,
-      "p95_ms": 829.24,
-      "p99_ms": 2618.92
+      "p50_ms": 209.81,
+      "p95_ms": 970.0,
+      "p99_ms": 1369.51
     },
     "quiet_writer_lock_probe": {
-      "samples": 76,
-      "busy": 2,
-      "p50_ms": 8.41,
-      "p95_ms": 629.71,
-      "p99_ms": 629.9
+      "samples": 58,
+      "busy": 3,
+      "p50_ms": 20.1,
+      "p95_ms": 532.08,
+      "p99_ms": 632.27
     },
-    "hot_completed": 974,
+    "hot_completed": 501,
     "hot_http_errors": {},
-    "hot_sends_per_second": 69.7,
+    "hot_sends_per_second": 41.2,
     "hot_send": {
-      "p50_ms": 26.96,
-      "p95_ms": 355.14,
-      "p99_ms": 998.2
+      "p50_ms": 52.16,
+      "p95_ms": 767.93,
+      "p99_ms": 1571.85
     }
   },
   "dedicated_under_load": {
     "quiet_send": {
-      "p50_ms": 9.68,
-      "p95_ms": 12.04,
-      "p99_ms": 18.64
+      "p50_ms": 10.55,
+      "p95_ms": 23.15,
+      "p99_ms": 32.5
     },
     "quiet_send_to_websocket": {
-      "p50_ms": 200.26,
-      "p95_ms": 219.01,
-      "p99_ms": 219.55
+      "p50_ms": 200.4,
+      "p95_ms": 210.82,
+      "p99_ms": 250.31
     },
     "quiet_writer_lock_probe": {
       "samples": 160,
       "busy": 0,
-      "p50_ms": 0.06,
-      "p95_ms": 0.37,
-      "p99_ms": 3.34
+      "p50_ms": 0.07,
+      "p95_ms": 0.53,
+      "p99_ms": 8.57
     },
-    "hot_completed": 637,
+    "hot_completed": 461,
     "hot_http_errors": {},
-    "hot_sends_per_second": 77.0,
+    "hot_sends_per_second": 55.9,
     "hot_send": {
-      "p50_ms": 26.97,
-      "p95_ms": 253.01,
-      "p99_ms": 951.73
+      "p50_ms": 34.27,
+      "p95_ms": 456.46,
+      "p99_ms": 1460.25
     }
   }
 }

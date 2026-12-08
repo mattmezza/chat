@@ -861,17 +861,17 @@ export function createMeeting(ui) {
   async function finish(current, notify = true, end = false) {
     if (!current || current.abort.signal.aborted || current.finishing) return;
     current.finishing = true;
-    if (notify && current.room) {
+    if (notify && end) {
       try {
-        await api(current.origin + (end ? "end" : "leave"), { room: current.room },
-          end ? {} : { keepalive: true });
+        await api(current.origin + "end", { room: current.room });
       } catch (reason) {
-        if (end) {
-          current.finishing = false;
-          throw reason;
-        }
+        current.finishing = false;
+        throw reason;
       }
     }
+    const departure = notify && !end && current.room
+      ? api(current.origin + "leave", { room: current.room }, { keepalive: true }).catch(() => {})
+      : null;
     current.space && clearTimeout(current.space.timer);
     current.space = null;
     current.abort.abort();
@@ -890,6 +890,7 @@ export function createMeeting(ui) {
     }
     if (recording) await recording.finished;
     if (!call) root.replaceChildren();
+    if (departure) await departure;
     refresh().catch(() => {});
   }
   const control = async (event) => {
