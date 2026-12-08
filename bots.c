@@ -55,11 +55,12 @@ bare_response *bot_messages(bare_request *r)
     if (!write) {
         Id after=integer(query(r,"after")), before=integer(query(r,"before"));
         Json *out=json_object_new_object();
-        const char *base="SELECT m.id,coalesce(nullif(m.source_body,''),m.body) body,m.created,m.user_id,m.thread_id,m.quote_id,"
+        const char *base="SELECT m.id,CASE WHEN m.deleted_at IS NOT NULL THEN 'Message deleted' "
+            "ELSE coalesce(nullif(m.source_body,''),m.body) END body,m.created,m.user_id,m.thread_id,m.quote_id,"
             "coalesce(m.original_author,nullif(u.display_name,''),u.name,'Former teammate') author "
             "FROM messages m LEFT JOIN users u ON u.id=m.user_id "
             "WHERE m.channel_id=? AND m.id>? AND m.id<? ORDER BY m.id %s LIMIT 100";
-        char statement[420];
+        char statement[512];
         snprintf(statement,sizeof(statement),base,after?"ASC":"DESC");
         add(out,"messages",rows(db,statement,"iii",channel,after,before>0?before:9223372036854775807LL));
         sqlite3_close(db);

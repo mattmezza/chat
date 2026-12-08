@@ -107,6 +107,8 @@ void audit(sqlite3 *, Id, Id, const char *, const char *);
 void retention(sqlite3 *, Id);
 bool message_delivery(sqlite3 *, Id, Id);
 Id insert_message(Context *, const char *, Id, Id, const char *);
+bool message_edit_open(const Context *, Id message);
+bool delete_message(const Context *, Id message);
 bool push_keygen(void);
 bool push_configured(void);
 int push_send(const char *, const char *, const char *, const char *);
@@ -126,6 +128,8 @@ void profile_markup(Buffer *,const char *,const Context *,bool);
 bool markup_fence(const char *, const char *, size_t *);
 bool activity_message(sqlite3 *, Id, Id, bool);
 Id activity_count(sqlite3 *, Id);
+Id activity_latest(sqlite3 *, Id);
+Json *activity_unread_workspaces(sqlite3 *, Id);
 Json *activity_rows(sqlite3 *, Id, Id, Id, Id, bool, Id);
 Json *push_activity_rows(sqlite3 *, Id, Id, Id);
 #define CHAT_PUSH_ACTIVITY_ALLOWED(clock) \

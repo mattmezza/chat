@@ -339,6 +339,11 @@ bare_response *workspace_action(bare_request *r)
                     add_int(out, "members", number(c.db, "SELECT count(*) FROM group_members WHERE group_id=?", "i", id));
             }
         }
+    } else if (!strcmp(action,"edit-window")) {
+        Id minutes=val(p,"minutes");
+        denied=!admin(&c);
+        if (!denied && json_object_is_type(item(p,"minutes"),json_type_int) && minutes>=0 && minutes<=2147483647)
+            success=run_sql(c.db,"UPDATE workspaces SET message_edit_minutes=? WHERE id=?","ii",minutes,ws);
     } else if (!strcmp(action, "retention")) {
         Id days = val(p, "days");
         denied = !admin(&c);
@@ -419,6 +424,8 @@ bare_response *workspace_action(bare_request *r)
             snprintf(detail, sizeof(detail), "Invitation for %s", str(p, "email"));
         else if (!strcmp(action, "retention"))
             snprintf(detail, sizeof(detail), "%lld days", val(p, "days"));
+        else if (!strcmp(action,"edit-window"))
+            snprintf(detail,sizeof(detail),"%lld minutes",val(p,"minutes"));
         audit(c.db, ws, actor, event, detail);
     }
     if (success && !strcmp(action, "retention"))
@@ -653,7 +660,8 @@ bare_response *insights(bare_request *r)
         bool display=prefers_display_names(&c);
         Json *messages=rows(c.db,
                  "SELECT "
-                 "m.id,m.channel_id,m.thread_id,m.body,m.created,coalesce(m.original_author," CHAT_USER_NAME("u","?6")
+                 "m.id,m.channel_id,m.thread_id,CASE WHEN m.deleted_at IS NOT NULL THEN 'Message deleted' ELSE m.body END body,"
+                 "m.created,coalesce(m.original_author," CHAT_USER_NAME("u","?6")
                  ",'Former teammate') author,"
                  "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE c.name END channel "
                  "FROM messages m JOIN channels c ON c.id=m.channel_id LEFT JOIN users u ON u.id=m.user_id "
@@ -734,7 +742,8 @@ bare_response *insights(bare_request *r)
                  "WHERE a.workspace_id=?1 AND a.id<?2 ORDER BY a.id DESC LIMIT 60",
                  "iii",ws,before ? before : (Id)9223372036854775807LL,(Id)prefers_display_names(&c)));
     } else if (!strcmp(view, "settings") && permitted) {
-        add(out, "workspace", rows(c.db, "SELECT id,name,color,retention,icon_version FROM workspaces WHERE id=?", "i", ws));
+        add(out, "workspace", rows(c.db,
+            "SELECT id,name,color,retention,icon_version,message_edit_minutes FROM workspaces WHERE id=?", "i", ws));
 #ifdef APP_HTML
         if (!fragment || !strcmp(query(r, "tab"), "apps"))
 #endif

@@ -2,7 +2,9 @@
 
 Choose **More message actions** to quote, pin, save, or follow a message. The composer shows an excerpt when you quote a message. Start a line with `> ` to format your own block quote, or choose **Block quote** in the formatting toolbar. Open **Pins** or **N pinned** in the conversation header to jump to pinned messages.
 
-Open a search result or Activity entry to see the message in context. Scroll up or down for more history, choose a date divider to jump to a day, or use **Jump to latest** to return to the end of the conversation.
+Open a search result or Activity entry to see the message in context. Scroll up or down for more history, or use **Jump to newest** to return to the end of the conversation. Select a date divider for **Today**, **Yesterday**, the preceding weekdays, or a custom date.
+
+In **Workspace settings → Data management**, owners and admins can set how long authors have to edit a message. The default is 120 minutes from when it was sent. Set the window to 0 to disable edits. Deleting a message removes its content and attachments and leaves an attributed note in its place. Existing thread replies stay in the conversation.
 
 Click an attached image or filename to open its preview with the conversation thread alongside it. The same composer controls are available in conversations, threads, and call chat.
 

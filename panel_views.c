@@ -683,6 +683,16 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
             table_end(b);
         }
     } else if (!strcmp(tab, "data")) {
+        box(b,"Message editing");
+        box_body(b);
+        buf(b,"<form id=\"edit-window\" class=\"form-stack\">");
+        char minutes[32];
+        snprintf(minutes,sizeof(minutes),"%lld",val(config,"message_edit_minutes"));
+        field(b,"minutes","Time allowed to edit a message (minutes)",minutes,
+            "type=\"number\" required min=\"0\" max=\"2147483647\" step=\"1\" aria-describedby=\"edit-window-note\"");
+        buf(b,"<p id=\"edit-window-note\">The window starts when the message is sent. Set it to 0 to disable editing.</p>");
+        form_save(b,"Save edit window");
+        box_end(b);
         box(b, "Retention");
         box_body(b);
         buf(b, "<form id=\"retention\" class=\"form-stack\">");
@@ -738,12 +748,14 @@ bare_response *view_insights(Context *c, Json *data, const char *view, Id days)
     bool results_view = !strcmp(view, "search") || !strcmp(view, "saved") || !strcmp(view, "threads");
     if (results_view) {
         bool page = !cursor && strcmp(view, "search");
+        bool threads = !strcmp(view,"threads");
         if (page) {
-            view_page(&b, !strcmp(view, "saved") ? "Saved messages" : "Threads", NULL);
-            buf(&b, "<div class=\"data-box\" id=\"result-feed\">");
+            if (threads) buf(&b,"<div class=\"wide-page threads-page\">");
+            view_page(&b, threads ? "Threads" : "Saved messages", NULL);
+            buf(&b, "<div class=\"%s\" id=\"result-feed\">",threads ? "feature-list" : "data-box");
         }
         results(&b, data, view, cursor, *query(r, "q") != '\0');
-        if (page) buf(&b, "</div>");
+        if (page) buf(&b, threads ? "</div></div>" : "</div>");
     } else if (!strcmp(view, "audit")) audit_page(&b, data, cursor);
     else if (!strcmp(view, "settings")) settings_page(&b, c, data, query(r, "tab"));
     else analytics_page(&b, c, data, view, days);
@@ -918,7 +930,7 @@ bare_response *view_panel(bare_request *r)
         groups_page(&b,&c,integer(query(r,"after")));
     } else if (!strcmp(view,"people") || !strcmp(view,"channels")) {
         bool channels = !strcmp(view,"channels");
-        buf(&b,"<div class=\"wide-page directory-page %s-directory\">",view);
+        buf(&b,"<div class=\"wide-page %s-directory\">",view);
         view_page(&b,channels ? "Channels" : "People",
             channels && strcmp(c.role,"guest") ?
             "<button type=\"button\" class=\"primary\" data-do=\"new-channel\"><i class=\"icon i-plus\" aria-hidden=\"true\"></i> Create channel</button>" :

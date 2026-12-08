@@ -1,17 +1,17 @@
 export function liveUpdates(apply, catchUp, typing) {
-  let workspace = 0, channel = 0, socket, retry, fallback, heartbeat, deadline;
+  let workspace = 0, channel = 0, socket, retry, fallback, deadline;
   let delay = 1000, connected = false, thread = 0;
 
-  function stopHeartbeat() {
-    clearInterval(heartbeat);
+  function expectFrame(connection, milliseconds) {
     clearTimeout(deadline);
+    deadline = setTimeout(() => connection.close(), milliseconds);
   }
 
   function stop() {
     clearTimeout(retry);
     clearInterval(fallback);
     retry = fallback = undefined;
-    stopHeartbeat();
+    clearTimeout(deadline);
     const previous = socket;
     socket = undefined;
     connected = false;
@@ -19,8 +19,9 @@ export function liveUpdates(apply, catchUp, typing) {
   }
 
   function polling() {
-    const current = () => !connected && !!workspace && !document.hidden && navigator.onLine;
-    if (current()) catchUp(workspace, channel, current).catch(() => {});
+    const ws = workspace, chat = channel;
+    const current = () => !connected && !!ws && ws === workspace && chat === channel && navigator.onLine;
+    if (current()) catchUp(ws, chat, current).catch(() => {});
   }
 
   function reconnect() {
@@ -36,7 +37,7 @@ export function liveUpdates(apply, catchUp, typing) {
   }
 
   function connect() {
-    if (!workspace || socket || retry || document.hidden || !navigator.onLine) return;
+    if (!workspace || socket || retry || !navigator.onLine) return;
     const ws = workspace;
     const url = new URL(`/w/${ws}/live`, location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -48,24 +49,24 @@ export function liveUpdates(apply, catchUp, typing) {
       return;
     }
     socket = next;
-    deadline = setTimeout(() => next.close(), 10000);
+    expectFrame(next, 10000);
     next.addEventListener("open", () => {
       if (socket !== next) return;
       next.send(String(channel));
       if (thread) next.send("v" + thread);
-      heartbeat = setInterval(() => {
-        next.send("ping");
-        clearTimeout(deadline);
-        deadline = setTimeout(() => next.close(), 10000);
-      }, 25000);
     });
     next.addEventListener("message", ({ data }) => {
       if (socket !== next) return;
       if (data === "pong") {
-        if (connected) clearTimeout(deadline);
+        if (connected) expectFrame(next, 75000);
         return;
       }
       const update = JSON.parse(data);
+      if (update.heartbeat) {
+        next.send("ping");
+        if (connected) expectFrame(next, 75000);
+        return;
+      }
       if (update.typing) {
         if (update.channel === channel && update.thread === thread) typing(update);
         return;
@@ -73,7 +74,7 @@ export function liveUpdates(apply, catchUp, typing) {
       if (!update.access && update.channel !== channel) return;
       connected = true;
       delay = 1000;
-      clearTimeout(deadline);
+      expectFrame(next, 75000);
       clearInterval(fallback);
       fallback = undefined;
       apply(ws, channel, update);
@@ -83,8 +84,8 @@ export function liveUpdates(apply, catchUp, typing) {
       socket = undefined;
       connected = false;
       typing();
-      stopHeartbeat();
-      reconnect();
+      clearTimeout(deadline);
+      if (navigator.onLine) reconnect();
     });
   }
 
@@ -97,12 +98,23 @@ export function liveUpdates(apply, catchUp, typing) {
       }
       const changed = channel !== activeChannel;
       channel = activeChannel;
-      if (!workspace || document.hidden || !navigator.onLine) stop();
+      if (!workspace || !navigator.onLine) stop();
       else if (changed && socket?.readyState === WebSocket.OPEN) {
         typing();
         socket.send(String(channel));
         if (thread) socket.send("v" + thread);
       } else connect();
+    },
+    wake() {
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send("ping");
+        expectFrame(socket, 10000);
+      } else if (workspace && !socket && navigator.onLine) {
+        clearTimeout(retry);
+        retry = undefined;
+        connect();
+        if (fallback) polling();
+      }
     },
     thread(id) {
       if (thread === id) return;

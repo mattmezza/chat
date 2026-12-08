@@ -355,6 +355,25 @@ Id activity_count(sqlite3 *db, Id user)
     return count;
 }
 
+Id activity_latest(sqlite3 *db, Id user)
+{
+    Buffer b={0};
+    buf(&b,"SELECT a.id %s ORDER BY a.id DESC LIMIT 1",activity_join);
+    Id latest=b.failed ? 0 : number(db,b.data,"i",user);
+    clear(&b);
+    return latest;
+}
+
+Json *activity_unread_workspaces(sqlite3 *db, Id user)
+{
+    Buffer b={0};
+    buf(&b,"SELECT c.workspace_id workspace,count(*) unread %s AND a.read_at IS NULL "
+        "GROUP BY c.workspace_id ORDER BY c.workspace_id",activity_join);
+    Json *counts=b.failed ? json_object_new_array() : rows(db,b.data,"i",user);
+    clear(&b);
+    return counts;
+}
+
 static const char *reason_name(Id reason)
 {
     switch (reason) {
@@ -373,8 +392,10 @@ bare_response *activity_feed(bare_request *r)
     if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
     bool unread=!strcmp(query(r,"unread"),"1");
     Id cursor=integer(query(r,"before"));
-    Json *list=activity_rows(c.db,c.actor->id,0,cursor,0,unread,41);
     bool fragment=!strcmp(query(r,"fragment"),"1");
+    Id latest=fragment && !cursor ? activity_latest(c.db,c.actor->id) : 0;
+    Id total=fragment && !cursor ? activity_count(c.db,c.actor->id) : 0;
+    Json *list=activity_rows(c.db,c.actor->id,0,cursor,0,unread,41);
     Json *me=fragment && !cursor ? account_profile(c.db,c.actor->id,preference_workspace(&c)) : NULL;
     sqlite3_close(c.db);
     if (!fragment) return reply(r,list,200);
@@ -392,8 +413,9 @@ bare_response *activity_feed(bare_request *r)
         if (snoozed) buf(&b,"<div class=\"activity-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i>"
             "<span>Push and email are snoozed until <time data-local-time=\"%lld\" data-clock></time>.</span></div>",until);
         buf(&b,"<div class=\"feature-filter\"><button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"0\">All activity</button>"
-            "<button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"1\">Unread</button></div><div class=\"feature-list\">",
-            unread?"false":"true", unread?"true":"false");
+            "<button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"1\">Unread</button></div>"
+            "<div class=\"feature-list\" data-activity-feed=\"%lld:%lld\" data-unread-only=\"%d\">",
+            unread?"false":"true", unread?"true":"false",latest,total,unread);
     }
     for (size_t i=0;i<count && i<40;i++) {
         Json *p=json_object_array_get_idx(list,i);

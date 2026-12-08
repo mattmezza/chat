@@ -16,7 +16,7 @@ export function createPanels(ui) {
   const channelAction = (action, data, base = path()) => api(base + "/details/" + action, data);
   const url = (route, params) => route + "?" + new URLSearchParams({ fragment: "1", ...params });
   const insights = (name, params, base = workspacePath()) => url(base + "/insights/" + name, params);
-  let pageRequest, dialogRequest, preferenceRequest;
+  let pageRequest, dialogRequest, preferenceRequest, activityRequest, activityVersion;
   dialog.addEventListener("close", () => {
     if (!dialog.open && dialogRequest?.fromDialog) dialogRequest.abort();
   });
@@ -338,10 +338,42 @@ export function createPanels(ui) {
     await load().catch(error);
   }
 
+  async function syncActivity(version = activityVersion) {
+    activityVersion = version;
+    const feed = $("[data-activity-feed]", panel);
+    if (!version || !feed || feed.dataset.activityFeed === version ||
+        (activityRequest?.feed === feed && activityRequest.version === version)) return;
+    activityRequest?.abort();
+    const request = new AbortController();
+    activityRequest = Object.assign(request, { feed, version });
+    try {
+      const base = getState().workspace ? workspacePath() : "";
+      const content = await fragment(url(base + "/activity", { unread: feed.dataset.unreadOnly }), request.signal);
+      const replacement = $("[data-activity-feed]", content);
+      if (!replacement || request.signal.aborted || !feed.isConnected) return;
+      const scroll = panel.scrollTop;
+      const active = feed.contains(document.activeElement) ? document.activeElement : null;
+      const row = active?.dataset.activityId || (scroll ? [...feed.querySelectorAll("[data-activity-id]")]
+        .find((link) => link.getBoundingClientRect().bottom > panel.getBoundingClientRect().top)?.dataset.activityId : null);
+      const anchor = row && $(`[data-activity-id="${row}"]`, feed);
+      const next = row && $(`[data-activity-id="${row}"]`, replacement);
+      const before = anchor?.getBoundingClientRect().top;
+      feed.replaceWith(replacement);
+      if (next && scroll) panel.scrollTop += next.getBoundingClientRect().top - before;
+      else panel.scrollTop = scroll;
+      if (active) (next || $("[data-activity-filter][aria-pressed=true]", panel))?.focus({ preventScroll: true });
+    } catch {
+      // Leave the existing feed visible if the connection drops during a refresh.
+    } finally {
+      if (activityRequest === request) activityRequest = undefined;
+    }
+  }
+
   async function activity(unread = false, options) {
     const base = getState().workspace ? workspacePath() : "";
     if (!await page("activity", url(base + "/activity", { unread: +unread }), { ...options, params: { unread: +unread } })) return;
     const version = viewVersion();
+    void syncActivity();
     const snooze = async (until) => {
       getState().data.me = await api(base + "/account/snooze", { until });
       await refresh();
@@ -954,6 +986,14 @@ export function createPanels(ui) {
           await refresh();
           toast("Workspace appearance saved.");
         } catch (reason) { error(reason); }
+      } else if (form.id === "edit-window") {
+        const button = $("button[type=submit]", form);
+        buttonPending(button, true);
+        try {
+          await write("edit-window", { minutes: Number(fields.get("minutes")) });
+          toast("Message edit window saved.");
+        } catch (reason) { error(reason); }
+        finally { buttonPending(button, false); }
       } else if (form.id === "retention") {
         const days = +fields.get("days");
         confirmAction("Update retention", days ? `Messages older than ${days} days will be removed.`
@@ -969,7 +1009,7 @@ export function createPanels(ui) {
   }
 
   return {
-    composeDM, search, preferences, activity, archived, scheduled, directory, groups, files, profile, resultPage, analytics, settings, bots,
+    composeDM, search, preferences, activity, syncActivity, archived, scheduled, directory, groups, files, profile, resultPage, analytics, settings, bots,
     actions: {
       search: () => search(), activity: () => activity(), archived: () => archived(), scheduled: () => scheduled(),
       people: () => directory("people"),

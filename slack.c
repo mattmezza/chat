@@ -152,7 +152,8 @@ static Json *api_message(Json *row)
 
 static const char message_fields[]=
     "SELECT m.id,m.created,m.user_id,m.thread_id,p.created thread_time,b.id bot,"
-    "coalesce(m.api_text,nullif(m.source_body,''),m.body) text,m.api_blocks blocks,m.api_attachments attachments,"
+    "CASE WHEN m.deleted_at IS NOT NULL THEN 'Message deleted' ELSE coalesce(m.api_text,nullif(m.source_body,''),m.body) END text,"
+    "m.api_blocks blocks,m.api_attachments attachments,"
     "(SELECT count(*) FROM messages WHERE thread_id=m.id) replies FROM messages m "
     "LEFT JOIN messages p ON p.id=m.thread_id LEFT JOIN bots b ON b.user_id=m.user_id ";
 
@@ -303,11 +304,12 @@ static const char *post_message(Context *c,Json *p,const char *method,Json *out)
     if (edit || drop) {
         id=ts_message(c->db,c->channel,ts);
         if (!id) return "message_not_found";
-        if (!number(c->db,"SELECT 1 FROM messages WHERE id=? AND user_id=?","ii",id,c->actor->id))
+        if (!number(c->db,"SELECT 1 FROM messages WHERE id=? AND user_id=? AND deleted_at IS NULL","ii",id,c->actor->id) ||
+            (edit && !message_edit_open(c,id)))
             return drop?"cant_delete_message":"cant_update_message";
     }
     if (drop) {
-        if (!run_sql(c->db,"DELETE FROM messages WHERE id=?","i",id)) return "internal_error";
+        if (!delete_message(c,id)) return "internal_error";
         add_text(out,"ts",ts);
         field_id(out,"channel",'C',c->channel);
         return NULL;
@@ -369,7 +371,7 @@ static const char *reaction(Context *c,Json *p,bool remove)
 {
     Id id=ts_message(c->db,c->channel,str(p,"timestamp"));
     if (!id) id=ts_message(c->db,c->channel,str(p,"ts"));
-    if (!id) return "message_not_found";
+    if (!id || number(c->db,"SELECT deleted_at FROM messages WHERE id=?","i",id)) return "message_not_found";
     const char *name=str(p,"name");
     if (!*name || strlen(name)>58 || strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789_+-")!=strlen(name))
         return "invalid_name";

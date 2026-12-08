@@ -325,6 +325,25 @@ static uint64_t change_text(uint64_t stamp, const char *text)
     return change_number(stamp,0);
 }
 
+static Id activity_counts(const Context *c, Json *out, bool detailed)
+{
+    Json *groups=activity_unread_workspaces(c->db,c->actor->id);
+    uint64_t stamp=UINT64_C(14695981039346656037);
+    Id total=0;
+    for (size_t i=0;i<json_object_array_length(groups);i++) {
+        Json *row=json_object_array_get_idx(groups,i);
+        Id unread=val(row,"unread");
+        stamp=change_number(change_number(stamp,val(row,"workspace")),unread);
+        total+=unread;
+    }
+    char version[17];
+    snprintf(version,sizeof(version),"%016llx",(unsigned long long)stamp);
+    add_text(out,"activity_counts_version",version);
+    if (detailed) add(out,"unread_by_workspace",groups);
+    else json_object_put(groups);
+    return total>100 ? 100 : total;
+}
+
 static Id profile_version(const Context *c)
 {
     return number(c->db,"SELECT version FROM workspace_profile_versions WHERE workspace_id=?","i",c->workspace);
@@ -342,6 +361,7 @@ static bool workspace_stamp(const Context *c, char out[17])
     if (!s) return false;
     uint64_t stamp=change_text(UINT64_C(14695981039346656037),c->role);
     stamp=change_number(stamp,profile_version(c));
+    stamp=change_number(stamp,number(c->db,"SELECT message_edit_minutes FROM workspaces WHERE id=?","i",c->workspace));
     int status;
     while ((status=sqlite3_step(s))==SQLITE_ROW) {
         for (int i=0;i<5;i++) stamp=change_number(stamp,sqlite3_column_int64(s,i));
@@ -376,13 +396,16 @@ Json *workspace_update(const Context *c, Id channel)
         }
         sqlite3_finalize(s);
     }
-    Id unread=activity_count(c->db,c->actor->id);
+    Json *out=json_object_new_object();
+    Id unread=activity_counts(c,out,false);
+    Id activity=activity_latest(c->db,c->actor->id);
     char schedule[17], cursor[17];
     snprintf(schedule,sizeof(schedule),"%016llx",(unsigned long long)scheduled);
     uint64_t stamp=change_text(change_text(scheduled,workspace),room);
     stamp=change_number(change_number(change_number(change_number(stamp,channel),revision),unread),available);
+    stamp=change_number(stamp,activity);
+    stamp=change_text(stamp,str(out,"activity_counts_version"));
     snprintf(cursor,sizeof(cursor),"%016llx",(unsigned long long)stamp);
-    Json *out=json_object_new_object();
     add_text(out,"cursor",cursor);
     add_text(out,"workspace",workspace);
     add_int(out,"channel",channel);
@@ -391,6 +414,7 @@ Json *workspace_update(const Context *c, Id channel)
     add_text(out,"room",room);
     add_text(out,"scheduled",schedule);
     add_int(out,"unread",unread);
+    add_int(out,"activity",activity);
     return out;
 }
 
@@ -435,9 +459,14 @@ bare_response *state_view(bare_request *r)
     fragment = fragment_requested(r);
 #endif
     bool page_only = w && !fragment && !strcmp(query(r, "channels"), "1");
+    if (!fragment && !strcmp(query(r,"activity_counts"),"1")) {
+        add_int(out,"activity_unread",activity_counts(&c,out,true));
+        sqlite3_close(c.db);
+        return reply(r,out,200);
+    }
     if (!page_only) {
         add(out, "me", account_profile(c.db,a,preference_workspace(&c)));
-        add_int(out, "activity_unread", activity_count(c.db,a));
+        if (!fragment) add_int(out,"activity_unread",activity_counts(&c,out,true));
         add_int(out,"profile_version",profile_version(&c));
         add_int(out, "demo", c.actor->demo);
         const app_state *app=bare_request_app_context(r);
@@ -452,7 +481,10 @@ bare_response *state_view(bare_request *r)
     if (w) {
         add_text(out, "role", c.role);
         char stamp[17];
-        if (!page_only && !fragment && workspace_stamp(&c,stamp)) add_text(out,"sync_stamp",stamp);
+        if (!page_only && !fragment) {
+            if (workspace_stamp(&c,stamp)) add_text(out,"sync_stamp",stamp);
+            add_int(out,"message_edit_minutes",number(c.db,"SELECT message_edit_minutes FROM workspaces WHERE id=?","i",w));
+        }
         Id after = fragment ? 0 : integer(query(r, "after"));
         Json *channels = channel_rows(&c, after, 0, 251);
 #ifdef APP_HTML
@@ -521,7 +553,9 @@ bare_response *state_view(bare_request *r)
 
 static const char *const projection =
     "SELECT "
-    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,"
+    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,m.deleted_at,"
+    "CASE WHEN w.message_edit_minutes>0 THEN m.created+60*w.message_edit_minutes ELSE 0 END edit_deadline,"
+    "CASE WHEN m.deleted_at IS NOT NULL THEN coalesce(" CHAT_SCOPED_NAME("du","dp","?1") ",'A former teammate') END deleter,"
     "scope.revision reaction_revision,"
     "CASE WHEN m.user_id=?2 THEN m.nonce END nonce,coalesce(m.original_author,"
     CHAT_SCOPED_NAME("u","up","?1") ",'Former teammate') name,"
@@ -536,7 +570,8 @@ static const char *const projection =
     "EXISTS(SELECT 1 FROM members wm WHERE wm.user_id=u.id AND wm.workspace_id="
     "(SELECT workspace_id FROM channels WHERE id=m.channel_id)) workspace_member,"
     "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
-    "CASE WHEN q.channel_id=m.channel_id THEN substr(q.body,1,512) ELSE '' END quote_body,"
+    "CASE WHEN q.channel_id<>m.channel_id THEN '' WHEN q.deleted_at IS NOT NULL THEN 'Message deleted' "
+    "ELSE substr(q.body,1,512) END quote_body,"
     "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author," CHAT_SCOPED_NAME("qu","qp","?1") ",'Former teammate') ELSE '' "
     "END quote_name,"
     "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id) replies,"
@@ -547,8 +582,11 @@ static const char *const projection =
     "(SELECT kind='dm' FROM channels WHERE id=m.channel_id) direct,"
     "cr.id call_room,cr.ready call_ready,cr.ended call_ended,cr.created call_created,cr.mode call_mode,"
     "(SELECT count(DISTINCT user_id) FROM participants WHERE room_id=cr.id) call_people "
-    "FROM messages m JOIN channels scope ON scope.id=m.channel_id LEFT JOIN users u ON u.id=m.user_id "
+    "FROM messages m JOIN channels scope ON scope.id=m.channel_id JOIN workspaces w ON w.id=scope.workspace_id "
+    "LEFT JOIN users u ON u.id=m.user_id "
     "LEFT JOIN workspace_profiles up ON up.workspace_id=scope.workspace_id AND up.user_id=m.user_id "
+    "LEFT JOIN users du ON du.id=m.deleted_by "
+    "LEFT JOIN workspace_profiles dp ON dp.workspace_id=scope.workspace_id AND dp.user_id=m.deleted_by "
     "LEFT JOIN messages q ON q.id=m.quote_id "
     "LEFT JOIN users qu ON qu.id=q.user_id "
     "LEFT JOIN workspace_profiles qp ON qp.workspace_id=scope.workspace_id AND qp.user_id=q.user_id "
@@ -609,8 +647,10 @@ static void quick_reactions(Buffer *b, Json *prefs, Json *react)
 
 static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, bool joined, bool call_summary, Json *react)
 {
-    bool quick = joined && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"));
+    bool deleted=val(m,"deleted_at")>0;
+    bool quick = !deleted && joined && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"));
     bool root = !val(m,"thread_id");
+    if (deleted && (!root || !joined || !val(m,"replies"))) return;
     buf(b,"<div class=\"message-actions\" role=\"group\" aria-label=\"Message actions\">");
     if (quick) quick_reactions(b,prefs,react);
     if (root) {
@@ -628,17 +668,21 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
         {"save", "bookmark", "Save message"}, {"edit", "edit", "Edit message"},
         {"delete", "trash", "Delete message"}};
     Id author = val(m, "user_id");
-    for (size_t i = 0; i < sizeof(actions) / sizeof(*actions); i++) {
-        if ((!joined && i != 2) || (i >= 3 && call_summary) || (i == 3 && author != c->actor->id) ||
+    Id deadline=val(m,"edit_deadline");
+    for (size_t i = 0; !deleted && i < sizeof(actions) / sizeof(*actions); i++) {
+        if ((!joined && i != 2) || (i >= 3 && call_summary) ||
+            (i == 3 && (author != c->actor->id || deadline<=time(NULL))) ||
             (i == 4 && author != c->actor->id && !channel_manage(c)))
             continue;
         bool saved = i == 2 && val(m, "saved");
-        buf(b, "<button type=\"button\" class=\"%s\" data-action=\"%s\">",
+        buf(b, "<button type=\"button\" class=\"%s\" data-action=\"%s\"",
             saved ? "marked" : i == 4 ? "message-delete" : "", actions[i][0]);
+        if (i==3) buf(b," data-edit-deadline=\"%lld\"",deadline);
+        buf(b,">");
         icon(b, actions[i][1]);
         buf(b, "<span>%s</span></button>", saved ? "Remove from saved" : actions[i][2]);
     }
-    if (joined && flag(m,"pinnable")) {
+    if (!deleted && joined && flag(m,"pinnable")) {
         bool pinned = flag(m,"pinned");
         const char *label = flag(m,"direct") ? (pinned ? "Unpin from conversation" : "Pin to conversation") :
             (pinned ? "Unpin from channel" : "Pin to channel");
@@ -709,13 +753,35 @@ static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, b
     json_object_put(react);
 }
 
+static void reply_count(Buffer *b, Id replies)
+{
+    if (!replies) return;
+    buf(b,"<button class=\"replies\" data-action=\"thread\" type=\"button\">");
+    icon(b,"chat");
+    buf(b,"<span>%lld %s</span></button>",replies,replies==1 ? "reply" : "replies");
+}
+
 static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json *prefs, bool joined)
 {
+    Id id=val(m,"id");
+    if (val(m,"deleted_at")) {
+        buf(b,"<article class=\"message group system-message\" id=\"message-%lld\" data-message=\"%lld\" data-message-deleted>"
+              "<span class=\"system-message-icon\" aria-hidden=\"true\">",id,id);
+        icon(b,"trash");
+        buf(b,"</span><div class=\"message-content\"><div class=\"message-byline\"><b>Message deleted</b>"
+              "<time data-time=\"%lld\"></time></div><div class=\"message-body\">",val(m,"created"));
+        escape(b,str(m,"deleter"));
+        buf(b," deleted this message.</div>");
+        reply_count(b,val(m,"replies"));
+        buf(b,"</div>");
+        message_actions(b,m,c,prefs,joined,false,NULL);
+        buf(b,"</article>");
+        return;
+    }
     if (!strcmp(str(m,"system_event"),"call_started")) {
         call_card(b,m,c,prefs,joined);
         return;
     }
-    Id id = val(m, "id");
     const char *who = str(m, "name"), *body = str(m, "body");
     Buffer resolved = {0};
     if (flag(m,"legacy_body") && resolve_mentions(db,c->workspace,val(m,"user_id"),body,&resolved) && resolved.data)
@@ -834,12 +900,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     }
     json_object_put(files);
     Json *react = message_reactions(b,c,id,joined);
-    Id replies = val(m, "replies");
-    if (replies) {
-        buf(b, "<button class=\"replies\" data-action=\"thread\" type=\"button\">");
-        icon(b, "chat");
-        buf(b, "<span>%lld %s</span></button>", replies, replies == 1 ? "reply" : "replies");
-    }
+    reply_count(b,val(m,"replies"));
     buf(b, "</div>");
     message_actions(b,m,c,prefs,joined,false,react);
     buf(b, "</article>");
@@ -962,6 +1023,23 @@ static bool belongs(Context *c, Id id)
     return id && number(c->db, "SELECT id FROM messages WHERE id=? AND channel_id=?", "ii", id, c->channel);
 }
 
+bool message_edit_open(const Context *c, Id id)
+{
+    return number(c->db,"SELECT 1 FROM messages m JOIN workspaces w ON w.id=?1 "
+        "WHERE m.id=?2 AND m.channel_id=?3 AND m.deleted_at IS NULL AND w.message_edit_minutes>0 "
+        "AND m.created+60*w.message_edit_minutes>unixepoch()","iii",c->workspace,id,c->channel)>0;
+}
+
+bool delete_message(const Context *c, Id id)
+{
+    bool changed=run_sql(c->db,"UPDATE messages SET deleted_at=unixepoch(),deleted_by=?,body='',source_body=NULL,"
+        "api_text=NULL,api_blocks=NULL,api_attachments=NULL,edited=NULL,quote_id=NULL "
+        "WHERE id=? AND channel_id=? AND deleted_at IS NULL","iii",c->actor->id,id,c->channel) &&
+        sqlite3_changes(c->db)>0;
+    if (changed) audit(c->db,c->workspace,c->actor->id,"message.deleted","");
+    return changed;
+}
+
 bare_response *reaction_people(bare_request *r)
 {
     Context c;
@@ -1015,7 +1093,7 @@ Id insert_message(Context *c, const char *body, Id quote, Id thread, const char 
         if (existing)
             return number(c->db,
                           "SELECT id FROM messages WHERE id=? AND coalesce(nullif(source_body,''),body)=? AND coalesce(quote_id,0)=? AND "
-                          "coalesce(thread_id,0)=?",
+                          "coalesce(thread_id,0)=? AND deleted_at IS NULL",
                           "isii", existing, body, quote, thread);
     }
     Buffer resolved={0};
@@ -1064,9 +1142,19 @@ bare_response *message_write(bare_request *r)
         }
     } else if (belongs(&c, id)) {
         Id author = number(c.db, "SELECT user_id FROM messages WHERE id=?", "i", id);
+        bool thread_action=!strcmp(action,"follow") || !strcmp(action,"unfollow");
+        bool deleted=number(c.db,"SELECT deleted_at FROM messages WHERE id=?","i",id)>0;
+        if (deleted && !thread_action) {
+            sqlite3_close(c.db);
+            return problem(r,404,"This message has been deleted.");
+        }
         bool call_history=number(c.db,"SELECT 1 FROM rooms WHERE message_id=?","i",id);
         if (!strcmp(action, "edit") && !call_history && author == actor && strlen(body) <= 32000 &&
             strspn(body, " \r\n\t") != strlen(body)) {
+            if (!message_edit_open(&c,id)) {
+                sqlite3_close(c.db);
+                return problem(r,409,"The workspace’s message edit window has closed.");
+            }
             Buffer resolved={0};
             success = resolve_mentions(c.db,c.workspace,actor,body,&resolved) &&
                 run_sql(c.db, "UPDATE messages SET body=?,source_body=?,edited=unixepoch() WHERE id=?",
@@ -1081,9 +1169,7 @@ bare_response *message_write(bare_request *r)
                 run_sql(c.db,"INSERT OR IGNORE INTO pinned_messages(channel_id,message_id,user_id) VALUES(?,?,?)","iii",c.channel,id,actor) :
                 run_sql(c.db,"DELETE FROM pinned_messages WHERE channel_id=? AND message_id=?","ii",c.channel,id);
         } else if (!strcmp(action, "delete") && !call_history && (author == actor || channel_manage(&c))) {
-            success = run_sql(c.db, "DELETE FROM messages WHERE id=?", "i", id);
-            if (success)
-                audit(c.db, c.workspace, actor, "message.deleted", "");
+            success=delete_message(&c,id);
         } else if (!strcmp(action, "reaction")) {
             const char *emoji = request_string(r, payload.emoji);
             if (name_ok(emoji, 64)) {
@@ -1102,7 +1188,7 @@ bare_response *message_write(bare_request *r)
                 result.reaction_count=number(c.db,"SELECT count(*) FROM reactions WHERE message_id=? AND emoji=?","is",id,emoji);
                 result.revision=number(c.db,"SELECT revision FROM channels WHERE id=?","i",c.channel);
             }
-        } else if ((!strcmp(action, "follow") || !strcmp(action, "unfollow")) &&
+        } else if (thread_action &&
                    !number(c.db,"SELECT thread_id FROM messages WHERE id=?","i",id)) {
             success=run_sql(c.db,"INSERT INTO thread_followers VALUES(?,?,?) ON CONFLICT(message_id,user_id) "
                 "DO UPDATE SET enabled=excluded.enabled","iii",id,actor,(Id)!strcmp(action,"follow"));

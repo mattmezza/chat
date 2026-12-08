@@ -1,8 +1,8 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=13";
+import { createPanels } from "/assets/chat/panels.js?v=14";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=4";
 import { resizePanels } from "/assets/chat/layout.js?v=3";
-import { liveUpdates } from "/assets/chat/live.js?v=2";
+import { liveUpdates } from "/assets/chat/live.js?v=3";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
@@ -288,6 +288,31 @@ function updateActivity(count = 0, snoozing = false) {
   else if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
 }
 
+const unreadLabel = (count) => count > 99 ? "99+" : String(count);
+function updateWorkspaceMenu(root) {
+  const counts = new Map((state.data.unread_by_workspace || []).map(({ workspace, unread }) => [workspace, unread]));
+  for (const row of root.querySelectorAll("[data-switch]")) {
+    const count = counts.get(+row.dataset.switch) || 0;
+    const badge = $("[data-workspace-unread]", row), label = $("[data-workspace-unread-label]", row);
+    badge.hidden = label.hidden = !count;
+    badge.textContent = count ? unreadLabel(count) : "";
+    label.textContent = count ? `, ${unreadLabel(count)} unread notifications` : "";
+  }
+}
+function updateWorkspaceUnread() {
+  const count = (state.data.unread_by_workspace || []).reduce((total, row) =>
+    total + (row.workspace === state.workspace ? 0 : row.unread), 0);
+  const description = count ? `, ${unreadLabel(count)} unread in other workspaces` : "";
+  for (const dot of document.querySelectorAll("[data-other-workspace-unread]")) dot.hidden = !count;
+  const trigger = $("#rail-workspace");
+  trigger.title = "Switch workspace" + description;
+  trigger.setAttribute("aria-label", trigger.title);
+  const mobile = $("#mobile-workspace-unread-label");
+  mobile.hidden = !count;
+  mobile.textContent = description;
+  updateWorkspaceMenu($("#workspace-menu"));
+}
+
 function prepareTimeline(target) {
   reactions.prepare(target);
   messageTimes(target);
@@ -465,7 +490,8 @@ function applySlots(content, include = () => true) {
     if (!include(id)) continue;
     const target = document.getElementById(id);
     if (!target) continue;
-    if (["rail-workspace", "mobile-workspace-icon", "workspace-menu"].includes(id) &&
+    if (id === "workspace-menu") updateWorkspaceMenu(part.content);
+    if (["rail-workspace-icon", "mobile-workspace-icon", "workspace-menu"].includes(id) &&
       target.childNodes.length === part.content.childNodes.length &&
       [...part.content.childNodes].every((child, index) => child.isEqualNode(target.childNodes[index]))) continue;
     const profileSlot = id === "profile-toggle";
@@ -518,6 +544,7 @@ async function syncSidebar() {
   const snoozing = data.me.snoozed_until > now;
   applyPreferences(data.me);
   updateActivity(data.activity_unread, snoozing);
+  updateWorkspaceUnread();
   const name = work?.name || "Super Simple Chat";
   $(".workspace-title span").textContent = name;
   $("#mobile-workspace-name").textContent = name;
@@ -769,6 +796,8 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
   const scrollBefore = scroller.scrollTop;
   const args = new URLSearchParams();
+  const background = document.hidden;
+  if (background) args.set("read", "0");
   if (section) args.set("thread", section);
   if (jump) args.set("around", jump);
   if (day) args.set("day", day);
@@ -817,6 +846,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
       latest: Number(page.dataset.latest),
       revision: Number(page.dataset.revision),
       anchored: !!focus,
+      unseen: background && !!Number(page.dataset.latest),
     };
     if (jump || day || latest || unread) {
       timeline.style.removeProperty("padding-top");
@@ -917,8 +947,26 @@ scroller.addEventListener("scroll", () => {
 function jumpToDate(when) {
   const layout = template("jump-date");
   const input = $("input", layout);
+  const shortcuts = $(".jump-date-options", layout);
+  const today = new Date();
+  const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
   input.value = localDateTime(when).slice(0, 10);
-  input.max = localDateTime(Date.now() / 1000).slice(0, 10);
+  input.max = localDateTime(+today / 1000).slice(0, 10);
+  for (let offset = 0; offset <= 7; offset++) {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, 12);
+    const option = template("jump-date-option");
+    const button = $("button", option);
+    button.dataset.quickDate = localDateTime(+date / 1000).slice(0, 10);
+    button.textContent = offset === 0 ? "Today" : offset === 1 ? "Yesterday" : `Last ${weekday.format(date)}`;
+    shortcuts.append(option);
+  }
+  shortcuts.onclick = (event) => {
+    const button = event.target.closest("[data-quick-date]");
+    if (button && !$(".primary", input.form).disabled) {
+      input.value = button.dataset.quickDate;
+      input.form.requestSubmit();
+    }
+  };
   modalForm("Jump to date", layout, "Jump", async (values) => {
     const day = new Date(values.get("day") + "T00:00:00");
     if (Number.isNaN(+day)) throw Error("Choose a date.");
@@ -1144,7 +1192,8 @@ async function refreshWorkspace(ws) {
   }
   if (ws !== state.workspace) return;
   const profilesChanged = state.data.profile_version !== fresh.profile_version;
-  if (profilesChanged || ["show_display","link_previews","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
+  const editWindowChanged = state.data.message_edit_minutes !== fresh.message_edit_minutes;
+  if (profilesChanged || editWindowChanged || ["show_display","link_previews","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
     (key) => state.data.me[key] !== fresh.me[key])) invalidateTimeline();
   state.data = fresh;
   await syncSidebar();
@@ -1163,7 +1212,8 @@ async function refreshWorkspace(ws) {
   }
   refreshHeader();
   if (state.view === "chat" && state.channel && selected()) await loadDetails();
-  if (profilesChanged && state.view === "chat" && state.thread) await loadTimeline({ section: state.thread });
+  if ((profilesChanged || editWindowChanged) && state.view === "chat" && state.thread)
+    await loadTimeline({ section: state.thread });
   await refreshTimelines();
 }
 
@@ -1171,7 +1221,8 @@ async function refreshTimelines() {
   if (state.view !== "chat" || !state.channel) return;
   const revision = selected()?.revision;
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 170;
-  if (nearBottom && !state.timelineVersion?.anchored && revision !== state.timelineVersion?.revision &&
+  const needsRead = state.timelineVersion?.unseen && !document.hidden;
+  if (nearBottom && !state.timelineVersion?.anchored && (needsRead || revision !== state.timelineVersion?.revision) &&
       ![...timeline.querySelectorAll("audio,video")].some((el) => !el.paused))
     await loadTimeline();
   if (state.thread && !$("#thread-form textarea")?.value &&
@@ -1314,6 +1365,7 @@ async function handleLiveUpdate(ws, channel, update) {
     await refreshTimelines();
     return;
   }
+  if (update.activity != null) void panels.syncActivity(`${update.activity}:${update.unread}`);
   const current = selected();
   if (channel && update.channel_revision !== current?.revision) conversationChanged(ws,channel);
   if (update.workspace !== state.data.sync_stamp ||
@@ -1321,7 +1373,13 @@ async function handleLiveUpdate(ws, channel, update) {
         update.room !== (current?.room || ""))))
     await refreshState();
   if (!currentScope(ws, channel)) return;
-  if (update.unread !== state.data.activity_unread) {
+  if (update.activity_counts_version && update.activity_counts_version !== state.data.activity_counts_version) {
+    const counts = await api("/state?activity_counts=1");
+    if (!currentScope(ws, channel)) return;
+    Object.assign(state.data, counts);
+    updateWorkspaceUnread();
+    updateActivity(counts.activity_unread, state.data.me.snoozed_until > Date.now() / 1000);
+  } else if (update.unread !== state.data.activity_unread) {
     state.data.activity_unread = update.unread;
     updateActivity(update.unread, state.data.me.snoozed_until > Date.now() / 1000);
   }
@@ -2462,6 +2520,8 @@ function showMessageMenu(article, trigger, keyboard) {
   if (!menu) return;
   if (openMessageMenu?.menu === menu) return closeMessageMenu(true);
   closeMessageMenu();
+  const edit = $("[data-edit-deadline]", menu);
+  if (edit) edit.hidden = +edit.dataset.editDeadline * 1000 <= Date.now();
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
   const moved = [...trigger.parentElement.querySelectorAll(".quick-reactions, .message-reply-action")]
@@ -2586,11 +2646,12 @@ document.addEventListener("click", async (event) => {
       if (data.action === "delete")
         return void confirmAction(
           "Delete message",
-          "This removes the message and its attachments.",
+          "This removes the content and attachments. A note will show who deleted the message.",
           "Delete",
           async () => {
             await api(path() + "/messages/delete", { id });
-            await afterWrite();
+            if (state.timelineVersion?.anchored && timeline.contains(article)) await loadTimeline({ jump: id });
+            else await afterWrite();
             toast("Message deleted.");
           },
         );
@@ -2675,19 +2736,30 @@ async function retryOfflineQueue() {
     }
   } finally { reconnectingOutbox = false; }
 }
-function connectivity() {
+function connectivity(event) {
   onlineLabel.hidden = navigator.onLine;
   watchLive();
+  if (navigator.onLine && (!document.hidden || event?.type === "online" || event?.type === "resume")) {
+    live.wake();
+    secondaryTyping?.connection.wake();
+    void panels.syncActivity();
+    if (state.timelineVersion?.unseen) refreshTimelines().catch(() => {});
+  }
   retryOfflineQueue().catch(showError);
 }
 window.addEventListener("online", connectivity);
 window.addEventListener("offline", connectivity);
-window.addEventListener("pagehide", live.stop);
+window.addEventListener("pagehide", () => {
+  live.stop();
+  secondaryTyping?.connection.stop();
+});
 window.addEventListener("pageshow", connectivity);
 document.addEventListener("visibilitychange", connectivity);
+document.addEventListener("resume", connectivity);
 let scrollRefresh;
 scroller.addEventListener("scroll", () => {
-  if (!state.timelineVersion || selected()?.revision === state.timelineVersion.revision) return;
+  if (!state.timelineVersion || (selected()?.revision === state.timelineVersion.revision &&
+      (document.hidden || !state.timelineVersion.unseen))) return;
   clearTimeout(scrollRefresh);
   scrollRefresh = setTimeout(() => refreshTimelines().catch(() => {}), 180);
 }, { passive: true });

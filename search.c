@@ -99,7 +99,7 @@ Json *search_messages(const Context *c, const char *q, Id cursor)
         buf(&statement,"JOIN channels c ON c.id=m.channel_id LEFT JOIN users u ON u.id=m.user_id "
             "LEFT JOIN workspace_profiles up ON up.workspace_id=c.workspace_id AND up.user_id=m.user_id "
             "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
-            "WHERE c.workspace_id=?2 AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?3<>'guest') "
+            "WHERE c.workspace_id=?2 AND m.deleted_at IS NULL AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?3<>'guest') "
             "OR (c.kind='private' AND c.members_only=0 AND ?3 IN('owner','admin'))) "
             "AND m.id<?4 AND (?5='' OR (?5='me' AND m.user_id=?1) OR "
             "lower(coalesce(nullif(coalesce(up.display_name,u.display_name),''),coalesce(up.name,u.name),m.original_author,''))=lower(ltrim(?5,'@')) OR "

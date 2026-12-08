@@ -134,6 +134,16 @@ async function register(page,name,email,url='/login') {
 }
 const openRole=(page,name)=>page.getByRole('button',{name,exact:true});
 const editor=page=>page.locator('#composer .cm-content');
+const setBackground=(page,hidden)=>page.evaluate(value=>{
+    if (value) {
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+    } else {
+        delete document.hidden;
+        delete document.visibilityState;
+    }
+    document.dispatchEvent(new Event('visibilitychange'));
+},hidden);
 async function writeEditor(field,text) {
     await field.press('ControlOrMeta+a');
     if (text) await field.page().keyboard.insertText(text);
@@ -408,6 +418,7 @@ workflows: try {
 
     // A proxy blocking the upgrade still delivers updates over HTTP until the socket reconnects.
     const fallback=await owner.context().newPage();
+    await fallback.addInitScript(()=>Object.defineProperty(document,'hidden',{configurable:true,value:true}));
     let blockSocket=true;
     await fallback.routeWebSocket(`**/w/${ws}/live`,route=>{
         if (blockSocket) route.close({code:1013});
@@ -422,6 +433,20 @@ workflows: try {
         .then(socket=>socket.waitForEvent('framereceived',{predicate:frame=>String(frame.payload).includes('"cursor"'),...timeout}));
     assert.equal(JSON.parse((await restored).payload).channel,channel);
     await fallback.close();
+
+    // A hidden tab receives messages on the socket and leaves them unread until it is visible.
+    const backgroundPolls=[];
+    const trackBackground=request=>{
+        if (new URL(request.url()).pathname===`/w/${ws}/changes`) backgroundPolls.push(request.url());
+    };
+    member.on('request',trackBackground);
+    await setBackground(member,true);
+    await json(owner,`/w/${ws}/c/${channel}/messages/send`,{body:'Background conversation fixture'});
+    await message(member,'Background conversation fixture');
+    assert.ok((await json(member,`/w/${ws}/state`)).channels.find(row=>row.id===channel).unread);
+    assert.deepEqual(backgroundPolls,[]);
+    await setBackground(member,false);
+    member.off('request',trackBackground);
 
     const sidebar=owner.getByRole('separator',{name:'Resize channel sidebar'});
     const drawer=owner.getByRole('separator',{name:'Resize details panel'});
@@ -943,12 +968,48 @@ workflows: try {
     }
     await member.goto(groupUrl.href);
     await member.getByText('@browser-design',{exact:true}).waitFor(timeout);
-    await owner.getByRole('link',{name:'People',exact:true}).click();
+    const viewport=owner.viewportSize();
+    await owner.setViewportSize({width:1680,height:900});
+    await owner.locator('#activity-button').click();
+    const activityBounds=await owner.locator('.activity-page').boundingBox();
+    assert.equal(activityBounds.width,1050);
+    for (const [label,selector] of [['Threads','.threads-page'],['Channels','.channels-directory'],['People','.people-directory']]) {
+        await owner.locator('.side-primary').getByRole('button',{name:label,exact:true}).click();
+        const bounds=await owner.locator(selector).boundingBox();
+        assert.deepEqual([bounds.x,bounds.width],[activityBounds.x,activityBounds.width]);
+        if (label==='Threads') {
+            const last=owner.locator('#result-feed .result-row').last();
+            assert.equal(await last.evaluate(row=>getComputedStyle(row).borderBottomWidth),'0px');
+        }
+    }
+    await owner.setViewportSize(viewport);
+    assert.equal(await third.evaluate(async workspace=>{
+        const canvas=document.createElement('canvas');
+        canvas.width=60;
+        canvas.height=180;
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='#246065';
+        ctx.fillRect(0,0,60,180);
+        const body=await new Promise(resolve=>canvas.toBlob(resolve));
+        const token=document.querySelector('meta[name=csrf-token]').content;
+        return (await fetch(`/w/${workspace}/profile/avatar`,{method:'POST',headers:{'X-CSRF-Token':token},body})).status;
+    },ws),200);
     await owner.getByRole('searchbox',{name:'Search by name or display name'}).fill('Browser Third');
     await owner.locator('[data-person]').getByText('Browser Third').waitFor(timeout);
     await owner.reload();
-    await owner.locator('[data-person]').getByText('Browser Third').click();
+    const thirdRow=owner.locator('[data-person]').filter({hasText:'Browser Third'});
+    const croppedPortrait=async image=>{
+        await image.evaluate(el=>el.decode());
+        const [naturalWidth,naturalHeight,renderedWidth,renderedHeight,fit]=await image.evaluate(el=>[
+            el.naturalWidth,el.naturalHeight,el.offsetWidth,el.offsetHeight,getComputedStyle(el).objectFit,
+        ]);
+        assert.deepEqual([naturalWidth,naturalHeight,fit],[60,180,'cover']);
+        assert.equal(renderedWidth,renderedHeight);
+    };
+    await croppedPortrait(thirdRow.locator('.avatar img'));
+    await thirdRow.click();
     await owner.getByRole('heading',{name:'Browser Third',exact:true,level:1}).waitFor(timeout);
+    await croppedPortrait(owner.locator('.profile-hero .avatar img'));
     if (process.env.CHAT_SCREENSHOTS) await owner.screenshot({path:'build/chat-profile.png'});
     const profileUrl=owner.url();
     const workspaceKey=new URL(profileUrl).pathname.split('/')[2];
@@ -1285,6 +1346,10 @@ workflows: try {
     await bell.locator('[data-activity-count]').waitFor(timeout);
     await bell.click();
     await member.locator('#panel-page').getByText(/Pipeline update/).waitFor(timeout);
+    await setBackground(member,true);
+    await post(owner,'Fresh background activity');
+    await member.locator('.activity-page').getByText('Fresh background activity',{exact:true}).waitFor(timeout);
+    await setBackground(member,false);
     await member.locator('#panel-page [data-activity-id]').filter({hasText:'Pipeline update'}).click();
     await message(member,'Pipeline update');
     await member.context().grantPermissions(['notifications']);
@@ -1405,7 +1470,17 @@ workflows: try {
     await owner.locator('#timeline-latest').click();
     await owner.locator('#timeline-latest').waitFor({state:'hidden',...timeout});
     await owner.locator('#timeline [data-day]').first().click();
-    await owner.getByRole('dialog',{name:'Jump to date'}).getByRole('button',{name:'Jump',exact:true}).click();
+    const jump=owner.getByRole('dialog',{name:'Jump to date'});
+    assert.equal(await jump.getByRole('button',{name:/^Last /}).count(),6);
+    const dateRequest=owner.waitForRequest(req=>new URL(req.url()).searchParams.has('day'),timeout);
+    await jump.getByRole('button',{name:'Yesterday',exact:true}).click();
+    const requested=new Date(Number(new URL((await dateRequest).url()).searchParams.get('day'))*1000);
+    const today=new Date();
+    assert.equal(requested.toDateString(),new Date(today.getFullYear(),today.getMonth(),today.getDate()-1).toDateString());
+    await jump.waitFor({state:'hidden',...timeout});
+    await owner.locator('#timeline [data-day]').first().click();
+    await jump.getByRole('button',{name:'Jump',exact:true}).click();
+    await jump.waitFor({state:'hidden',...timeout});
     await owner.locator(`#timeline [data-message="${fixture[0]}"]`).waitFor(timeout);
     const historyApi=`/w/${ws}/c/${history.id}`;
     let continueLatest, continueSend;
@@ -1431,6 +1506,43 @@ workflows: try {
     await member.getByRole('button',{name:'Leave channel',exact:true}).click();
     await member.getByRole('dialog',{name:'Leave channel'}).getByRole('button',{name:'Leave channel'}).click();
     await member.locator(`#sidebar-groups [data-channel="${shared}"]`).waitFor({state:'detached',...timeout});
+
+    await owner.goto(base+workspaceHome+'/settings/data');
+    const editWindow=owner.getByLabel('Time allowed to edit a message (minutes)');
+    assert.equal(await editWindow.inputValue(),'120');
+    await editWindow.fill('45');
+    await openRole(owner,'Save edit window').click();
+    await owner.getByText('Message edit window saved.',{exact:true}).waitFor(timeout);
+    await owner.reload();
+    assert.equal(await editWindow.inputValue(),'45');
+
+    const secondWorkspace=(await json(owner,endpoint+'/workspace',{name:'Notification Lab'})).id;
+    const secondPath=`/w/${secondWorkspace}`;
+    const newScope=await json(owner,secondPath+'/state');
+    assert.equal(newScope.message_edit_minutes,120);
+    const secondGeneral=newScope.channels.find(row=>row.name==='general').id;
+    const bot=await json(owner,secondPath+'/bots',{action:'create',name:'Notification Fixture'});
+    await json(owner,secondPath+'/bots',{action:'grant',id:bot.id,channel:secondGeneral});
+    await owner.goto(base+workspaceHome+`/channel/${channel}-general`);
+    const rail=owner.locator('#rail-workspace');
+    const dot=rail.locator('[data-other-workspace-unread]');
+    await rail.locator('.workspace-icon').waitFor(timeout);
+    assert.equal(await dot.isVisible(),false);
+    const signal=await owner.request.post(base+`/api/v1/workspaces/${secondWorkspace}/channels/${secondGeneral}/messages`,{
+        headers:{
+            Authorization:'Bearer '+bot.token, Origin:base,
+            'X-CSRF-Token':await owner.locator('meta[name="csrf-token"]').getAttribute('content'),
+        },
+        data:{text:'@Browser Owner check workspace badges'},
+    });
+    assert.equal(signal.status(),201,await signal.text());
+    await dot.waitFor(timeout);
+    await rail.click();
+    const otherWorkspace=owner.locator(`#workspace-menu [data-switch="${secondWorkspace}"]`);
+    assert.equal(await otherWorkspace.locator('[data-workspace-unread]').textContent(),'1');
+    await otherWorkspace.click();
+    await owner.waitForURL(url=>url.pathname.startsWith(`/app/${newScope.workspaces.find(row=>row.id===secondWorkspace).url_key}/`));
+    await dot.waitFor({state:'hidden',...timeout});
     assert.deepEqual(errors,[]);
     console.log('Browser workflows passed');
 } catch(error) {

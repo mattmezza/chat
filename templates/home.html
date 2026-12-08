@@ -16,14 +16,14 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=22"></script>
+<script type="module" src="/assets/chat/app.js?v=23"></script>
 {{{reload}}}
 </head>
 <body>
 <div id="shell" class="shell" x-data="{ profile: false, workspace: false }" @chat-close-profile.window="profile=false" @chat-close-workspace.window="workspace=false">
 <header class="top">
     <div class="top-left">
-    <button id="mobile-sidebar" type="button" data-do="sidebar" aria-controls="workspace-sidebar" aria-expanded="false"><i class="icon i-menu" aria-hidden="true"></i><span id="mobile-workspace-icon" aria-hidden="true"></span><span id="mobile-workspace-name">Workspace</span><span class="sr-only"> navigation</span></button>
+    <button id="mobile-sidebar" type="button" data-do="sidebar" aria-controls="workspace-sidebar" aria-expanded="false"><i class="icon i-menu" aria-hidden="true"></i><span id="mobile-workspace-icon" aria-hidden="true"></span><span id="mobile-workspace-name">Workspace</span><span class="workspace-unread-dot" data-other-workspace-unread hidden aria-hidden="true"></span><span class="sr-only"> navigation</span><span id="mobile-workspace-unread-label" class="sr-only" hidden></span></button>
     <div class="top-nav">
         <button class="icon-button top-button" type="button" data-do="back" title="Go back" aria-label="Go back"><i class="icon i-arrow-left" aria-hidden="true"></i></button>
         <button class="icon-button top-button" type="button" data-do="forward" title="Go forward" aria-label="Go forward"><i class="icon i-arrow-right" aria-hidden="true"></i></button>
@@ -60,7 +60,7 @@
 </header>
 <main class="body-grid" id="body-grid">
     <nav class="rail" aria-label="Workspace navigation">
-        <button class="rail-workspace" id="rail-workspace" title="Switch workspace" @click.stop="workspace=!workspace" :aria-expanded="workspace ? 'true' : 'false'">·</button>
+        <button class="rail-workspace" id="rail-workspace" type="button" title="Switch workspace" aria-label="Switch workspace" @click.stop="workspace=!workspace" :aria-expanded="workspace ? 'true' : 'false'"><span id="rail-workspace-icon" aria-hidden="true">·</span><span class="workspace-unread-dot" data-other-workspace-unread hidden aria-hidden="true"></span></button>
         <div class="rail-rule"></div>
         <button class="rail-button active" type="button" data-do="chat" title="Home"><i class="icon i-house" aria-hidden="true"></i><span>Home</span></button>
         <button class="rail-button" type="button" data-do="dms" title="Direct messages"><i class="icon i-messages-square" aria-hidden="true"></i><span>DMs</span></button>
@@ -275,8 +275,10 @@
 <template id="template-confirm"><p></p></template>
 <template id="template-timeline-date"><div class="date-rule"><button type="button" data-do="jump-date" data-day></button></div></template>
 <template id="template-jump-date">
+    <div class="jump-date-options" role="group" aria-label="Quick dates"></div>
     <label>Go to date<input type="date" name="day" required data-focus></label>
 </template>
+<template id="template-jump-date-option"><button class="secondary" type="button"></button></template>
 <template id="template-link-fields">
     <label>Link text<input name="label" data-focus></label><label>URL<input type="url" name="url" required placeholder="https://"></label>
 </template>

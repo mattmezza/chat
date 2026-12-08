@@ -222,7 +222,7 @@ bare_response *view_sidebar(Context *c, Json *state)
         buf(&b,"<span class=\"account-status account-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i> Notifications snoozed</span>");
     if ((active_status && (*status || *emoji)) || val(me,"snoozed_until")>(Id)time(NULL))
         buf(&b,"</div>");
-    buf(&b, "</template><template data-slot=\"rail-workspace\">");
+    buf(&b, "</template><template data-slot=\"rail-workspace-icon\">");
     Json *current=NULL;
     for (size_t i=0;i<view_count(ws);++i)
         if (val(view_row(ws,i),"id")==c->workspace) current=view_row(ws,i);
@@ -239,7 +239,8 @@ bare_response *view_sidebar(Context *c, Json *state)
         view_workspace_icon(&b,id,val(work,"icon_version"),str(work,"name"));
         buf(&b,"<span class=\"workspace-menu-name\">");
         escape(&b, str(work, "name"));
-        buf(&b,"</span>");
+        buf(&b,"</span><span class=\"workspace-unread-count\" data-workspace-unread hidden aria-hidden=\"true\"></span>"
+            "<span class=\"sr-only\" data-workspace-unread-label hidden></span>");
         if (id==c->workspace) view_icon(&b,"check");
         buf(&b, "</button>");
     }

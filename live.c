@@ -36,6 +36,7 @@ typedef struct {
     Id workspace, user;
     char session[65], meeting[33];
     LivePeer *peer;
+    time_t next_heartbeat;
 } LiveSocket;
 
 static void send_frame(bare_ws *socket, bare_str frame)
@@ -117,7 +118,15 @@ static void socket_message(bare_ws *socket, void *context, bare_ws_message_type 
 
 static void socket_tick(bare_ws *socket, void *context)
 {
-    LivePeer *peer=((const LiveSocket *)context)->peer;
+    LiveSocket *client=context;
+    LivePeer *peer=client->peer;
+    /* The browser can answer socket events even when it throttles background timers. */
+    struct timespec now;
+    if (peer && !*client->meeting && !clock_gettime(CLOCK_MONOTONIC,&now) &&
+        now.tv_sec>=client->next_heartbeat) {
+        if (client->next_heartbeat) send_frame(socket,BARE_STR("{\"heartbeat\":true}"));
+        client->next_heartbeat=now.tv_sec+25;
+    }
     if (!peer || pthread_mutex_trylock(&peer->mailbox)) return;
     char frame[sizeof(peer->frame)], typing[sizeof(peer->typing_frame)];
     size_t length=strlen(peer->frame), typing_length=strlen(peer->typing_frame);

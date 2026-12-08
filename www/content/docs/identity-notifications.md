@@ -50,6 +50,8 @@ If you installed the Google broker example before v0.7.7, update its YAML and re
 
 Activity works in the default install. Push and email require server configuration. `@all` targets conversation members. `@here` targets members currently online. Person and group mentions respect the recipient’s access to the conversation. Members can follow threads or snooze push and email from Activity. Snoozing leaves Activity unread counts available.
 
+The workspace switcher shows an unread Activity count next to each workspace with unread notifications. A dot on the workspace icon indicates unread Activity in another workspace. Open tabs receive updates over a WebSocket, including in the background. If the browser suspends the app, it catches up on reconnect. Web Push can still deliver alerts on supported devices.
+
 | Setting | Purpose |
 | --- | --- |
 | `SSC_VAPID_KEY_FILE` | Persistent Web Push private key (P-256 PEM). |

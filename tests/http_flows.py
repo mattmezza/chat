@@ -110,6 +110,8 @@ def run(base, database):
     assert b"Restricted" in owner.call(endpoint+"/channels?q=Restricted")
     outsider.call(endpoint+"/state",code=401)
     member.settings(ws,"retention",{"days":1},code=403)
+    member.settings(ws,"edit-window",{"minutes":30},code=403)
+    assert owner.call(endpoint+"/state")["message_edit_minutes"]==120
     lab = member.settings(ws,"channel",{"name":"member-lab","topic":""})["id"]
     assert {"general","random"} <= {row["name"] for row in member.call(endpoint+"/state")["channels"]}
     assert lab not in {row["id"] for row in owner.call(endpoint+"/state")["channels"]}
@@ -198,6 +200,13 @@ def run(base, database):
     assert b"Reply in thread" in owner.call(chat+f"/timeline?thread={original}")
     assert owner.call(endpoint+"/insights/search?q=formatted")["messages"][0]["id"]==original
     member.call(chat+"/messages/edit",{"id":original,"body":"Not allowed"},code=403)
+    old=owner.call(chat+"/messages/send",{"body":"Age-limited test message"})["id"]
+    with sqlite3.connect(database) as conn:
+        conn.execute("UPDATE messages SET created=unixepoch()-7201 WHERE id=?",(old,))
+    owner.call(chat+"/messages/edit",{"id":old,"body":"Outside two hours"},code=409)
+    owner.settings(ws,"edit-window",{"minutes":180})
+    owner.call(chat+"/messages/edit",{"id":old,"body":"Still inside three hours"})
+    owner.settings(ws,"edit-window",{"minutes":120})
 
     channel_media=owner.call(chat+"/media?name=sample.webm&caption=Voice",b"recording-data",mime="audio/webm",code=201)["id"]
     file_url = re.search(rb'<audio[^>]*src="(/files/[a-f0-9]{32})"', owner.call(chat+"/timeline"))[1].decode()
@@ -214,12 +223,23 @@ def run(base, database):
     Client(base).call(file_url,code=401)
     guest.call(f"/files/{asset['id']}",code=404)
     private_chat=f"{endpoint}/c/{private}"
-    restricted=owner.call(private_chat+"/media?name=restricted.webm",b"private-file",mime="audio/webm",code=201)["id"]
+    restricted=owner.call(private_chat+"/media?name=restricted.webm&caption=Erased%20sample",
+        b"private-file",mime="audio/webm",code=201)["id"]
     private_file=re.search(rb'<audio[^>]*src="(/files/[a-f0-9]{32})"',owner.call(private_chat+"/timeline"))[1].decode()
     assert member.call(private_file)==b"private-file"
     guest.call(private_file,code=404)
-    owner.call(private_chat+"/messages/delete",{"id":restricted})
+    member.call(private_chat+"/messages/send",{"body":"Reply survives moderation","thread":restricted})
+    member.call(private_chat+"/messages/pin",{"id":restricted})
+    member.call(private_chat+"/messages/delete",{"id":restricted})
     member.call(private_file,code=404)
+    deleted_thread=owner.call(private_chat+f"/timeline?thread={restricted}")
+    assert b"Message deleted" in deleted_thread and b"deleted this message." in deleted_thread
+    assert b"Reply survives moderation" in deleted_thread and b"Erased sample" not in deleted_thread
+    assert b"No pinned messages yet" in owner.call(private_chat+"/resources?view=pins")
+    assert not owner.call(endpoint+"/insights/search?q=Erased")["messages"]
+    member.call(private_chat+"/messages/reaction",{"id":restricted,"emoji":"🔥"},code=404)
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT deleted_by,body FROM messages WHERE id=?",(restricted,)).fetchone()==(mid,"")
     assert b"Owner One" in timeline
 
     inbound=owner.settings(ws,"integration",{"name":"Automation","kind":"inbound","channel":general})
@@ -549,7 +569,12 @@ def run(base, database):
     assert web_api("reactions.add",{"channel":f"C{general}","timestamp":ts,"name":"thumbsup"})["ok"]
     assert web_api("reactions.remove",{"channel":f"C{general}","timestamp":ts,"name":"thumbsup"})["ok"]
     assert web_api("chat.update",{"channel":f"C{general}","ts":ts,"text":"Edited by Web API"})["ok"]
+    owner.settings(ws,"edit-window",{"minutes":0})
+    assert web_api("chat.update",{"channel":f"C{general}","ts":ts,"text":"Editing disabled"})["error"]=="cant_update_message"
+    owner.settings(ws,"edit-window",{"minutes":120})
     assert web_api("chat.delete",{"channel":f"C{general}","ts":slack_reply["ts"]})["ok"]
+    deleted_reply=web_api(f"conversations.replies?channel=C{general}&ts={ts}")["messages"][1]
+    assert deleted_reply["text"]=="Message deleted" and "blocks" not in deleted_reply
     webhook=owner.settings(ws,"integration",{"name":"Slack Webhook","kind":"inbound","channel":general})
     assert outsider.call("/hooks/slack/"+webhook["token"],{"text":"Hello from compatible webhook"})==b"ok"
     assert b"Hello from compatible webhook" in owner.call(chat+"/timeline")

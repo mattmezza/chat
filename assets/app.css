@@ -505,6 +505,15 @@ a {
   font-size: 14px;
   font-weight: 800;
   box-shadow: 0 3px 10px #10071b3d;
+  position: relative;
+}
+.rail-workspace #rail-workspace-icon { display: block; width: 100%; height: 100%; border-radius: inherit; }
+.workspace-unread-dot, .workspace-unread-count { color: white; background: #a32e60; }
+.workspace-unread-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.rail-workspace .workspace-unread-dot { position: absolute; inset: -2px -2px auto auto; outline: 2px solid var(--rail); }
+.workspace-unread-count {
+  min-width: 1.38rem; border-radius: 1rem; padding: 2px 5px;
+  font: 700 .7rem/1.25 var(--mono-font, monospace); text-align: center; flex: none;
 }
 .rail-workspace:hover {
   background: color-mix(in srgb, var(--rail-tint), #fff 11%);
@@ -966,6 +975,8 @@ a {
   height: 36px;
   display: inline-grid;
   place-items: center;
+  position: relative;
+  overflow: hidden;
   flex: none;
   border-radius: 9px;
   font-family: Manrope, sans-serif;
@@ -2541,7 +2552,7 @@ a {
 .photo-upload:focus-within { outline: 2px solid var(--brand); }
 .profile-name-fields, .status-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .status-fields { grid-template-columns: minmax(70px,100px) minmax(0,1fr); }
-.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .presence-indicator.busy { background: var(--danger); }
 .presence-indicator.away { background: #dc9b37; }
 .presence-indicator.offline { background: var(--sidebar); border: 1px solid var(--muted-2); }
@@ -2717,6 +2728,19 @@ button.mention:hover { text-decoration: underline; }
 }
 .feature-filter, .search-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .feature-list { border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; }
+.threads-page .result-row { gap: 12px; padding: 12px 14px; color: var(--text); }
+.threads-page .result-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.threads-page .result-row:hover { background: var(--soft-2); }
+.threads-page .result-row:focus-visible { outline-offset: -3px; }
+.threads-page .result-row:not(:has(~ .result-row)) { border-bottom: 0; }
+.jump-date-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .feature-list > button:last-child:not(.result-row) { margin: 10px; }
 .feature-list > p, .feature-list > .form-caption { padding: 14px; margin: 0; }
 .feature-row, .activity-row a {

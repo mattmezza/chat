@@ -515,7 +515,7 @@ bare_response *archive_export(bare_request *r)
             }
             Json *batch = rows(c.db,
                                "SELECT m.id,m.user_id,coalesce(m.original_author,u.name) "
-                               "author,m.body,m.created,m.edited,m.quote_id,m.thread_id "
+                               "author,m.body,m.created,m.edited,m.quote_id,m.thread_id,m.deleted_at,m.deleted_by "
                                "FROM messages m LEFT JOIN users u ON u.id=m.user_id WHERE m.channel_id=? AND "
                                "m.id>? ORDER BY m.id LIMIT 250",
                                "ii", id, next);
