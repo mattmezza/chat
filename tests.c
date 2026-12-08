@@ -13,6 +13,14 @@ static bool contains(bare_str body, const char *needle)
 
 int main(void)
 {
+    Json *unicode = read_json(BARE_STR("{\"status\":\"réunion ✍️ 🎧\"}"));
+    assert(unicode && !strcmp(str(unicode, "status"), "réunion ✍️ 🎧"));
+    json_object_put(unicode);
+    assert(!read_json(BARE_STR("{\"status\":\"\xc0\xaf\"}")));
+    assert(!read_json(BARE_STR("{\"status\":\"\xed\xa0\x80\"}")));
+    assert(!read_json(BARE_STR("{\"status\":\"\xf4\x90\x80\x80\"}")));
+    assert(!read_json(BARE_STR("{\"status\":\"\xf0\x9f")));
+
     char path[] = "/tmp/chat-test.XXXXXX";
     int file = mkstemp(path);
     assert(file >= 0);

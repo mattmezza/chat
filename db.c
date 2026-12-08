@@ -162,12 +162,34 @@ Id val(Json *j, const char *key)
 }
 bool flag(Json *j, const char *key) { return json_object_get_boolean(item(j, key)); }
 
+static bool valid_utf8(bare_str text)
+{
+    const unsigned char *cursor = (const unsigned char *)text.data;
+    const unsigned char *end = cursor + text.len;
+    while (cursor < end) {
+        unsigned lead = *cursor++;
+        if (lead < 0x80) continue;
+        if (lead < 0xc2 || lead > 0xf4) return false;
+        size_t remaining = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        if ((size_t)(end - cursor) < remaining) return false;
+        unsigned low = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80;
+        unsigned high = lead == 0xed ? 0x9f : lead == 0xf4 ? 0x8f : 0xbf;
+        if (*cursor < low || *cursor > high) return false;
+        for (size_t i = 1; i < remaining; ++i)
+            if (cursor[i] < 0x80 || cursor[i] > 0xbf) return false;
+        cursor += remaining;
+    }
+    return true;
+}
+
 Json *read_json(bare_str b)
 {
-    if (!b.data || !b.len || b.len > 64 * 1024 * 1024)
+    if (!b.data || !b.len || b.len > 64 * 1024 * 1024 || !valid_utf8(b))
         return NULL;
     json_tokener *parser = json_tokener_new_ex(32);
-    json_tokener_set_flags(parser, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    if (!parser) return NULL;
+    // Validate bytes separately because the Alpine json-c build rejects valid multibyte text.
+    json_tokener_set_flags(parser, JSON_TOKENER_STRICT);
     Json *v = json_tokener_parse_ex(parser, b.data, (int)b.len);
     if (json_tokener_get_error(parser) != json_tokener_success) {
         json_object_put(v);
