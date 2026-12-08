@@ -198,6 +198,26 @@ static bool ensure_workspace_profile(const Context *c)
         "ii",c->workspace,c->actor->id);
 }
 
+static size_t profile_bio_length(const char *bio, Buffer *plain)
+{
+    size_t length=0;
+    for (const char *start=bio; *start;) {
+        const char *label_end=NULL, *token_end=mention_end(start,&label_end);
+        const char *end=token_end ? label_end : start+strcspn(start+1,"@")+1;
+        const char *text=token_end ? start+2 : start;
+        if (token_end) {
+            length++;
+            if (plain) buf(plain,"@");
+        }
+        /* Match the textarea's UTF-16 length limit, ignoring mention token metadata. */
+        for (const unsigned char *p=(const unsigned char *)text; p<(const unsigned char *)end; p++)
+            if ((*p & 0xc0)!=0x80) length+=*p>=0xf0?2:1;
+        if (plain) buf(plain,"%.*s",(int)(end-text),text);
+        start=token_end ? token_end : end;
+    }
+    return length;
+}
+
 #ifdef APP_HTML
 static bare_response *render_preferences(bare_request *r, const char *tab);
 
@@ -223,18 +243,24 @@ bare_response *account_write(bare_request *r)
             *pronouns = str(p,"pronouns"), *location = str(p,"location"), *bio = str(p,"bio");
         if (name_ok(first,80) && optional_text(first,80) && optional_text(last,80) &&
             optional_text(display,80) && optional_text(title,100) && optional_text(pronouns,48) &&
-            optional_text(location,100) && strlen(bio)<=600 && !strchr(bio,'\r')) {
+            optional_text(location,100) && strlen(bio)<=4096 && !strchr(bio,'\r') &&
+            profile_bio_length(bio,NULL)<=PROFILE_BIO_LIMIT) {
             char initials[3] = {'?', 0, 0};
+            Buffer resolved={0};
+            bool bio_ready=resolve_mentions(c.db,c.workspace,me,bio,&resolved);
+            const char *stored_bio=resolved.data ? resolved.data : bio;
             if (isalpha((unsigned char)*first)) initials[0] = (char)toupper((unsigned char)*first);
             if (isalpha((unsigned char)*last)) initials[1] = (char)toupper((unsigned char)*last);
-            success = ensure_workspace_profile(&c) && run_sql(c.db,
+            success = bio_ready && profile_bio_length(stored_bio,NULL)<=PROFILE_BIO_LIMIT &&
+                ensure_workspace_profile(&c) && run_sql(c.db,
                 "UPDATE workspace_profiles SET first_name=trim(?1),last_name=trim(?2),name=trim(trim(?1)||' '||trim(?2)),"
                 "display_name=trim(?3),job_title=trim(?4),initials=?5,"
                 "pronouns=CASE WHEN ?6 THEN trim(?7) ELSE coalesce(pronouns,(SELECT pronouns FROM users WHERE id=?12)) END,"
                 "location=CASE WHEN ?8 THEN trim(?9) ELSE coalesce(location,(SELECT location FROM users WHERE id=?12)) END,"
                 "bio=CASE WHEN ?10 THEN trim(?11) ELSE coalesce(bio,(SELECT bio FROM users WHERE id=?12)) END WHERE user_id=?12 AND workspace_id=?13",
                 "sssssisisisii", first,last,display,title,initials,(Id)(item(p,"pronouns")!=NULL),pronouns,
-                (Id)(item(p,"location")!=NULL),location,(Id)(item(p,"bio")!=NULL),bio,me,c.workspace);
+                (Id)(item(p,"location")!=NULL),location,(Id)(item(p,"bio")!=NULL),stored_bio,me,c.workspace);
+            clear(&resolved);
         }
     } else if (!strcmp(tab, "status")) {
         const char *emoji = str(p,"emoji"), *status = str(p,"status");
@@ -527,8 +553,20 @@ static bare_response *render_preferences(bare_request *r, const char *tab)
         buf(&b,"<div class=\"profile-name-fields\">");
         field(&b,"Pronouns","pronouns",str(p,"pronouns"),"maxlength=\"48\" placeholder=\"Optional\"");
         field(&b,"Location","location",str(p,"location"),"maxlength=\"100\" placeholder=\"Optional\"");
-        buf(&b,"</div><label>About me<textarea name=\"bio\" rows=\"4\" maxlength=\"600\" placeholder=\"Tell your teammates a little about yourself\">");
-        escape(&b,str(p,"bio")); buf(&b,"</textarea></label>");
+        const char *bio=str(p,"bio");
+        Buffer plain={0};
+        size_t bio_length=profile_bio_length(bio,&plain);
+        buf(&b,"</div><div class=\"profile-bio\"><label for=\"profile-bio\">About me</label>"
+            "<textarea id=\"profile-bio\" name=\"bio\" rows=\"4\" maxlength=\"%d\" aria-describedby=\"profile-bio-hint\" "
+            "placeholder=\"Tell your teammates a little about yourself\"",PROFILE_BIO_LIMIT);
+        if (plain.data && strcmp(plain.data,bio)) {
+            buf(&b," data-bio-tokens=\""); escape(&b,bio); buf(&b,"\"");
+        }
+        buf(&b,">");
+        escape(&b,plain.data ? plain.data : bio);
+        clear(&plain);
+        buf(&b,"</textarea><div class=\"profile-bio-footer\"><span id=\"profile-bio-hint\">Use @ to mention a teammate.</span>"
+            "<span data-bio-count>%zu / %d</span></div></div>",bio_length,PROFILE_BIO_LIMIT);
         buf(&b,"<div class=\"preference-actions\"><button class=\"primary\" type=\"submit\">Save profile</button></div></form></section>");
     } else if (!strcmp(tab,"status")) {
         status_editor(&b,p,base);

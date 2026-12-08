@@ -142,6 +142,10 @@ static bool token_digest(const char *token, char digest[65])
     return bare_secret_digest((bare_str){token,strlen(token)},digest);
 }
 
+/* The email and copyable codes identify one invitation. Both stop working
+ * when it is accepted, replaced or revoked. */
+#define INVITATION_TOKEN "(i.token=?1 OR i.invite_id=(SELECT invite_id FROM invitation_mail_links WHERE digest=?1))"
+
 #ifdef APP_HTML
 static bare_response *render_page(bare_request *r, const char *view, bare_html_field *fields, size_t count)
 {
@@ -344,7 +348,7 @@ bare_response *login_page(bare_request *r)
     bool mail = account_mail_ready(app), unavailable = false, join_existing = false;
     const char *intent="login", *action="Sign in", *title="Welcome back.",
         *summary="Pick up the conversation where you left off.", *notice="";
-    char digest[65], workspace[81]="", email[255]="", accepted_join[11]="";
+    char digest[65], workspace[81]="", email[255]="", accepted_join[11]="", invitation[33]="";
     sqlite3_stmt *record = NULL;
     if (*reset) {
         if (token_digest(reset,digest) && number(db,"SELECT 1 FROM account_tokens WHERE token=? AND kind='reset' "
@@ -357,8 +361,8 @@ bare_response *login_page(bare_request *r)
         }
     } else if (*invite || *verify) {
         if (*invite && token_digest(invite,digest)) {
-            record = sql(db,"SELECT w.name,i.email,u.id,w.url_key FROM invitations i JOIN workspaces w ON w.id=i.workspace_id "
-                "LEFT JOIN users u ON u.email=i.email WHERE i.token=? AND i.accepted IS NULL AND i.expires>unixepoch() "
+            record = sql(db,"SELECT w.name,i.email,u.id,i.invite_id FROM invitations i JOIN workspaces w ON w.id=i.workspace_id "
+                "LEFT JOIN users u ON u.email=i.email WHERE " INVITATION_TOKEN " AND i.accepted IS NULL AND i.expires>unixepoch() "
                 "AND (i.role<>'guest' OR i.channel_id IS NOT NULL)", "s",digest);
         } else if (*verify && token_digest(verify,digest)) {
             record = sql(db,"SELECT w.name,t.email,u.id,w.url_key FROM account_tokens t JOIN workspaces w ON w.id=t.workspace_id "
@@ -369,6 +373,7 @@ bare_response *login_page(bare_request *r)
             snprintf(workspace,sizeof(workspace),"%s",col(record,0));
             snprintf(email,sizeof(email),"%s",col(record,1));
             if (*verify) snprintf(accepted_join,sizeof(accepted_join),"%s",col(record,3));
+            else snprintf(invitation,sizeof(invitation),"%s",col(record,3));
             join_existing=sqlite3_column_int64(record,2)!=0;
             title="Join your workspace.";
             summary=join_existing ? "Sign in with your existing account to join." : "Create your account to accept and get started.";
@@ -416,6 +421,12 @@ bare_response *login_page(bare_request *r)
         title="Join a workspace.";
         summary="Paste the invitation link, code, or signup link shared by your workspace admin.";
         intent="use-invite"; action="Continue";
+    } else if (!strcmp(query(r,"sso"),"invite")) {
+        notice="Google or your identity provider returned an account that could not use the invitation. Open the invitation again and choose the account it was sent to, or ask for a new invitation.";
+    } else if (!strcmp(query(r,"sso"),"email")) {
+        notice="This provider could not verify your email address. If you use Google, choose a Gmail or Google Workspace account. You can also sign in with email.";
+    } else if (!strcmp(query(r,"sso"),"access")) {
+        notice="This account does not have access yet. Open an invitation or a workspace signup link before signing in.";
     } else if (!strcmp(query(r,"updated"),"1")) {
         notice="Password updated. Sign in with your new password.";
     }
@@ -456,10 +467,11 @@ bare_response *login_page(bare_request *r)
     if (has_sso && !unavailable && !resetting && !use_invite && strcmp(intent,"request-reset")) {
         const char *issuer=get("CHAT_SSO_ISSUER");
         const char *google=google_issuer(issuer) ? "Continue with Google" : "Continue with SSO";
-        const char *suffix=*accepted_join ? accepted_join : join_key(join) ? join : "";
+        const char *suffix=*invitation ? invitation : *accepted_join ? accepted_join : join_key(join) ? join : "";
+        const char *argument=*invitation?"%3Finvitation%3D":*suffix?"%3Fjoin%3D":"";
         if (has_form) buf(&alternatives,"<div class=\"auth-divider\"><span>or</span></div>");
         buf(&alternatives,"<a class=\"login-sso\" href=\"/oauth2/start?rd=%%2Fauth%%2Fsso%s%s\">%s</a>",
-            *suffix?"%3Fjoin%3D":"",suffix,google);
+            argument,suffix,google);
     }
     if (demo)
         buf(&alternatives,"<button type=\"button\" class=\"login-sso\" data-demo-member>Try the demo as a workspace member</button>");
@@ -515,18 +527,19 @@ static Id accept_invite(sqlite3 *db, Id user, const char *email, const char *tok
 {
     char digest[65];
     if (!token_digest(token,digest)) return 0;
-    sqlite3_stmt *s = sql(db,"SELECT workspace_id,role,coalesce(channel_id,0) FROM invitations "
-        "WHERE token=? AND email=? AND expires>unixepoch() AND accepted IS NULL "
+    sqlite3_stmt *s = sql(db,"SELECT workspace_id,role,coalesce(channel_id,0),token FROM invitations i "
+        "WHERE " INVITATION_TOKEN " AND email=?2 AND expires>unixepoch() AND accepted IS NULL "
         "AND (role<>'guest' OR channel_id IS NOT NULL)", "ss",digest,email);
     bool found = s && sqlite3_step(s)==SQLITE_ROW;
     if (!found) { sqlite3_finalize(s); return 0; }
     Id ws = sqlite3_column_int64(s,0), channel = sqlite3_column_int64(s,2);
-    char role[16];
+    char role[16], stored[65];
     snprintf(role,sizeof(role),"%s",col(s,1));
+    snprintf(stored,sizeof(stored),"%s",col(s,3));
     sqlite3_finalize(s);
     bool result=run_sql(db,"INSERT OR IGNORE INTO members(workspace_id,user_id,role) VALUES(?,?,?)","iis",ws,user,role) &&
         (!channel || run_sql(db,"INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)","ii",channel,user)) &&
-        run_sql(db,"UPDATE invitations SET accepted=unixepoch() WHERE token=?","s",digest);
+        run_sql(db,"UPDATE invitations SET accepted=unixepoch() WHERE token=?","s",stored);
     if (result) audit(db,ws,user,"member.joined",email);
     return result ? ws : 0;
 }
@@ -742,6 +755,22 @@ static bare_status proxy_identity(void *unused, bare_request *r, bare_verified_i
     return BARE_OK;
 }
 
+static bare_response *sso_denied(bare_request *r, const char *reason, int status, const char *message)
+{
+#ifdef APP_HTML
+    if (document_requested(r)) {
+        char location[48];
+        snprintf(location,sizeof(location),"/login?sso=%s",reason);
+        bare_response *response=bare_redirect(r,location);
+        bare_response_header(response,"Cache-Control","private, no-store");
+        return response;
+    }
+#else
+    (void)reason;
+#endif
+    return problem(r,status,message);
+}
+
 bare_response *sso(bare_request *r)
 {
     bare_verified_identity verified;
@@ -751,34 +780,44 @@ bare_response *sso(bare_request *r)
     const char *issuer = request_string(r, verified.issuer), *subject = request_string(r, verified.subject),
                *email = request_string(r, verified.email);
     if (!account_email(email))
-        return problem(r, 422, "Your identity provider must share a verified email.");
+        return sso_denied(r,"email",422,"Your identity provider must share a verified email.");
+    char gmail[255]="";
     if (google_issuer(issuer)) {
         const char *domain=strrchr(email,'@')+1;
         const char *hosted=request_string(r,bare_request_header(r,"X-Chat-SSO-Hosted-Domain"));
+        bool gmail_domain=!strcasecmp(domain,"gmail.com");
         bool confirmed=matching(bare_request_header(r,"X-Chat-SSO-Email-Verified"),"true");
-        if (!confirmed || (strcasecmp(domain,"gmail.com") && (!*hosted || strcasecmp(domain,hosted))))
-            return problem(r,403,"Use an account hosted by Gmail or Google Workspace, or sign in with email.");
+        if (!confirmed || (!gmail_domain && (!*hosted || strcasecmp(domain,hosted))))
+            return sso_denied(r,"email",403,"Use an account hosted by Gmail or Google Workspace, or sign in with email.");
+        /* Gmail routes dotted and plus-tagged addresses to the same mailbox.
+         * This rule only applies to admission through a verified Gmail identity. */
+        if (gmail_domain) {
+            size_t at=0;
+            for (const char *p=email;p<domain-1 && *p!='+';p++)
+                if (*p!='.') gmail[at++]=(char)tolower((unsigned char)*p);
+        }
     }
     sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
         sqlite3_close(db);
         return problem(r, 503, "Sign-in is temporarily unavailable.");
     }
+    const char *key=query(r,"join"), *invitation=query(r,"invitation");
+    Id workspace=join_key(key) ? number(db,"SELECT id FROM workspaces WHERE url_key=?","s",key) : 0;
+    Json *invites = rows(db,
+        "SELECT token,role,workspace_id,coalesce(channel_id,0) channel FROM invitations "
+        "WHERE (email=?1 OR gmail_mailbox=nullif(?2,'')) AND accepted IS NULL AND expires>unixepoch() "
+        "AND (role<>'guest' OR channel_id IS NOT NULL) AND (?3='' OR invite_id=?3) "
+        "AND (?4='' OR workspace_id=?5) ORDER BY email=?1 COLLATE NOCASE DESC,expires",
+        "ssssi",email,gmail,invitation,key,workspace);
+    size_t count = json_object_array_length(invites);
+    bool may_join=!*invitation && signup_allowed_identity(db,workspace,email,gmail);
     Id id = number(db, "SELECT id FROM users WHERE issuer=? AND subject=?", "ss", issuer, subject);
     if (!id) {
         run_sql(db, "UPDATE users SET issuer=?,subject=? WHERE email=? AND issuer IS NULL AND NOT EXISTS(SELECT 1 FROM bots WHERE user_id=users.id)", "sss", issuer,
                 subject, email);
         id = number(db, "SELECT id FROM users WHERE issuer=? AND subject=?", "ss", issuer, subject);
     }
-    const char *key=query(r,"join");
-    Id workspace=join_key(key) ? number(db,"SELECT id FROM workspaces WHERE url_key=?","s",key) : 0;
-    bool may_join=signup_allowed(db,workspace,email);
-    Json *invites = rows(db,
-                         "SELECT token,role,workspace_id,coalesce(channel_id,0) channel FROM invitations "
-                         "WHERE email=? AND accepted IS NULL AND expires>unixepoch() "
-                         "AND (role<>'guest' OR channel_id IS NOT NULL) ORDER BY expires",
-                         "s", email);
-    size_t count = json_object_array_length(invites);
     if (!id && (count || may_join)) {
         char initials[3], name[81];
         initials_of(email, initials);
@@ -788,7 +827,8 @@ bare_response *sso(bare_request *r)
                     email, name, initials, issuer, subject))
             id = sqlite3_last_insert_rowid(db);
     }
-    bool accepted = id > 0;
+    bool accepted=id>0 && (*invitation ? count>0 : count>0 || may_join ||
+        number(db,"SELECT 1 FROM members WHERE user_id=? AND (?='' OR workspace_id=?)","isi",id,key,workspace));
     if (accepted && may_join) {
         accepted=run_sql(db,"INSERT OR IGNORE INTO members(workspace_id,user_id,role) VALUES(?,?,'member')","ii",workspace,id);
         if (accepted && sqlite3_changes(db)) audit(db,workspace,id,"member.joined_sso",email);
@@ -804,12 +844,19 @@ bare_response *sso(bare_request *r)
             run_sql(db, "UPDATE invitations SET accepted=unixepoch() WHERE token=?", "s", str(invite, "token"));
         if (accepted)
             audit(db, ws, id, "member.joined_sso", email);
+        if (*invitation) workspace=ws;
     }
     json_object_put(invites);
     char redirect[32]="/";
-    if (may_join) snprintf(redirect,sizeof(redirect),"/app/%s",key);
+    if (workspace) {
+        char destination[11]="";
+        workspace_url_key(db,workspace,destination);
+        if (*destination) snprintf(redirect,sizeof(redirect),"/app/%s",destination);
+    }
     bare_response *out = accepted ? session(r,db,id,redirect) :
-        problem(r,403,"Ask your workspace admin for an invitation or signup link.");
+        sso_denied(r,*invitation?"invite":"access",403,*invitation?
+            "Open the invitation again and sign in with the email it was sent to.":
+            "Ask your workspace admin for an invitation or signup link.");
     sqlite3_close(db);
     return out;
 }

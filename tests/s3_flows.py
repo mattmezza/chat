@@ -125,9 +125,10 @@ def test_remote_storage(env, endpoint, curl, ws, channel, chat, user, local, rem
         message = owner.call(post, remote, code=201, mime="video/webm")
         assert owner.call(post, remote, code=201, mime="video/webm") == message
         with sqlite3.connect(env["BARE_DB"]) as db:
-            files = db.execute("SELECT id,object_key,storage,length(data) FROM files ORDER BY id").fetchall()
-        assert len(files) == 2 and all(row[2:] == (2, 0) for row in files)
-        for (file_id, blob, _, _), data in zip(files, (local, remote)):
+            files = db.execute("SELECT id,object_key,public_id,storage,length(data) FROM files ORDER BY id").fetchall()
+        assert len(files) == 2 and all(row[3:] == (2, 0) for row in files)
+        for (_, blob, file_id, _, _), data in zip(files, (local, remote)):
+            assert len(file_id) == 32 and blob != file_id
             assert subprocess.check_output(curl + [endpoint + "/" + blob]) == data
             assert owner.call(f"/files/{file_id}", headers={"Range":"bytes=3-11"}, code=206) == data[3:12]
             Client(base).call(f"/files/{file_id}", code=401)
@@ -135,7 +136,7 @@ def test_remote_storage(env, endpoint, curl, ws, channel, chat, user, local, rem
             assert export.read(f"attachments/{files[0][0]}") == local
             assert export.read(f"attachments/{files[1][0]}") == remote
         owner.call(chat + "/messages/delete", {"id":message["id"]})
-        owner.call(f"/files/{files[1][0]}", code=404)
+        owner.call(f"/files/{files[1][2]}", code=404)
         with sqlite3.connect(env["BARE_DB"]) as db:
             assert db.execute("SELECT storage FROM blob_gc WHERE object_key=?", (files[1][1],)).fetchone() == (2,)
             db.execute("UPDATE blob_gc SET ready=0")

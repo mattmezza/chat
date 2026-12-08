@@ -12,12 +12,14 @@ providers:
     scope: "openid profile email"
     code_challenge_method: S256
     additionalClaims:
+      - sub
       - hd
       - email_verified
     skipClaimsFromProfileURL: true
     oidcConfig:
       issuerURL: "https://accounts.google.com"
-      userIDClaim: sub
+      # The deprecated userIDClaim would override the email claim in 7.15.
+      emailClaim: email
       insecureSkipNonce: false
 
 upstreamConfig:
@@ -31,7 +33,7 @@ injectResponseHeaders:
   - name: X-Auth-Request-User
     values:
       - claimSource:
-          claim: user
+          claim: sub
   - name: X-Auth-Request-Email
     values:
       - claimSource:

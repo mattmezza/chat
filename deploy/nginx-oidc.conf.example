@@ -15,6 +15,9 @@ location = /oauth2/auth {
 location ^~ /oauth2/ {
     access_log off;
     proxy_pass http://127.0.0.1:4180;
+    proxy_buffer_size 16k;
+    proxy_buffers 8 16k;
+    proxy_busy_buffers_size 32k;
     proxy_set_header Host app.supersimple.chat;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-Host app.supersimple.chat;

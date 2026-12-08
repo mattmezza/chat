@@ -144,7 +144,7 @@ const post=async(page,text)=>{
     await openRole(page,'Send message').click();
 };
 async function message(page,value) {
-    const row=page.locator('#timeline .message').filter({hasText:value}).last();
+    const row=page.locator('#timeline .message[data-message]').filter({hasText:value}).last();
     await row.waitFor(timeout);
     return row;
 }
@@ -200,6 +200,7 @@ workflows: try {
     await owner.getByText('Browser Member is typing…',{exact:true}).waitFor(timeout);
     await guestSocket.evaluate(socket=>socket.send('t1'));
     await owner.getByText('2 people are typing…',{exact:true}).waitFor(timeout);
+    assert.equal(await owner.locator('#conversation-typing').evaluate(node=>node.nextElementSibling.id),'composer');
     await Promise.all([writeEditor(editor(member),''),guestSocket.evaluate(socket=>socket.close())]);
     await owner.locator('#conversation-typing').waitFor({state:'hidden',...timeout});
 
@@ -272,7 +273,7 @@ workflows: try {
         await ownerCall.getByRole('button',{name:'Camera on',exact:true}).click();
         await ownerCall.getByRole('button',{name:'Chat',exact:true}).click();
         await memberCall.getByRole('button',{name:'Chat',exact:true}).click();
-        await writeEditor(ownerCall.getByRole('textbox',{name:'Message to call'}),'Notes from the call');
+        await writeEditor(ownerCall.getByRole('textbox',{name:'Message the call in #general'}),'Notes from the call');
         await ownerCall.getByRole('button',{name:'Send message',exact:true}).click();
         await memberCall.locator('.meeting-chat-feed').getByText('Notes from the call',{exact:true}).waitFor(timeout);
         await ownerCall.getByRole('button',{name:'Minimize call'}).click();
@@ -293,7 +294,7 @@ workflows: try {
         const name=owner.locator('.directory-card .people-row b').first();
         await name.waitFor(timeout);
         assert.equal(await name.evaluate(el=>getComputedStyle(el).fontSize),'17px');
-        await writeEditor(memberCall.getByRole('textbox',{name:'Message to call'}),'Still connected while minimized');
+        await writeEditor(memberCall.getByRole('textbox',{name:'Message the call in #general'}),'Still connected while minimized');
         await memberCall.getByRole('button',{name:'Send message',exact:true}).click();
         await owner.locator('#meeting-mini').getByRole('button',{name:/Return to call/}).click();
         await ownerCall.locator('.meeting-chat-feed').getByText('Still connected while minimized',{exact:true}).waitFor(timeout);
@@ -446,9 +447,11 @@ workflows: try {
         await new Promise(resolve=>{ breakSend=resolve; });
         await route.abort('failed');
     },{times:1});
-    await post(owner,'Retry this optimistic send');
-    const pending=owner.locator('#pending-timeline [data-pending-message]').filter({hasText:'Retry this optimistic send'});
+    await post(owner,'Retry this **optimistic** send');
+    const pending=owner.locator('#timeline .message-page [data-pending-message]').filter({hasText:'Retry this optimistic send'});
     await pending.getByText('Sending…').waitFor(timeout);
+    assert.equal(await pending.locator('.message-body strong').textContent(),'optimistic');
+    assert.equal(await pending.locator('.message-byline time').count(),1);
     assert.equal(await owner.locator('#message-body').inputValue(),'');
     await owner.waitForFunction(()=>!!document.querySelector('[data-pending-message]'),null,timeout);
     while (!breakSend) await new Promise(resolve=>setTimeout(resolve,10));
@@ -550,19 +553,45 @@ workflows: try {
     await writeEditor(editor(owner),'');
     await row.hover();
     const quick=row.locator('.quick-reactions').getByRole('button',{name:'✅',exact:true});
+    const mutationURL='**/messages/reaction', emoji='✅';
+    let releaseReaction;
+    const release=new Promise(resolve=>{ releaseReaction=resolve; });
+    await owner.route(mutationURL,async route=>{ await release; await route.continue(); },{times:1});
+    const response=owner.waitForResponse(response=>response.url().endsWith('/messages/reaction'));
     await quick.click();
-    await row.locator('.reactions').getByText('✅').waitFor(timeout);
+    const badge=row.locator('.reaction[data-emoji="✅"]');
+    await badge.getByText('1',{exact:true}).waitFor(timeout);
     assert.equal(await quick.getAttribute('aria-pressed'),'true');
-    await row.hover();
-    await quick.click();
-    await row.locator('.reactions').getByText('✅').waitFor({state:'detached',...timeout});
+    releaseReaction();
+    await response;
+    const url=await row.getAttribute('data-reaction-scope')+'/messages/reaction';
+    await json(member,url,{id:Number(await row.getAttribute('data-message')),emoji,reacted:true});
+    await badge.getByText('2',{exact:true}).waitFor(timeout);
+    await badge.hover();
+    await owner.locator('.reaction-people:popover-open').getByText('Browser Owner',{exact:true}).waitFor(timeout);
+    await owner.locator('.reaction-people:popover-open').getByText('Browser Member',{exact:true}).waitFor(timeout);
+    let releaseRemoval;
+    const removal=new Promise(resolve=>{ releaseRemoval=resolve; });
+    await owner.route(mutationURL,async route=>{ await removal; await route.abort(); },{times:1});
+    await badge.click();
+    await badge.getByText('1',{exact:true}).waitFor(timeout);
+    assert.equal(await badge.getAttribute('aria-pressed'),'false');
+    releaseRemoval();
+    await badge.getByText('2',{exact:true}).waitFor(timeout);
+    assert.equal(await badge.getAttribute('aria-pressed'),'true');
     await row.hover();
     await row.getByRole('button',{name:'More message actions',exact:true}).click();
     await row.getByRole('button',{name:'Add reaction',exact:true}).click();
     const reaction=owner.getByRole('dialog',{name:'Add reaction'});
     await reaction.getByRole('button',{name:'Recent',exact:true}).waitFor(timeout);
+    let releasePicker;
+    const pick=new Promise(resolve=>{ releasePicker=resolve; });
+    await owner.route(mutationURL,async route=>{ await pick; await route.continue(); },{times:1});
+    const pickerResponse=owner.waitForResponse(response=>response.url().endsWith('/messages/reaction'));
     await reaction.getByRole('button',{name:'thumbs up',exact:true}).click();
     await row.locator('.reactions').getByText('👍🏽').waitFor(timeout);
+    releasePicker();
+    await pickerResponse;
     await message(member,'Browser message');
     await row.hover();
     await row.getByRole('button',{name:'Reply in thread',exact:true}).click();
@@ -597,7 +626,7 @@ workflows: try {
     await replyField.press('Enter');
     await owner.locator('#thread-timeline .message-body strong').getByText('thread formatting',{exact:true}).waitFor(timeout);
     assert.equal(await replyEditor.evaluate(el=>el.offsetHeight),initialHeight);
-    await openRole(owner,'Close details').click();
+    await openRole(owner,'Close thread').click();
     await openRole(owner,'Toggle channel details').click();
     await row.hover();
     await row.getByRole('button',{name:'More message actions',exact:true}).click();
@@ -765,7 +794,7 @@ workflows: try {
     await editor(owner).fill('Queued while offline');
     assert.match(await editor(owner).textContent(),/Queued while offline/);
     await openRole(owner,'Send message').click();
-    await owner.locator('#pending-timeline').getByText('Waiting for connection').waitFor(timeout);
+    await owner.locator('#timeline').getByText('Waiting for connection').waitFor(timeout);
     await owner.context().setOffline(false);
     await message(member,'Queued while offline');
     assert.equal(await member.locator('#timeline .message-body').getByText('Queued while offline',{exact:true}).count(),1);
@@ -956,6 +985,10 @@ workflows: try {
     await recent.getByRole('link',{name:/group-browser/}).waitFor(timeout);
     assert.match(await recent.getByRole('link').first().textContent(),/group-browser/);
     assert.equal(await recent.getByText('Browser Second Workspace',{exact:true}).count(),0);
+    const recentTrigger=await openRole(owner,'Recent chats').boundingBox();
+    const recentBounds=await recent.boundingBox();
+    assert.ok(Math.abs(recentTrigger.x-recentBounds.x)<2);
+    assert.ok(recentBounds.y>=recentTrigger.y+recentTrigger.height && recentBounds.y<recentTrigger.y+recentTrigger.height+12);
     if (process.env.CHAT_SCREENSHOTS) await owner.screenshot({path:'build/chat-recent-desktop.png'});
     await owner.keyboard.press('Escape');
     await recent.waitFor({state:'hidden'});
@@ -981,6 +1014,25 @@ workflows: try {
     assert.equal(await mobile.locator('#top-search').isVisible(),false);
     assert.equal(await mobile.locator('.top .brand').isVisible(),false);
     assert.ok(await editor(mobile).evaluate(el=>parseFloat(getComputedStyle(el).fontSize))>=16);
+    assert.equal(await editor(mobile).getAttribute('autocorrect'),'on');
+    assert.equal(await editor(mobile).getAttribute('enterkeyhint'),'enter');
+    await writeEditor(editor(mobile),'First line');
+    await editor(mobile).press('Enter');
+    await mobile.keyboard.insertText('Second line');
+    assert.equal(await mobile.locator('#message-body').inputValue(),'First line\nSecond line');
+    await mobile.evaluate(()=>{
+        const viewport=window.visualViewport;
+        Object.defineProperty(viewport,'height',{value:500,configurable:true});
+        viewport.dispatchEvent(new Event('resize'));
+    });
+    await mobile.waitForFunction(()=>document.documentElement.hasAttribute('data-chat-keyboard'),null,timeout);
+    assert.ok((await mobile.locator('#composer').boundingBox()).y+(await mobile.locator('#composer').boundingBox()).height<=500);
+    await mobile.evaluate(()=>{
+        delete window.visualViewport.height;
+        window.visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await mobile.waitForFunction(()=>!document.documentElement.hasAttribute('data-chat-keyboard'),null,timeout);
+    await writeEditor(editor(mobile),'');
     assert.ok((await openRole(mobile,'Record voice message').boundingBox()).height>=44);
     assert.equal(await mobile.locator('#mobile-workspace-name').textContent(),root.workspaces[0].name);
     assert.equal(await mobile.locator('#channel-topic').isVisible(),false);
@@ -996,6 +1048,21 @@ workflows: try {
     await mobileMenu.waitFor({state:'hidden',...timeout});
     await mobileMore.click();
     assert.equal(await mobileMenu.getByRole('button',{name:'Reply in thread',exact:true}).count(),1);
+    await mobileMenu.getByRole('button',{name:'Reply in thread',exact:true}).click();
+    await mobile.waitForURL(/\?t=\d+$/);
+    const backThread=mobile.getByRole('button',{name:'Back to conversation',exact:true});
+    await backThread.waitFor(timeout);
+    assert.equal((await mobile.locator('#drawer').boundingBox()).width,390);
+    assert.equal(await editor(mobile).isVisible(),false);
+    assert.equal(await mobile.locator('#thread-form .cm-content').getAttribute('aria-label'),'Reply in #general');
+    await backThread.click();
+    await mobile.waitForURL(url=>!url.searchParams.has('t'));
+    await editor(mobile).waitFor(timeout);
+    await mobile.goForward();
+    await mobile.waitForURL(/\?t=\d+$/);
+    await backThread.click();
+    await editor(mobile).waitFor(timeout);
+    await mobileMore.click();
     await mobile.touchscreen.tap(170,82);
     await mobileMenu.waitFor({state:'hidden',...timeout});
     await mobile.locator('#activity-button').click();
@@ -1088,6 +1155,9 @@ workflows: try {
     await owner.getByRole('heading',{name:'Preferences'}).waitFor(timeout);
     const displayName=owner.getByLabel('Display name',{exact:true});
     await displayName.fill('Studio admin');
+    const bio=owner.getByLabel('About me',{exact:true});
+    await bio.fill('Docs https://example.test/playbook');
+    assert.match(await owner.locator('[data-bio-count]').textContent(),/^34 \/ 600$/);
     const avatar=owner.locator('[data-avatar-upload]');
     await avatar.setInputFiles('assets/chat/icon-192.png');
     await owner.locator('.profile-photo img').waitFor(timeout);
@@ -1289,13 +1359,19 @@ workflows: try {
     await viewer.getByRole('button',{name:'Send message',exact:true}).click();
     await viewer.locator('.attachment-thread-feed').getByText('We can use this file.').waitFor(timeout);
     const threadedUpload=member.waitForResponse(response=>response.url().includes('/media') && response.status()===201,timeout);
-    await viewer.locator('input[name=attachment]').setInputFiles({name:'Reply file.txt',mimeType:'text/plain',buffer:Buffer.from('Reply')});
+    const dataTransfer=await member.evaluateHandle(()=>{
+        const transfer=new DataTransfer();
+        transfer.items.add(new File(['Reply'],'Reply file.txt',{type:'text/plain'}));
+        return transfer;
+    });
+    await viewer.locator('.composer').dispatchEvent('drop',{dataTransfer});
     await threadedUpload;
     await viewer.locator('.attachment-thread-feed').getByText('Reply file.txt').waitFor(timeout);
     await viewer.getByRole('button',{name:'Close preview'}).click();
     await member.locator('.files-page .shared-file').filter({hasText:'Welcome.txt'}).getByRole('link',{name:'View message'}).click();
     await member.locator('#timeline').getByText('Welcome.txt').waitFor(timeout);
     const history=await json(owner,endpoint+'/channel',{name:'history-browser'});
+    await json(member,`/w/${ws}/c/${history.id}/details/join`,{});
     const fixture=await owner.evaluate(async ([ws,channel])=>{
         const token=document.querySelector('meta[name=csrf-token]').content;
         const url=`/w/${ws}/c/${channel}/messages/send`;
@@ -1307,7 +1383,16 @@ workflows: try {
         }
         return sent;
     },[ws,history.id]);
-    await owner.goto(base+`/app/${workspaceKey}/channel/${history.id}-history-browser?m=${fixture[50]}`);
+    const historyUrl=base+`/app/${workspaceKey}/channel/${history.id}-history-browser`;
+    await member.goto(historyUrl);
+    await member.locator(`#timeline [data-first-unread="${fixture[0]}"]`).waitFor(timeout);
+    await member.getByRole('button',{name:'Jump to newest'}).click();
+    await member.locator('#timeline').getByText('History browser fixture 99',{exact:true}).waitFor(timeout);
+    await member.locator('#timeline-latest').waitFor({state:'hidden',...timeout});
+    await member.getByRole('link',{name:'history-browser',exact:true}).click();
+    assert.ok(await member.locator('#chat-scroll').evaluate(node=>node.scrollHeight-node.clientHeight-node.scrollTop<2));
+    await member.goto(base+`/app/${workspaceKey}/channel/${shared}-resource-room`);
+    await owner.goto(historyUrl+`?m=${fixture[50]}`);
     const focus=owner.locator(`#timeline [data-message="${fixture[50]}"]`);
     await focus.waitFor(timeout);
     assert.ok(await focus.evaluate(el=>el.classList.contains('highlight')));
@@ -1322,6 +1407,25 @@ workflows: try {
     await owner.locator('#timeline [data-day]').first().click();
     await owner.getByRole('dialog',{name:'Jump to date'}).getByRole('button',{name:'Jump',exact:true}).click();
     await owner.locator(`#timeline [data-message="${fixture[0]}"]`).waitFor(timeout);
+    const historyApi=`/w/${ws}/c/${history.id}`;
+    let continueLatest, continueSend;
+    const latestRequested=new Promise(resolve=>{ continueLatest=resolve; });
+    const sendRequested=new Promise(resolve=>{ continueSend=resolve; });
+    await owner.route(url=>url.pathname===historyApi+'/timeline'&&!url.search,async route=>{
+        await latestRequested;
+        await route.continue();
+    },{times:1});
+    await owner.route(url=>url.pathname===historyApi+'/messages/send',async route=>{
+        await sendRequested;
+        await route.continue();
+    },{times:1});
+    await post(owner,'Send immediately from older history');
+    const optimistic=owner.locator('#timeline .message-page:last-child [data-pending-message]');
+    await optimistic.getByText('Sending…').waitFor(timeout);
+    assert.ok(await optimistic.evaluate(node=>node.getBoundingClientRect().bottom<=document.querySelector('#chat-scroll').getBoundingClientRect().bottom+1));
+    continueLatest();
+    continueSend();
+    await message(owner,'Send immediately from older history');
     const toggleDetails=member.getByRole('button',{name:'Toggle channel details'});
     if (await toggleDetails.getAttribute('aria-expanded')==='false') await toggleDetails.click();
     await member.getByRole('button',{name:'Leave channel',exact:true}).click();

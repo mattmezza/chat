@@ -11,6 +11,7 @@
 #define DEFAULT_UPLOAD_BYTES (32U * 1024 * 1024)
 #define MAX_UPLOAD_BYTES (64U * 1024 * 1024 - 8192)
 #define MAX_IMPORT_ENTRY (32U * 1024 * 1024)
+#define PROFILE_BIO_LIMIT 600
 size_t upload_limit(const app_state *);
 typedef long long Id;
 typedef json_object Json;
@@ -65,10 +66,11 @@ bool flag(Json *, const char *);
 bool account_email(const char *);
 bool signup_policy_save(Context *, const char *, const char *, const char *);
 bool signup_allowed(sqlite3 *, Id, const char *);
+bool signup_allowed_identity(sqlite3 *, Id, const char *, const char *);
 bool account_mail_ready(const app_state *);
 bool account_mail_enqueue(const app_state *, bare_request *, const char *, const char *, Id);
 bool account_mail_deliver(const app_state *, const char *);
-bool invitation_mail(const app_state *, const char *, const char *, const char *, const char *, const char *);
+bool invitation_mail_deliver(const app_state *, const char *);
 Json *read_json(bare_str);
 char *request_string(bare_request *, bare_str);
 const char *query(bare_request *, const char *);
@@ -120,6 +122,7 @@ bool resolve_mentions(sqlite3 *, Id, Id, const char *, Buffer *);
 void mention_text_preview(Json *,const char *,const Context *,bool);
 sqlite3_stmt *mention_contact(const Context *, Id, bool);
 void message_markup(Buffer *,const char *,const Context *,bool);
+void profile_markup(Buffer *,const char *,const Context *,bool);
 bool markup_fence(const char *, const char *, size_t *);
 bool activity_message(sqlite3 *, Id, Id, bool);
 Id activity_count(sqlite3 *, Id);
@@ -176,6 +179,7 @@ bare_response *signout(bare_request *);
 bare_response *state_view(bare_request *);
 bare_response *workspace_changes(bare_request *);
 bare_response *timeline(bare_request *);
+bare_response *reaction_people(bare_request *);
 bare_response *message_write(bare_request *);
 bare_response *media_write(bare_request *);
 bare_response *media_read(bare_request *);

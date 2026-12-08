@@ -1,5 +1,5 @@
 import htmx from "/assets/htmx.js";
-import { configurePush, localDateTime, preparePush } from "/assets/chat/account.js?v=3";
+import { bindMentions, configurePush, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=4";
 
 export function createPanels(ui) {
   const {
@@ -354,7 +354,12 @@ export function createPanels(ui) {
       event.preventDefault();
       try {
         if (btn.dataset.activityId) {
-          await api("/activity", { id: +btn.dataset.activityId });
+          const row = btn.closest(".activity-row.unread");
+          row?.classList.remove("unread");
+          api("/activity", { id: +btn.dataset.activityId }).catch((reason) => {
+            row?.classList.add("unread");
+            error(reason);
+          });
           await jumpToActivity(btn.dataset);
         } else if ("activityFilter" in btn.dataset) {
           await activity(btn.dataset.activityFilter === "1");
@@ -377,9 +382,19 @@ export function createPanels(ui) {
         } else if (btn.dataset.activityMore) {
           btn.replaceWith(await fragment(url("/activity", { unread: +unread, before: btn.dataset.activityMore })));
         } else {
-          await api("/activity", { id: 0 });
+          const rows = [...panel.querySelectorAll(".activity-row.unread")];
+          for (const row of rows) row.classList.remove("unread");
+          buttonPending(btn, true);
+          try {
+            await api("/activity", { id: 0 });
+          } catch (reason) {
+            for (const row of rows) row.classList.add("unread");
+            throw reason;
+          } finally {
+            buttonPending(btn, false);
+          }
           await refresh();
-          await activity(unread, { history: false });
+          if (viewVersion() === version && unread) await activity(unread, { history: false });
         }
       } catch (reason) { error(reason); }
     };
@@ -542,7 +557,7 @@ export function createPanels(ui) {
           body = JSON.stringify({ emoji: "", status: "", until: 0 });
         } else {
           if (form) {
-            if (data.bio) data.bio = data.bio.replace(/\r\n/g, "\n");
+            if (form.elements.bio) data.bio = mentionPayload(form.elements.bio);
             for (const input of form.querySelectorAll("input[type=checkbox]")) data[input.name] = input.checked;
             if (form.dataset.account === "status")
               data.until = data.expiry === "custom" ? Math.round(new Date(data.expires).getTime() / 1000) :
@@ -614,6 +629,14 @@ export function createPanels(ui) {
     const tabsBox = nav.getBoundingClientRect(), selectedBox = selected.getBoundingClientRect();
     if (selectedBox.right > tabsBox.right) nav.scrollLeft += selectedBox.right - tabsBox.right + 8;
     let pushDevice;
+    const bio = $("textarea[name=bio]", root);
+    if (bio) {
+      const region = bio.closest(".profile-bio");
+      const count = $("[data-bio-count]", region);
+      if (bio.dataset.bioTokens) restoreMentionPayload(bio, bio.dataset.bioTokens);
+      bio.addEventListener("input", () => { count.textContent = `${bio.value.length} / ${bio.maxLength}`; });
+      bindMentions(bio, region, fragment, workspacePath);
+    }
     if (tab === "notifications") {
       const notice = $("[data-push-status]", panel);
       const enable = $('[data-push="on"]', panel), disable = $('[data-push="off"]', panel);
@@ -815,7 +838,7 @@ export function createPanels(ui) {
       });
       await browsers[1]?.load();
       const link = new URL(result.url, location.href);
-      const description = result.mail_status === "sent" ? "The invitation was sent by email. You can also share it yourself." :
+      const description = result.mail_status === "queued" ? "The invitation is queued for email. You can also share it yourself." :
         result.mail_status === "failed" ? "The email could not be sent. Copy the code or link to share the invitation." :
         "Send this code or link to the teammate you invited. It expires in seven days.";
       secret("Invitation ready", description, "Invitation code", link.searchParams.get("invite"), link.href);

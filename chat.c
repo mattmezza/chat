@@ -142,6 +142,11 @@ static void inline_markup(Buffer *b, const char *p, const char *limit, const Con
     }
 }
 
+void profile_markup(Buffer *b, const char *text, const Context *c, bool prefer)
+{
+    inline_markup(b,text,text+strlen(text),c,prefer,8);
+}
+
 static const char *line_end(const char *line)
 {
     const char *end = strchr(line, '\n');
@@ -517,6 +522,7 @@ bare_response *state_view(bare_request *r)
 static const char *const projection =
     "SELECT "
     "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,"
+    "scope.revision reaction_revision,"
     "CASE WHEN m.user_id=?2 THEN m.nonce END nonce,coalesce(m.original_author,"
     CHAT_SCOPED_NAME("u","up","?1") ",'Former teammate') name,"
     "coalesce(up.initials,u.initials,'?') initials,coalesce(u.color,'lavender') color,u.id avatar_user,coalesce(up.avatar_version,u.avatar_version) avatar_version,up.workspace_id profile_ws,"
@@ -548,19 +554,19 @@ static const char *const projection =
     "LEFT JOIN workspace_profiles qp ON qp.workspace_id=scope.workspace_id AND qp.user_id=q.user_id "
     "LEFT JOIN rooms cr ON cr.message_id=m.id ";
 
-static void reaction_button(Buffer *b, const char *emoji, const char *css, bool mine, Id total)
+static void reaction_button(Buffer *b, const char *emoji, const char *css, bool mine, Id total, bool allowed)
 {
     buf(b, "<button type=\"button\" class=\"%s%s\" data-action=\"reaction\" aria-pressed=\"%s\" data-emoji=\"",
         css,mine?" mine":"",mine?"true":"false");
     escape(b,emoji);
-    buf(b,"\"><span>");
+    buf(b,"\"%s><span>",allowed ? "" : " aria-disabled=\"true\"");
     escape(b,emoji);
     buf(b,"</span>");
-    if (total) buf(b," %lld",total);
+    if (total) buf(b,"<span class=\"reaction-count\">%lld</span>",total);
     buf(b,"</button>");
 }
 
-static Json *message_reactions(Buffer *b, const Context *c, Id id)
+static Json *message_reactions(Buffer *b, const Context *c, Id id, bool joined)
 {
     Json *react = rows(c->db,
                        "SELECT emoji,count(*) total,max(user_id=?) mine FROM reactions WHERE message_id=? "
@@ -570,11 +576,17 @@ static Json *message_reactions(Buffer *b, const Context *c, Id id)
         buf(b, "<div class=\"reactions\">");
         for (size_t i = 0; i < json_object_array_length(react); i++) {
             Json *rx = json_object_array_get_idx(react, i);
-            reaction_button(b,str(rx,"emoji"),"reaction",flag(rx,"mine"),val(rx,"total"));
+            reaction_button(b,str(rx,"emoji"),"reaction",flag(rx,"mine"),val(rx,"total"),joined);
         }
         buf(b, "</div>");
     }
     return react;
+}
+
+static void reaction_scope(Buffer *b, const Context *c, Json *message)
+{
+    buf(b," data-reaction-scope=\"/w/%lld/c/%lld\" data-reaction-revision=\"%lld\"",
+        c->workspace,c->channel,val(message,"reaction_revision"));
 }
 
 static void quick_reactions(Buffer *b, Json *prefs, Json *react)
@@ -590,7 +602,7 @@ static void quick_reactions(Buffer *b, Json *prefs, Json *react)
             Json *rx = json_object_array_get_idx(react,j);
             if (!strcmp(emoji,str(rx,"emoji"))) mine = flag(rx,"mine");
         }
-        reaction_button(b,emoji,"icon-button quick-reaction",mine,0);
+        reaction_button(b,emoji,"icon-button quick-reaction",mine,0,true);
     }
     buf(b,"</div>");
 }
@@ -655,7 +667,9 @@ static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, b
     bool voice=!strcmp(str(message,"call_mode"),"voice") || !strcmp(str(message,"body"),"Voice call started");
     buf(b,"<article class=\"message system-message call-history\" id=\"message-%lld\" data-message=\"%lld\" data-call-room=\"%s\" data-author=\"",id,id,room);
     escape(b,str(message,"name"));
-    buf(b,"\"><span class=\"system-message-icon\" aria-hidden=\"true\">");
+    buf(b,"\"");
+    reaction_scope(b,c,message);
+    buf(b,"><span class=\"system-message-icon\" aria-hidden=\"true\">");
     icon(b,voice ? "mic" : "video");
     buf(b,"</span><div class=\"message-content\"><div class=\"message-byline\"><b data-call-status>%s call %s</b>"
           "<time data-time=\"%lld\"></time>",
@@ -688,7 +702,7 @@ static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, b
         buf(b,"<span>Join call</span></button>");
     }
     buf(b,"</div>");
-    Json *react = message_reactions(b,c,id);
+    Json *react = message_reactions(b,c,id,joined);
     buf(b,"</div>");
     message_actions(b,message,c,prefs,joined,true,react);
     buf(b,"</article>");
@@ -712,6 +726,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     buf(b, "<article class=\"message group%s\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"",system?" system-message":"",id,id);
     escape(b, who);
     buf(b, "\" data-mine=\"%d\"", val(m, "user_id") == c->actor->id);
+    reaction_scope(b,c,m);
     if (*str(m,"nonce")) {
         buf(b," data-message-nonce=\"");
         escape(b,str(m,"nonce"));
@@ -777,26 +792,26 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     buf(b, "</div>");
     if (flag(m,"linked") && (!item(prefs,"link_previews") || flag(prefs,"link_previews")))
         render_link_cards(b,db,id);
-    Json *files = rows(db, "SELECT id,name,mime,size FROM files WHERE message_id=? ORDER BY id", "i", id);
+    Json *files = rows(db, "SELECT public_id,name,mime,size FROM files WHERE message_id=? ORDER BY id", "i", id);
     for (size_t i = 0; i < json_object_array_length(files); i++) {
         Json *file = json_object_array_get_idx(files, i);
-        Id f = val(file, "id");
+        const char *f = str(file, "public_id");
         const char *mime = str(file, "mime");
         if (!strncmp(mime, "audio/", 6) || !strncmp(mime, "video/", 6)) {
             const char *tag = !strncmp(mime, "audio/", 6) ? "audio" : "video";
-            buf(b, "<%s class=\"message-media\" controls preload=\"metadata\" src=\"/files/%lld\"></%s>", tag,
+            buf(b, "<%s class=\"message-media\" controls preload=\"metadata\" src=\"/files/%s\"></%s>", tag,
                 f, tag);
         }
         Id thread=val(m,"thread_id");
         if (!thread) thread=id;
         if (!strncmp(mime, "image/", 6)) {
             buf(b,"<button type=\"button\" class=\"attachment-image\">"
-                  "<img class=\"message-image\" src=\"/files/%lld\" loading=\"lazy\" alt=\"Preview ",f);
+                  "<img class=\"message-image\" src=\"/files/%s\" loading=\"lazy\" alt=\"Preview ",f);
             escape(b,str(file,"name"));
             buf(b,"\"></button>");
         }
-        buf(b,"<div class=\"file-card\"><a class=\"attachment-open\" href=\"/files/%lld\" data-do=\"open-attachment\" "
-              "data-file=\"%lld\" data-chat=\"%lld\" data-workspace=\"%lld\" data-thread=\"%lld\" data-mime=\"",f,f,c->channel,c->workspace,thread);
+        buf(b,"<div class=\"file-card\"><a class=\"attachment-open\" href=\"/files/%s\" data-do=\"open-attachment\" "
+              "data-chat=\"%lld\" data-workspace=\"%lld\" data-thread=\"%lld\" data-mime=\"",f,c->channel,c->workspace,thread);
         escape(b,mime);
         buf(b,"\" data-name=\"");
         escape(b,str(file,"name"));
@@ -812,13 +827,13 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
             buf(b, "%.1f KB", (double)amount / 1024);
         else
             buf(b, "%.1f MB", (double)amount / (1024 * 1024));
-        buf(b,"</small></span></a><a class=\"icon-button attachment-download\" href=\"/files/%lld?download=1\" "
+        buf(b,"</small></span></a><a class=\"icon-button attachment-download\" href=\"/files/%s?download=1\" "
               "download aria-label=\"Download attachment\">",f);
         icon(b,"download");
         buf(b,"</a></div>");
     }
     json_object_put(files);
-    Json *react = message_reactions(b,c,id);
+    Json *react = message_reactions(b,c,id,joined);
     Id replies = val(m, "replies");
     if (replies) {
         buf(b, "<button class=\"replies\" data-action=\"thread\" type=\"button\">");
@@ -864,6 +879,14 @@ bare_response *timeline(bare_request *r)
     Id thread=integer(query(r,"thread")), before=integer(query(r,"before")), after=integer(query(r,"after")),
        around=integer(query(r,"around")), day=integer(query(r,"day"));
     const Id upper=9223372036854775807LL;
+    bool joined=channel_joined(c.db,c.channel,c.actor->id);
+    Id first_unread=0;
+    if (joined && !thread && !before && !after && !around && !day && !strcmp(query(r,"unread"),"1")) {
+        first_unread=number(c.db,"SELECT id FROM messages WHERE channel_id=? AND thread_id IS NULL "
+            "AND id>coalesce((SELECT last_id FROM channel_reads WHERE channel_id=? AND user_id=?),0) "
+            "AND user_id IS NOT ? ORDER BY id LIMIT 1","iiii",c.channel,c.channel,c.actor->id,c.actor->id);
+        around=first_unread;
+    }
     if (day && !thread) {
         around=number(c.db,"SELECT id FROM messages WHERE channel_id=? AND thread_id IS NULL AND created>=? "
                            "ORDER BY created,id LIMIT 1","ii",c.channel,day);
@@ -886,7 +909,6 @@ bare_response *timeline(bare_request *r)
     Json *pages[]={older,newer};
     size_t count[2]={0}, payload=0, cap=anchored ? 20 : 40;
     bool more[2]={false};
-    bool joined=channel_joined(c.db,c.channel,c.actor->id);
     for (size_t side=0;side<2;side++) {
         if (!pages[side]) continue;
         size_t total=json_object_array_length(pages[side]);
@@ -899,8 +921,8 @@ bare_response *timeline(bare_request *r)
         }
         more[side]=total>count[side];
     }
-    buf(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\">",
-         latest,revision,anchored ? around : (Id)0);
+    buf(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\" data-first-unread=\"%lld\">",
+         latest,revision,anchored ? around : (Id)0,first_unread);
     if (more[0] && count[0]) timeline_cursor(&b,json_object_array_get_idx(older,count[0]-1),false);
     if (!count[0] && !count[1] && !before && !after) {
         buf(&b,"<div class=\"empty-thread\"><span>");
@@ -927,7 +949,7 @@ bare_response *timeline(bare_request *r)
     json_object_put(prefs);
     buf(&b,"</div>");
     run_sql(c.db,"COMMIT","");
-    if (!thread && latest && !bound && !day && strcmp(query(r,"read"),"0") &&
+    if (!thread && latest && (!bound || first_unread) && !day && strcmp(query(r,"read"),"0") &&
         !number(c.db,"SELECT 1 FROM user_preferences WHERE user_id=? AND workspace_id=? AND mark_read=0","ii",c.actor->id,c.workspace))
         run_sql(c.db,"INSERT INTO channel_reads VALUES(?,?,?) ON CONFLICT(channel_id,user_id) DO UPDATE SET "
                      "last_id=max(last_id,excluded.last_id)","iii",c.channel,c.actor->id,latest);
@@ -938,6 +960,46 @@ bare_response *timeline(bare_request *r)
 static bool belongs(Context *c, Id id)
 {
     return id && number(c->db, "SELECT id FROM messages WHERE id=? AND channel_id=?", "ii", id, c->channel);
+}
+
+bare_response *reaction_people(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c,r,false))
+        return problem(r,404,"Channel unavailable.");
+    Id id=integer(query(r,"id")), after=integer(query(r,"after"));
+    const char *emoji=query(r,"emoji");
+    if (!c.channel || !belongs(&c,id) || !name_ok(emoji,64) || after<0) {
+        sqlite3_close(c.db);
+        return problem(r,404,"Reaction unavailable.");
+    }
+    enum { page_size=100 };
+    sqlite3_stmt *people=sql(c.db,
+        "SELECT rx.user_id," CHAT_SCOPED_NAME("u","p","?1") " FROM reactions rx JOIN users u ON u.id=rx.user_id "
+        "LEFT JOIN workspace_profiles p ON p.workspace_id=?2 AND p.user_id=u.id "
+        "WHERE rx.message_id=?3 AND rx.emoji=?4 AND rx.user_id>?5 ORDER BY rx.user_id LIMIT ?6",
+        "iiisii",(Id)prefers_display_names(&c),c.workspace,id,emoji,after,(Id)page_size+1);
+    Buffer b={0};
+    buf(&b,"<ul class=\"reaction-people-list\">");
+    int count=0, step=SQLITE_ERROR;
+    while (people && (step=sqlite3_step(people))==SQLITE_ROW && count<page_size) {
+        after=sqlite3_column_int64(people,0);
+        buf(&b,"<li>");
+        escape(&b,col(people,1));
+        buf(&b,"</li>");
+        count++;
+    }
+    sqlite3_finalize(people);
+    sqlite3_close(c.db);
+    if (step!=SQLITE_DONE && step!=SQLITE_ROW) {
+        clear(&b);
+        return problem(r,500,"Reaction names unavailable.");
+    }
+    if (!count && !after) buf(&b,"<li>No reactions yet.</li>");
+    buf(&b,"</ul>");
+    if (step==SQLITE_ROW)
+        buf(&b,"<button type=\"button\" class=\"text-button\" data-reaction-after=\"%lld\">Show more</button>",after);
+    return html(r,&b,200);
 }
 
 Id insert_message(Context *c, const char *body, Id quote, Id thread, const char *nonce)
@@ -987,6 +1049,7 @@ bare_response *message_write(bare_request *r)
         return problem(r,403,"Join this channel to participate.");
     }
     bool success = false;
+    message_action_output result = {0};
     int error = 422;
     if ((!strcmp(action, "send") || !strcmp(action, "edit")) &&
         number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
@@ -1024,15 +1087,20 @@ bare_response *message_write(bare_request *r)
         } else if (!strcmp(action, "reaction")) {
             const char *emoji = request_string(r, payload.emoji);
             if (name_ok(emoji, 64)) {
-                bool exists =
+                bool reacted =
                     number(c.db, "SELECT 1 FROM reactions WHERE message_id=? AND user_id=? AND emoji=?", "iis",
                            id, actor, emoji);
-                success = run_sql(c.db,
-                                  exists ? "DELETE FROM reactions WHERE message_id=? AND user_id=? AND emoji=?"
-                                         : "INSERT INTO reactions VALUES(?,?,?)",
-                                  "iis", id, actor, emoji);
-                if (success)
+                bool desired=payload.has_reacted ? payload.reacted : !reacted;
+                success = reacted==desired || run_sql(c.db,
+                    desired ? "INSERT INTO reactions VALUES(?,?,?)" :
+                              "DELETE FROM reactions WHERE message_id=? AND user_id=? AND emoji=?",
+                    "iis",id,actor,emoji);
+                if (success && reacted!=desired)
                     audit(c.db, c.workspace, actor, "message.reaction", "");
+                result.has_reaction_count=result.has_reacted=result.has_revision=true;
+                result.reacted=desired;
+                result.reaction_count=number(c.db,"SELECT count(*) FROM reactions WHERE message_id=? AND emoji=?","is",id,emoji);
+                result.revision=number(c.db,"SELECT revision FROM channels WHERE id=?","i",c.channel);
             }
         } else if ((!strcmp(action, "follow") || !strcmp(action, "unfollow")) &&
                    !number(c.db,"SELECT thread_id FROM messages WHERE id=?","i",id)) {
@@ -1053,8 +1121,8 @@ bare_response *message_write(bare_request *r)
     if (!success)
         return problem(r, error,
                        error == 403 ? "You cannot modify this message." : "Check the message and try again.");
-    const message_id_output result = {.id = id};
-    return bare_json(r, &message_id_output_spec, &result);
+    result.id=id;
+    return bare_json(r, &message_action_output_spec, &result);
 }
 
 static const char *media_type(const char *input)
@@ -1181,14 +1249,16 @@ bare_response *media_write(bare_request *r)
 
 bare_response *media_read(bare_request *r)
 {
+    const char *id=param(r,"file");
+    if (strlen(id)!=32 || strspn(id,"0123456789abcdef")!=32)
+        return problem(r,404,"File unavailable.");
     Context c;
     if (!context_open(&c, r, false))
         return problem(r, 404, "File unavailable.");
-    Id id = integer(param(r, "file"));
     sqlite3_stmt *s = sql(c.db,
                           "SELECT f.name,f.mime,f.size,f.object_key,f.storage,f.data,m.channel_id FROM files f "
-                          "JOIN messages m ON m.id=f.message_id WHERE f.id=?",
-                          "i", id);
+                          "JOIN messages m ON m.id=f.message_id WHERE f.public_id=?",
+                          "s", id);
     if (!s || sqlite3_step(s) != SQLITE_ROW ||
         !channel_access(c.db, sqlite3_column_int64(s, 6), c.actor->id, NULL, NULL)) {
         sqlite3_finalize(s);
@@ -1210,13 +1280,9 @@ bare_response *media_read(bare_request *r)
     bool download =
         *query(r,"download") || !strcmp(mime,"application/octet-stream") ||
         (!strcmp(mime,"application/pdf") && strcmp(query(r,"preview"),"1"));
-    char etag[70] = "";
-    if (*key)
-        snprintf(etag, sizeof(etag), "\"%s\"", key);
-    const bare_file_options options = {.content_type = mime, .attachment = download ? filename : NULL,
-                                       .etag = *etag ? etag : NULL};
+    const bare_file_options options = {.content_type = mime, .attachment = download ? filename : NULL};
     bare_response *out = bare_file_reply(r, fd, &options);
-    bare_response_header(out, "Cache-Control", "private, no-cache");
+    bare_response_header(out, "Cache-Control", "private, no-store");
     bare_response_header(out, "X-Content-Type-Options", "nosniff");
     return out;
 }

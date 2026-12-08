@@ -82,7 +82,7 @@ def run(folder):
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
         assert db.execute("SELECT count(*) FROM blob_gc").fetchone() == (0,)
-        file_id, = db.execute("SELECT id FROM files").fetchone()
+        file_id, = db.execute("SELECT public_id FROM files").fetchone()
         db.execute("UPDATE scheduled_messages SET due=unixepoch()+1")
         db.execute("UPDATE bare_jobs SET available_at=unixepoch()+1")
 

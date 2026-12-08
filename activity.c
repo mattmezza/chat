@@ -451,7 +451,7 @@ bare_response *activity_write(bare_request *r)
 bare_response *mention_picker(bare_request *r)
 {
     Context c;
-    if (!context_open(&c,r,false) || !c.channel) return problem(r,404,"Conversation unavailable.");
+    if (!context_open(&c,r,false)) return problem(r,404,"Mention suggestions unavailable.");
     const char *q=query(r,"q");
     if (strlen(q)>80) {
         sqlite3_close(c.db);
@@ -480,13 +480,14 @@ bare_response *mention_picker(bare_request *r)
             "FROM workspace_people u WHERE u.workspace_id=?1 AND ?2='' AND "
             VISIBLE_CONTACT " ORDER BY u.id LIMIT 8","isii",c.workspace,"",(Id)guest,c.actor->id);
     }
-    Json *groups=guest ? json_object_new_array() : rows(c.db,"SELECT id,name FROM user_groups WHERE workspace_id=? "
+    const bool conversation=c.channel && !guest;
+    Json *groups=!conversation ? json_object_new_array() : rows(c.db,"SELECT id,name FROM user_groups WHERE workspace_id=? "
         "AND (?2='' OR instr(lower(name),lower(?2))=1) ORDER BY name LIMIT 5","is",c.workspace,q);
     bool prefer=prefers_display_names(&c);
     sqlite3_close(c.db);
     Buffer b={0};
-    if (!guest && !strncasecmp("all",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@all\"><b>@all</b><span>Everyone in this conversation</span></button>");
-    if (!guest && !strncasecmp("here",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@here\"><b>@here</b><span>People online in this conversation</span></button>");
+    if (conversation && !strncasecmp("all",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@all\"><b>@all</b><span>Everyone in this conversation</span></button>");
+    if (conversation && !strncasecmp("here",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@here\"><b>@here</b><span>People online in this conversation</span></button>");
     for (size_t i=0;i<json_object_array_length(groups);i++) {
         Json *row=json_object_array_get_idx(groups,i);
         buf(&b,"<button type=\"button\" data-mention=\"@[");
@@ -584,7 +585,6 @@ bare_response *contact_profile(bare_request *r)
         "WHERE a.user_id=?1 AND (SELECT count(*) FROM channel_members WHERE channel_id=c.id)=2 LIMIT 1",
         "iii",c.actor->id,id,c.workspace);
     bool prefer=prefers_display_names(&c);
-    sqlite3_close(c.db);
     Buffer b={0};
     bool screen = !strcmp(query(r,"screen"),"1");
     const char *name=person_name(person,prefer), *alternate=person_alternate(person,prefer);
@@ -623,11 +623,12 @@ bare_response *contact_profile(bare_request *r)
         const char *bio=str(person,"bio");
         if (*bio) {
             buf(&b,"<section class=\"profile-detail-card profile-about\"><h2>About</h2><p>");
-            escape(&b,bio); buf(&b,"</p></section>");
+            profile_markup(&b,bio,&c,prefer); buf(&b,"</p></section>");
         }
         buf(&b,"<section class=\"profile-detail-card\"><h2>Details</h2><dl>");
         profile_details(&b,person);
         buf(&b,"</dl></section></div></div>");
+        sqlite3_close(c.db);
         json_object_put(list);
         return html(r,&b,200);
     }
@@ -657,7 +658,7 @@ bare_response *contact_profile(bare_request *r)
     buf(&b,"</div></header><div class=\"contact-body\">");
     if (*str(person,"bio")) {
         buf(&b,"<section class=\"contact-about\"><h3>About</h3><p>");
-        escape(&b,str(person,"bio"));
+        profile_markup(&b,str(person,"bio"),&c,prefer);
         buf(&b,"</p></section>");
     }
     buf(&b,"<dl class=\"contact-details\">");
@@ -668,6 +669,7 @@ bare_response *contact_profile(bare_request *r)
     buf(&b,"</a>");
     profile_actions(&b,self,direct,id);
     buf(&b,"</footer></section>");
+    sqlite3_close(c.db);
     json_object_put(list);
     return html(r,&b,200);
 }

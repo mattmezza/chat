@@ -1,6 +1,7 @@
 #include "chat.h"
 #include "bare_jobs.h"
 #include "bare_mail.h"
+#include <openssl/crypto.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,19 +48,28 @@ bool signup_policy_save(Context *c, const char *mode, const char *domain, const 
         while (end && (line[end - 1] == ' ' || line[end - 1] == '\t')) line[--end] = '\0';
         if (*line)
             saved = ++count <= 2000 && account_email(line) && bare_mail_address(bytes(line)) &&
-                run_sql(c->db,"INSERT OR IGNORE INTO signup_emails VALUES(?,lower(?))","is",c->workspace,line);
+                run_sql(c->db,"INSERT OR IGNORE INTO signup_emails(workspace_id,email) VALUES(?,lower(?))","is",c->workspace,line);
     }
     free(addresses);
     return saved && count != 0;
 }
 
-bool signup_allowed(sqlite3 *db, Id workspace, const char *email)
+bool signup_allowed_identity(sqlite3 *db, Id workspace, const char *email, const char *mailbox)
 {
     const char *at = strrchr(email, '@');
-    return workspace && at && number(db,"SELECT 1 FROM signup_rules s WHERE s.workspace_id=?1 AND "
+    if (!workspace || !at) return false;
+    return number(db,"SELECT 1 FROM signup_rules s WHERE s.workspace_id=?1 AND "
         "((s.mode='domain' AND s.domain=?2 COLLATE NOCASE) OR (s.mode='list' AND EXISTS "
         "(SELECT 1 FROM signup_emails a WHERE a.workspace_id=s.workspace_id AND a.email=?3)))",
-        "iss",workspace,at + 1,email);
+        "iss",workspace,at + 1,email) ||
+        (*mailbox && number(db,"SELECT 1 FROM signup_emails a JOIN signup_rules s "
+            "ON s.workspace_id=a.workspace_id WHERE a.workspace_id=? AND s.mode='list' AND a.gmail_mailbox=?",
+            "is",workspace,mailbox));
+}
+
+bool signup_allowed(sqlite3 *db, Id workspace, const char *email)
+{
+    return signup_allowed_identity(db,workspace,email,"");
 }
 
 bool account_mail_ready(const app_state *app)
@@ -134,10 +144,30 @@ static bool send_account_mail(const app_state *app, const char *to, const char *
     return sent;
 }
 
-bool invitation_mail(const app_state *app, const char *email, const char *workspace, const char *color,
-                     const char *inviter, const char *token)
+bool invitation_mail_deliver(const app_state *app, const char *id)
 {
-    return send_account_mail(app,email,workspace,color,inviter,"invite",token);
+    sqlite3 *db=chat_db(app);
+    if (!db) return false;
+    Json *details=rows(db,"SELECT i.email,i.mail_inviter,w.name,w.color FROM invitations i "
+        "JOIN workspaces w ON w.id=i.workspace_id WHERE i.invite_id=? AND i.mail_status='queued' "
+        "AND i.accepted IS NULL AND i.expires>unixepoch() AND (i.role<>'guest' OR i.channel_id IS NOT NULL)","s",id);
+    Json *row=json_object_array_get_idx(details,0);
+    bool delivered=!row;
+    char token[65], digest[65];
+    if (row && random_hex(token,32)) {
+        /* A relay retry can mint another delivery link. All links are invalidated
+         * together when the invitation is accepted, replaced, revoked or expires. */
+        sha(token,digest);
+        bool live=run_sql(db,"INSERT INTO invitation_mail_links(digest,invite_id) SELECT ?,invite_id FROM invitations "
+            "WHERE invite_id=? AND mail_status='queued' AND accepted IS NULL AND expires>unixepoch()","ss",digest,id);
+        delivered=live && (sqlite3_changes(db)==0 || (send_account_mail(app,str(row,"email"),
+            str(row,"name"),str(row,"color"),str(row,"mail_inviter"),"invite",token) &&
+            run_sql(db,"UPDATE invitations SET mail_status='sent' WHERE invite_id=? AND mail_status='queued'","s",id)));
+        OPENSSL_cleanse(token,sizeof(token));
+    }
+    json_object_put(details);
+    sqlite3_close(db);
+    return delivered;
 }
 
 bool account_mail_enqueue(const app_state *app, bare_request *r, const char *kind, const char *email, Id workspace)

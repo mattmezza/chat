@@ -7,6 +7,7 @@ import re
 import socket
 import sqlite3
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 from threading import Thread
 
@@ -78,14 +79,22 @@ def exercise(directory):
                 "password":"chat-test-pwd","verify":obsolete},code=422)
 
             invite = owner.settings(ws,"invite",{"email":"old@other.test","role":"member","send_mail":True})
-            assert invite["mail_status"] == "sent"
-            take_mail(smtp,"old@other.test","Owner invited you to My workspace")
+            assert invite["mail_status"] == "queued"
+            message = take_mail(smtp,"old@other.test","Owner invited you to My workspace")
+            mailed = "/login?invite=" + re.search(r"/login\?invite=([a-f0-9]{64})",message)[1]
+            assert mailed != invite["url"]
+            assert b"old@other.test" in visitor.call(mailed)
             with sqlite3.connect(directory / "chat.db") as db:
                 original_id = db.execute("SELECT invite_id FROM invitations WHERE email='old@other.test'").fetchone()[0]
-            permission_page = owner.call(f"/w/{ws}/members/invites?fragment=1")
+                assert db.execute("SELECT payload FROM bare_jobs WHERE kind='invitation_mail'").fetchall() == [(original_id,)]
+            deadline = time.monotonic() + 2
+            while b"Emailed" not in (permission_page := owner.call(f"/w/{ws}/members/invites?fragment=1")):
+                assert time.monotonic() < deadline
+                time.sleep(.05)
             assert original_id.encode() in permission_page and b"Emailed" in permission_page
             edited = owner.settings(ws,"invite-edit",{"invite_id":original_id,"email":"edited@other.test","role":"member"})
             assert b"was revoked" in visitor.call(invite["url"])
+            assert b"was revoked" in visitor.call(mailed)
             assert b"edited@other.test" in visitor.call(edited["url"])
             with sqlite3.connect(directory / "chat.db") as db:
                 new_id = db.execute("SELECT invite_id FROM invitations WHERE email='edited@other.test'").fetchone()[0]
@@ -102,6 +111,27 @@ def exercise(directory):
             visitor.call(f"/auth/sso?join={key}",headers=dict(trusted,**{"X-Chat-SSO-Email-Verified":"false"}),code=403)
             visitor.call(f"/auth/sso?join={key}",headers=trusted)
             assert visitor.call("/state")["workspaces"][0]["id"] == ws
+
+            gmail = Client(base)
+            copied = owner.settings(ws,"invite",{"email":"Invited.Gmail+team@gmail.com","role":"member","send_mail":True})
+            message = take_mail(smtp,"Invited.Gmail+team@gmail.com","Owner invited you to My workspace")
+            code = re.search(r"/login\?invite=([a-f0-9]{64})",message)[1]
+            login = gmail.call(f"/login?invite={code}")
+            callback = "/auth/sso?invitation=" + re.search(rb"%3Finvitation%3D([a-f0-9]{32})",login)[1].decode()
+            gmail_headers = dict(denied_google, **{"X-Chat-SSO-Subject":"gmail-subject",
+                "X-Chat-SSO-Email":"another@gmail.com", "X-Chat-SSO-Email-Verified":"true"})
+            gmail.call(callback,headers=gmail_headers,code=403)
+            gmail_headers["X-Chat-SSO-Email"] = "invitedgmail@gmail.com"
+            gmail.call(callback,headers=gmail_headers)
+            assert gmail.call("/state")["workspaces"][0]["id"] == ws
+            assert b"was revoked" in Client(base).call(copied["url"])
+            assert b"was revoked" in Client(base).call(f"/login?invite={code}")
+
+            gmail_by_rule = Client(base)
+            owner.settings(ws,"signup-policy",{"mode":"list","emails":"other.member+team@gmail.com"})
+            gmail_by_rule.call(f"/auth/sso?join={key}",headers=dict(gmail_headers,**{
+                "X-Chat-SSO-Email":"othermember@gmail.com","X-Chat-SSO-Subject":"other-gmail-subject"}))
+            assert gmail_by_rule.call("/state")["workspaces"][0]["id"] == ws
 
             resetter = Client(base)
             assert resetter.call("/authenticate/request-reset", {"email":"missing@other.test"}) == resetter.call(

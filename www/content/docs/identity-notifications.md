@@ -1,8 +1,8 @@
 ## Invitations and workspace signup
 
-Workspaces are invitation-only by default. In **Workspace settings → Permissions**, invite a teammate by email address and choose a role. A guest invitation also needs a channel. Copy the invitation code or link to share it yourself or check **Email the invitation** to send it through your configured SMTP relay. An invitee can paste it under **Sign up or join a workspace** on the sign-in screen. Pending invitations expire after seven days. The pending list shows delivery status and lets you revoke an invitation or edit it and generate a fresh link.
+Workspaces are invitation-only by default. In **Workspace settings → Permissions**, invite a teammate by email address and choose a role. A guest invitation also needs a channel. Copy the invitation code or link to share it yourself or check **Email the invitation** to queue it for your configured SMTP relay. Invitees can paste a code under **Sign up or join a workspace**. With Google sign-in configured, they can follow the invitation link and choose **Continue with Google**. Pending invitations expire after seven days. The pending list shows delivery status and lets you revoke an invitation or edit it and generate a fresh link.
 
-Under **Workspace signup → Edit signup rules**, allow an exact email domain such as `@example.com` or enter an approved address per line. Share **Copy signup link** with the people you want to onboard. Signup sends a 60-minute confirmation link, checks the current rule again when the recipient uses it and adds them as a member. An exact domain only includes addresses at that domain. A Google or OIDC identity that the broker has verified can also join through the workspace signup link.
+Under **Workspace signup → Edit signup rules**, allow an exact email domain such as `@example.com` or enter an approved address per line. Share **Copy signup link** with the people you want to onboard. Signup sends a 60-minute confirmation link, checks the current rule again when the recipient uses it and adds them as a member. An exact domain only includes addresses at that domain. A Google or OIDC identity that the broker has verified can also join through the workspace signup link. Verified Gmail sign-in recognizes dots and plus tags that map to the same Gmail inbox when checking invitation and approved email addresses.
 
 Use the authenticated sender address in `SSC_MAIL_FROM` and set `BARE_ORIGIN` to the public HTTPS address. Confirm it receives an invitation at an external mailbox before sharing a signup link. See the [SMTP settings](#notifications) below.
 
@@ -18,7 +18,7 @@ Use the Caddy configuration and OAuth2 Proxy example together. Test with an invi
 
 ### Sign in with Google
 
-1. In Google Cloud, open **Google Auth Platform** and configure **Branding** and **Audience**. For an External app in testing, add the Google accounts you will use as test users. In **Clients**, create a **Web application** and add `https://app.supersimple.chat/oauth2/callback` under **Authorized redirect URIs**. Use your actual public host for a different installation. The broker requests `openid profile email`. [Google OAuth client setup](https://developers.google.com/identity/protocols/oauth2/web-server)
+1. In Google Cloud, open **Google Auth Platform** and configure **Branding** and **Audience**. Use **External** to invite Gmail users outside your organization. The broker requests only `openid profile email`, which Google exempts from the External test-user requirement. In **Clients**, create a **Web application** and add your public origin followed by `/oauth2/callback` under **Authorized redirect URIs**. [Google audience settings](https://support.google.com/cloud/answer/15549945?hl=en) · [Google OAuth client setup](https://developers.google.com/identity/protocols/oauth2/web-server)
 2. Save the Google client ID and secret in a private broker environment file. Set `OAUTH2_PROXY_COOKIE_SECRET` to a separate value from `openssl rand -hex 16`, and set the callback URL. The broker accepts verified Gmail and Google Workspace addresses. Google accounts using third-party mailboxes can sign in to Super Simple Chat with email instead. [Google’s email ownership guidance](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 
    ```dotenv
@@ -43,6 +43,8 @@ Use the Caddy configuration and OAuth2 Proxy example together. Test with an invi
 
 4. Generate the app’s separate broker key with `openssl rand -hex 32`. Put it in `SSC_SSO_KEY` in the app environment, set `SSC_SSO_ISSUER=https://accounts.google.com`, then recreate the app service to reload its environment. In Caddy use the supplied configuration. In Nginx include the supplied fragment inside this app's TLS virtual host and adjust the app upstream, host and key. On all ordinary app proxy paths strip client-supplied `X-Chat-Broker-Key` and `X-Chat-SSO-*` headers. The authenticated callback supplies the broker key, subject, verified email and hosted domain over the private connection. Run `nginx -t` before reloading. [Nginx example](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/nginx-oidc.conf.example)
 5. In a private browser window, visit the application and choose **Continue with Google**. Start with an invited email address that matches the Google account. Test an uninvited Google account too. It should be refused unless it is an existing member or eligible under the signup rule of a workspace whose signup link it used.
+
+If you installed the Google broker example before v0.7.7, update its YAML and restart the OAuth2 Proxy container. The updated config forwards the stable subject and verified email separately. Then retry using the invitation link.
 
 ## Notifications
 

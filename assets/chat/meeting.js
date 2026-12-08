@@ -77,7 +77,7 @@ export function createMeeting(ui) {
 
   function pendingChat() {
     if (!call || call.minimized || call.sidebar !== "chat") return;
-    renderOutbox($(".meeting-chat-pending"), $(".meeting-chat-feed"), call.ws, call.channel, call.thread);
+    renderOutbox($(".meeting-chat-feed"), call.ws, call.channel, call.thread);
   }
   window.addEventListener("chat-outbox",pendingChat);
   window.addEventListener("chat-outbox-delivered", ({ detail: job }) => {
@@ -217,6 +217,7 @@ export function createMeeting(ui) {
       channel: current.channel, workspace: current.ws, thread: current.thread,
     }), {
       scroll: $(".meeting-chat-messages"), author: () => current.profile, refresh: () => loadChat(current, true),
+      placeholder: current.title === "Call" ? "Message the call…" : `Message the call in ${current.title}`,
     });
   }
   function tile(peer, user, isMe) {

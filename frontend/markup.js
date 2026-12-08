@@ -1,5 +1,5 @@
 import { history, historyKeymap, defaultKeymap } from "@codemirror/commands";
-import { EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, keymap, placeholder } from "@codemirror/view";
 import { parser, Strikethrough } from "@lezer/markdown";
 
@@ -24,6 +24,110 @@ function loadSyntax() {
 export function highlightBlocks(root) {
   const blocks = root.querySelectorAll("pre code[data-language]");
   if (blocks.length) loadSyntax().then(module => blocks.forEach(module.highlightBlock)).catch(() => {});
+}
+
+// The server renders the delivered message. This keeps a queued draft readable
+// during offline delivery without running link previews or accepting HTML.
+export function previewMessageMarkup(target, text) {
+  const fragment = document.createDocumentFragment();
+  const lines = text.split("\n");
+  const rows = lines.map(line => ({ line, quote: quotePrefix.exec(line), list: listPrefix.exec(line) }));
+  function node(tag, parent, value) {
+    const el = document.createElement(tag);
+    if (value !== undefined) el.textContent = value;
+    parent.append(el);
+    return el;
+  }
+  function link(parent, url, label) {
+    const anchor = node("a", parent, label);
+    anchor.href = url;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+  }
+  function plain(parent, value) {
+    const token = /https?:\/\/[^\s<>"\]]+|@(?:all|here)(?=$|[\s,.!?;:)\]}])/gi;
+    let offset = 0;
+    for (const match of value.matchAll(token)) {
+      parent.append(value.slice(offset, match.index));
+      const content = match[0];
+      if (content[0] === "@") node("span", parent, content).className = "mention";
+      else {
+        const url = content.replace(/[.,;!?)\}]+$/, "");
+        if (/^https?:\/\/.+/i.test(url)) {
+          link(parent, url, url);
+          parent.append(content.slice(url.length));
+        } else parent.append(content);
+      }
+      offset = match.index + content.length;
+    }
+    parent.append(value.slice(offset));
+  }
+  function phrasing(parent, value) {
+    // The prefix lets the already-bundled Markdown parser treat headings,
+    // horizontal rules and similar unsupported block syntax as chat text.
+    const line = "x " + value;
+    const paragraph = markdown.parse(line).topNode.firstChild;
+    function render(container, current, from, to) {
+      for (let child = current.firstChild; child; child = child.nextSibling) {
+        if (child.from < from || child.to > to) continue;
+        const tag = { StrongEmphasis: "strong", Emphasis: "em", Strikethrough: "s", InlineCode: "code" }[child.name];
+        const marks = child.name === "Link" ? child.getChildren("LinkMark") : [];
+        const urlNode = marks.length >= 4 && child.getChild("URL");
+        const url = urlNode ? line.slice(urlNode.from, urlNode.to) : "";
+        const mention = child.from > from && line[child.from - 1] === "@" && /^(?:user|group):\d+$/.test(url);
+        if (tag && child.firstChild?.to <= child.lastChild?.from &&
+            (tag !== "s" || child.firstChild.to - child.firstChild.from === 2)) {
+          plain(container, line.slice(from, child.from));
+          const inline = node(tag, container);
+          const start = child.firstChild.to, end = child.lastChild.from;
+          if (tag === "code") inline.textContent = line.slice(start, end);
+          else render(inline, child, start, end);
+        } else if (mention || /^https?:\/\/.+/.test(url)) {
+          plain(container, line.slice(from, child.from - Number(mention)));
+          const label = line.slice(marks[0].to, marks[1].from);
+          if (mention) node("span", container, "@" + label).className = "mention";
+          else link(container, url, label);
+        } else continue;
+        from = child.to;
+      }
+      plain(container, line.slice(from, to));
+    }
+    if (paragraph) render(parent, paragraph, 2, line.length);
+  }
+  for (let i = 0; i < rows.length;) {
+    const { line, quote, list } = rows[i];
+    const language = /^```([\w+#-]{0,24})[ \t\r]*$/.exec(line)?.[1];
+    let end = i + 1;
+    if (language !== undefined)
+      while (end < lines.length && !/^```[ \t\r]*$/.test(lines[end])) end++;
+    if (language !== undefined && end < lines.length) {
+      const block = node("div", fragment);
+      block.className = "message-code";
+      if (language) node("small", block, language);
+      const code = node("code", node("pre", block), lines.slice(i + 1, end).join("\n"));
+      if (language) code.dataset.language = language;
+      i = end + 1;
+    } else if (quote) {
+      const block = node("blockquote", fragment);
+      block.className = "manual-quote";
+      do {
+        phrasing(block, lines[i].slice(rows[i].quote[0].length));
+        if (rows[++i]?.quote) block.append("\n");
+      } while (rows[i]?.quote);
+    } else if (list && line.length > list[0].length) {
+      const ordered = /^\d/.test(list[2]);
+      const block = node(ordered ? "ol" : "ul", fragment);
+      if (ordered) block.start = parseInt(list[2], 10);
+      do {
+        phrasing(node("li", block), lines[i].slice(rows[i].list[0].length));
+        i++;
+      } while (rows[i]?.list && lines[i].length > rows[i].list[0].length && /^\d/.test(rows[i].list[2]) === ordered);
+    } else {
+      phrasing(fragment, line);
+      if (++i < lines.length) fragment.append("\n");
+    }
+  }
+  target.replaceChildren(fragment);
 }
 
 class Bullet extends WidgetType {
@@ -275,6 +379,14 @@ export function syncMarkup(field) {
   }
 }
 
+export function setMarkupPlaceholder(field, label) {
+  if (field.placeholder === label) return;
+  field.placeholder = label;
+  field.setAttribute("aria-label", label);
+  const editor = editors.get(field);
+  if (editor) editor.view.dispatch({ effects: editor.hint.reconfigure(placeholder(label)) });
+}
+
 export function destroyMarkup(root) {
   for (const field of root.querySelectorAll(".composer-input textarea")) {
     editors.get(field)?.view.destroy();
@@ -292,15 +404,20 @@ export function bindMarkup(field) {
       if (editors.get(field)?.view === view) view.dispatch({ effects: syntaxReady.of(null) });
     }).catch(() => {});
   }
-  const contentAttrs = { role: "textbox", "aria-multiline": "true", spellcheck: "true" };
-  if (field.labels?.length) contentAttrs["aria-label"] = field.labels[0].textContent;
-  else contentAttrs["aria-label"] = field.getAttribute("aria-label") || "Message";
+  const contentAttrs = {
+    role: "textbox", "aria-multiline": "true", spellcheck: "true",
+    autocorrect: "on", autocapitalize: "sentences", autocomplete: "on", writingsuggestions: "true",
+    inputmode: "text", enterkeyhint: "enter",
+  };
   if (field.hasAttribute("data-focus")) contentAttrs["data-focus"] = "";
+  const hint = new Compartment();
   const state = () => EditorState.create({
     doc: field.value,
     extensions: [
-      formatting, history(), EditorView.lineWrapping, EditorView.contentAttributes.of(contentAttrs),
-      placeholder(field.placeholder), keymap.of([
+      formatting, history(), EditorView.lineWrapping, EditorView.contentAttributes.of(() => ({
+        ...contentAttrs, "aria-label": field.labels?.[0]?.textContent || field.getAttribute("aria-label") || "Message",
+      })),
+      hint.of(placeholder(field.placeholder)), keymap.of([
         { key: "Ctrl-b", mac: "Cmd-b", run: () => { formatMarkup(field, "bold"); return true; } },
         { key: "Mod-i", run: () => { formatMarkup(field, "italic"); return true; } },
         ...historyKeymap, ...defaultKeymap,
@@ -315,7 +432,7 @@ export function bindMarkup(field) {
     ],
   });
   const view = new EditorView({ state: state(), parent: field.parentElement });
-  editors.set(field, { view, state, checkSyntax });
+  editors.set(field, { view, state, checkSyntax, hint });
   checkSyntax(view);
   field.hidden = true;
   field.required = false;

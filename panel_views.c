@@ -342,7 +342,8 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
                 local_time(&b, val(p, "expires"), false);
                 buf(&b, "</td>");
                 const char *status=str(p,"mail_status"), *id=str(p,"invite_id");
-                td(&b,!strcmp(status,"sent") ? "Emailed" : !strcmp(status,"failed") ? "Email failed" : "Share link");
+                td(&b,!strcmp(status,"sent") ? "Emailed" : !strcmp(status,"queued") ? "Email queued" :
+                      !strcmp(status,"failed") ? "Email failed" : "Share link");
                 if (*id && (strcmp(role,"admin") || !strcmp(c->role,"owner"))) {
                     buf(&b,"<td><div class=\"invite-row-actions\">"
                         "<button type=\"button\" class=\"secondary\" data-setting=\"invite-edit\" data-invitation=\"%s\">Edit</button>"

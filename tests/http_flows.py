@@ -177,7 +177,19 @@ def run(base, database):
     assert owner.call(chat+"/messages/send",{"body":"First **formatted** message https://example.test","nonce":"example"})["id"]==original
     quote=member.call(chat+"/messages/send",{"body":"Quoting this", "quote":original})["id"]
     member.call(chat+"/messages/send",{"body":"Reply in thread","thread":original})
-    owner.call(chat+"/messages/reaction",{"id":original,"emoji":"🔥"})
+    reaction={"id":original,"emoji":"🔥"}
+    assert owner.call(chat+"/messages/reaction",reaction)["reacted"] is True
+    repeated=owner.call(chat+"/messages/reaction",{**reaction,"reacted":True})
+    assert repeated["reaction_count"]==1
+    assert owner.call(chat+"/messages/reaction",{**reaction,"reacted":True})==repeated
+    assert member.call(chat+"/messages/reaction",{**reaction,"reacted":True})["reaction_count"]==2
+    people="?"+parse.urlencode(reaction)
+    names=owner.call(chat+"/reactions"+people)
+    assert b"<li>Owner One</li>" in names and b"<li>Member Two</li>" in names
+    owner.call(f"{endpoint}/c/{private}/reactions"+people,code=404)
+    outsider.call(chat+"/reactions"+people,code=401)
+    removed=owner.call(chat+"/messages/reaction",{**reaction,"reacted":False})
+    assert removed["reaction_count"]==1 and removed["reacted"] is False
     owner.call(chat+"/messages/save",{"id":quote})
     assert owner.call(endpoint+"/insights/saved")["messages"][0]["id"]==quote
     assert owner.call(endpoint+"/insights/threads")["messages"][0]["id"]==original
@@ -188,7 +200,8 @@ def run(base, database):
     member.call(chat+"/messages/edit",{"id":original,"body":"Not allowed"},code=403)
 
     channel_media=owner.call(chat+"/media?name=sample.webm&caption=Voice",b"recording-data",mime="audio/webm",code=201)["id"]
-    assert b"<audio" in owner.call(chat+"/timeline")
+    file_url = re.search(rb'<audio[^>]*src="(/files/[a-f0-9]{32})"', owner.call(chat+"/timeline"))[1].decode()
+    assert file_url.encode() in owner.call(endpoint+"/files?filter=all")
     output=owner.call(endpoint+"/export")
     with zipfile.ZipFile(io.BytesIO(output)) as exported:
         assert "manifest.json" in exported.namelist()
@@ -197,7 +210,16 @@ def run(base, database):
         files=json.loads(exported.read(f"channels/{general}/attachments.json"))
         asset=next(file for file in files if file["message_id"]==channel_media)
         assert exported.read(f"attachments/{asset['id']}")==b"recording-data"
-    assert guest.call(f"/files/{asset['id']}",headers={"Range":"bytes=0-8"},code=206)==b"recording"
+    assert guest.call(file_url,headers={"Range":"bytes=0-8"},code=206)==b"recording"
+    Client(base).call(file_url,code=401)
+    guest.call(f"/files/{asset['id']}",code=404)
+    private_chat=f"{endpoint}/c/{private}"
+    restricted=owner.call(private_chat+"/media?name=restricted.webm",b"private-file",mime="audio/webm",code=201)["id"]
+    private_file=re.search(rb'<audio[^>]*src="(/files/[a-f0-9]{32})"',owner.call(private_chat+"/timeline"))[1].decode()
+    assert member.call(private_file)==b"private-file"
+    guest.call(private_file,code=404)
+    owner.call(private_chat+"/messages/delete",{"id":restricted})
+    member.call(private_file,code=404)
     assert b"Owner One" in timeline
 
     inbound=owner.settings(ws,"integration",{"name":"Automation","kind":"inbound","channel":general})
@@ -398,8 +420,13 @@ def run(base, database):
     member.call(endpoint+f"/members/group?target={group_id}",code=403)
     # Profile settings, delivery scopes and lifecycle via the same entry points as the PWA.
     profile=member.call("/account/profile",{"first_name":"Member","last_name":"Two","display_name":"Atlas","job_title":"Engineer",
-        "pronouns":"they/them","location":"New York","bio":"I build chat tools.\nAsk me about formatting."})
+        "pronouns":"they/them","location":"New York",
+        "bio":"I build chat tools.\nAsk @Owner One or visit https://example.test/playbook. <script>ignored</script>"})
     assert profile["display_name"]=="Atlas" and profile["name"]=="Member Two"
+    assert b'data-bio-count' in member.call(endpoint+"/preferences/profile")
+    assert b"Owner One" in member.call(endpoint+"/mentions?q=Owner")
+    assert b'data-mention="@all"' not in member.call(endpoint+"/mentions")
+    member.call("/account/profile",{"first_name":"Member","bio":"🙂"*301},code=422)
     assert b"Geist and Geist Mono" in member.call("/preferences/appearance")
     assert member.call("/account/appearance",{"theme":"dark","font":"geist","accent":"ocean"})["accent"]=="ocean"
     appearance=member.call("/account/appearance",{"theme":"dark","font":"geist","accent":"plum","gradient":True})
@@ -466,6 +493,8 @@ def run(base, database):
     card=owner.call(f"{endpoint}/profiles/{profile['profile_key']}?screen=1")
     assert all(fragment in card for fragment in (b'<h1 tabindex="-1">Atlas</h1>',b'they/them',b'New York',b'I build chat tools.',
         f'/app/{workspace_key}/people'.encode()))
+    assert b'data-do="mention-profile"' in card and b'@Owner One</button>' in card
+    assert b'href="https://example.test/playbook"' in card and b'&lt;script&gt;ignored&lt;/script&gt;' in card
     private_mention=owner.call(stranger_chat+"/messages/send",{"body":"Contact @Atlas."})["id"]
     assert b'data-do="mention-profile"' in owner.call(stranger_chat+f"/timeline?around={private_mention}")
     assert not activity(member,private_mention)

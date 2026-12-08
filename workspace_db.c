@@ -19,7 +19,7 @@ static bool snapshot_schema_supported(sqlite3 *db)
     static const char *const tables[]={
         "account_mail_requests", "account_tokens", "activity", "audit", "bare_jobs", "bare_migrations", "bare_schedules", "blob_gc", "bot_channels",
         "bots", "channel_bookmarks", "channel_members", "channel_reads", "channels", "deliveries", "digest_due",
-        "files", "group_channels", "group_members", "hidden_dms", "hook_receipts", "integrations", "invitations",
+        "files", "group_channels", "group_members", "hidden_dms", "hook_receipts", "integrations", "invitation_mail_links", "invitations",
         "link_cards", "link_gc", "live_user_versions", "live_workspace_versions", "meeting_remote_closures", "members", "message_links",
         "message_search", "messages", "organizations", "participants", "pinned_messages", "push_subscriptions",
         "reactions", "rooms", "saved", "scheduled_messages", "section_channels", "sections", "sessions",
@@ -110,6 +110,7 @@ static bool scope_snapshot(sqlite3 *db, Id workspace)
         run_sql(db,"DELETE FROM saved WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
         run_sql(db,"DELETE FROM user_preferences WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
         run_sql(db,"DELETE FROM live_user_versions","") &&
+        run_sql(db,"UPDATE invitations SET mail_status='failed' WHERE mail_status='queued'","") &&
         prune_scheduled_jobs(db) &&
         run_sql(db,"DELETE FROM bare_jobs WHERE kind<>'scheduled_message' OR state IN ('done','failed') OR "
                    "NOT EXISTS (SELECT 1 FROM scheduled_messages s WHERE s.id=CAST(bare_jobs.payload AS INTEGER) AND "

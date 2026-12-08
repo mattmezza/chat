@@ -38,7 +38,7 @@ static bool channel_target(Context *c, Id channel)
 }
 
 static bool manage_invitation(Context *c, Json *p, Json *out, const char *action,
-                              bool *denied, char token[65], char invite_id[33])
+                              bool *denied)
 {
     const char *role = str(p,"role"), *email = str(p,"email"), *existing = str(p,"invite_id");
     Id channel=val(p,"channel");
@@ -59,39 +59,29 @@ static bool manage_invitation(Context *c, Json *p, Json *out, const char *action
     if (!account_email(email) || !editable_role(role) || (!channel && !strcmp(role,"guest")) ||
         (channel && (!channel_target(c,channel) || number(c->db,"SELECT archived FROM channels WHERE id=?","i",channel))))
         return false;
-    char digest[65];
+    char token[65], digest[65], invite_id[33];
     if (!random_hex(token,32) || !random_hex(invite_id,16)) return false;
     sha(token,digest);
+    bool send=flag(p,"send_mail");
+    const char *status=!send ? "" : account_mail_ready(bare_request_app_context(c->req)) ? "queued" : "failed";
+    Json *actor=rows(c->db,"SELECT name FROM workspace_people WHERE workspace_id=? AND id=?","ii",
+                     c->workspace,c->actor->id);
+    const char *inviter=str(json_object_array_get_idx(actor,0),"name");
     bool saved=create ?
-        run_sql(c->db,"INSERT INTO invitations(token,workspace_id,email,role,channel_id,expires,invite_id) "
-            "VALUES(?,?,?,?,nullif(?,0),unixepoch()+604800,?)","sissis",digest,c->workspace,email,role,channel,invite_id) :
+        run_sql(c->db,"INSERT INTO invitations(token,workspace_id,email,role,channel_id,expires,invite_id,mail_status,mail_inviter) "
+            "VALUES(?,?,?,?,nullif(?,0),unixepoch()+604800,?,?,?)","sississs",
+            digest,c->workspace,email,role,channel,invite_id,status,inviter) :
         run_sql(c->db,"UPDATE invitations SET token=?,email=?,role=?,channel_id=nullif(?,0),expires=unixepoch()+604800,"
-            "invite_id=?,mail_status='' WHERE workspace_id=? AND invite_id=?","sssisis",
-            digest,email,role,channel,invite_id,c->workspace,existing);
+            "invite_id=?,mail_status=?,mail_inviter=? WHERE workspace_id=? AND invite_id=?","sssisssis",
+            digest,email,role,channel,invite_id,status,inviter,c->workspace,existing);
+    json_object_put(actor);
     if (saved) {
         char url[96];
         snprintf(url,sizeof(url),"/login?invite=%s",token);
         add_text(out,"url",url);
+        if (send) add_text(out,"mail_status",status);
     }
     return saved;
-}
-
-static void deliver_invitation(bare_request *r, Id workspace, Id actor, Json *invitation, Json *out,
-                               const char *token, const char *invite_id)
-{
-    const app_state *app=bare_request_app_context(r);
-    sqlite3 *db=chat_db(app);
-    if (!db) { add_text(out,"mail_status","failed"); return; }
-    Json *details=rows(db,"SELECT w.name,w.color,u.name inviter FROM workspaces w JOIN users u ON u.id=? "
-        "JOIN invitations i ON i.workspace_id=w.id AND i.invite_id=? WHERE w.id=? AND i.accepted IS NULL",
-        "isi",actor,invite_id,workspace);
-    Json *row=json_object_array_get_idx(details,0);
-    const char *status=row && invitation_mail(app,str(invitation,"email"),str(row,"name"),str(row,"color"),
-        str(row,"inviter"),token) ? "sent" : "failed";
-    run_sql(db,"UPDATE invitations SET mail_status=? WHERE workspace_id=? AND invite_id=?","sis",status,workspace,invite_id);
-    add_text(out,"mail_status",status);
-    json_object_put(details);
-    sqlite3_close(db);
 }
 
 static bool open_dm(Context *c, Json *p, Id *id, bool *denied)
@@ -196,7 +186,6 @@ bare_response *workspace_action(bare_request *r)
     Id ws = c.workspace, actor = c.actor->id, id = val(p, "id"), user = val(p, "user"),
        channel = val(p, "channel");
     bool success = false, denied = false;
-    char invitation_token[65]="", invitation_id[33]="";
     if (!strcmp(action, "channel")) {
         const char *kind = flag(p, "private") ? "private" : "public";
         denied = is_guest(&c);
@@ -276,7 +265,7 @@ bare_response *workspace_action(bare_request *r)
                 "trim(substr(trim(?1),instr(trim(?1)||' ',' ')+1))) ON CONFLICT(workspace_id,user_id) DO UPDATE SET "
                 "name=excluded.name,first_name=excluded.first_name,last_name=excluded.last_name","sii",name,actor,ws);
     } else if (choice(action,"invite","invite-edit") || !strcmp(action,"invite-revoke")) {
-        success=manage_invitation(&c,p,out,action,&denied,invitation_token,invitation_id);
+        success=manage_invitation(&c,p,out,action,&denied);
     } else if (!strcmp(action,"signup-policy")) {
         denied=!admin(&c);
         if (!denied) success=signup_policy_save(&c,str(p,"mode"),str(p,"domain"),str(p,"emails"));
@@ -436,8 +425,6 @@ bare_response *workspace_action(bare_request *r)
         retention(c.db, ws);
     success = success && run_sql(c.db, "COMMIT", "");
     sqlite3_close(c.db);
-    if (success && *invitation_token && flag(p,"send_mail"))
-        deliver_invitation(r,ws,actor,p,out,invitation_token,invitation_id);
     bool invalid_name = !strcmp(action,"channel") && !slug_ok(name);
     json_object_put(p);
     if (!success) {
@@ -476,7 +463,7 @@ bare_response *channel_action(bare_request *r)
                  c.channel));
         add(out, "recordings",
             rows(c.db,
-                 "SELECT f.id,f.name,m.created FROM files f CROSS JOIN messages m ON m.id=f.message_id "
+                 "SELECT f.id,f.public_id,f.name,m.created FROM files f CROSS JOIN messages m ON m.id=f.message_id "
                  "WHERE f.name GLOB 'Meeting recording *' AND m.channel_id=? ORDER BY f.id DESC LIMIT 20",
                  "i", c.channel));
         add_int(out, "can_manage", channel_manage(&c));

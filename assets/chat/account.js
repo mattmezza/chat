@@ -1,4 +1,4 @@
-import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js?v=15";
+import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js?v=16";
 
 const dateField = (date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
@@ -83,14 +83,19 @@ export function bindMentions(field, region, load, current) {
     menu.hidden = true;
   };
   const choose = (button) => {
+    if (!button) return;
     const token = button.dataset.mention;
     const label = token.match(/^@\[(.*)\]\((?:user|group):\d+\)$/u)?.[1];
+    const end = markupSelection(field)[0];
+    const insert = (label ? "@" + label : token) + " ";
+    if (field.maxLength >= 0 && field.value.length - (end - from) + insert.length > field.maxLength)
+      return close();
     if (label) {
       const picks = mentions.get(field) || new Map();
       picks.set(label, token);
       mentions.set(field, picks);
     }
-    replaceMarkup(field, (label ? "@" + label : token) + " ", from, markupSelection(field)[0]);
+    replaceMarkup(field, insert, from, end);
     close();
   };
   menu.addEventListener("mousedown", (event) => event.preventDefault());

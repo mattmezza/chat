@@ -273,7 +273,7 @@ bare_response *files_overview(bare_request *r)
         sqlite3_close(c.db);
         return problem(r,422,"Check the file search fields.");
     }
-    Json *files=rows(c.db,"SELECT f.id,f.name,f.size,f.mime,m.id message,m.thread_id,m.created,c.id channel,c.kind,c.name slug,"
+    Json *files=rows(c.db,"SELECT f.id,f.public_id,f.name,f.size,f.mime,m.id message,m.thread_id,m.created,c.id channel,c.kind,c.name slug,"
         "coalesce(" CHAT_SCOPED_NAME("u","up","?5") ",m.original_author,'Former teammate') author "
         "FROM files f JOIN messages m ON m.id=f.message_id JOIN channels c ON c.id=m.channel_id "
         "JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 LEFT JOIN users u ON u.id=f.user_id "
@@ -297,11 +297,12 @@ bare_response *files_overview(bare_request *r)
     if (!view_count(files)) buf(&b,"<p class=\"feature-empty\">No matching files.</p>");
     for (size_t i=0;i<view_count(files) && i<40;i++) {
         Json *f=view_row(files,i);
-        Id file=val(f,"id"), message=val(f,"message"), thread=val(f,"thread_id");
+        const char *file=str(f,"public_id");
+        Id message=val(f,"message"), thread=val(f,"thread_id");
         buf(&b,"<article class=\"feature-row shared-file\"><span class=\"directory-channel-icon\">");
         view_icon(&b,"file");
-        buf(&b,"</span><div><a href=\"/files/%lld\" data-do=\"open-attachment\" data-file=\"%lld\" data-chat=\"%lld\" "
-               "data-thread=\"%lld\" data-mime=\"",file,file,val(f,"channel"),thread ? thread : message);
+        buf(&b,"</span><div><a href=\"/files/%s\" data-do=\"open-attachment\" data-chat=\"%lld\" "
+               "data-thread=\"%lld\" data-mime=\"",file,val(f,"channel"),thread ? thread : message);
         escape(&b,str(f,"mime"));
         buf(&b,"\" data-name=\"");
         escape(&b,str(f,"name"));
@@ -322,7 +323,7 @@ bare_response *files_overview(bare_request *r)
         buf(&b,"?m=%lld",message);
         if (thread) buf(&b,"&amp;t=%lld",thread);
         buf(&b,"\" data-file-message=\"%lld\" data-chat=\"%lld\" data-thread=\"%lld\">View message</a>"
-            "<a class=\"icon-button\" href=\"/files/%lld?download=1\" download aria-label=\"Download\" title=\"Download\">",
+            "<a class=\"icon-button\" href=\"/files/%s?download=1\" download aria-label=\"Download\" title=\"Download\">",
             message,val(f,"channel"),thread,file);
         view_icon(&b,"download");
         buf(&b,"</a></div></article>");

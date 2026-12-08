@@ -73,7 +73,7 @@ def run(folder, endpoint, access, secret, cert, curl):
         assert db.execute("SELECT count(*) FROM messages WHERE body LIKE 'A message sent%'").fetchone() == (1,)
     with sqlite3.connect(earlier) as db:
         assert db.execute("SELECT count(*) FROM messages WHERE body LIKE 'A message sent%'").fetchone() == (0,)
-        file_id, = db.execute("SELECT id FROM files").fetchone()
+        file_id, = db.execute("SELECT public_id FROM files").fetchone()
         db.execute("UPDATE scheduled_messages SET due=unixepoch()-1")
         db.execute("UPDATE bare_jobs SET available_at=unixepoch()-1 WHERE kind='scheduled_message'")
     with running(dict(env, BARE_DB=str(earlier), CHAT_RESTORE_DRILL="1")) as base:

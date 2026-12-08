@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#142749">
 <meta name="csrf-token" content="{{csrf}}">
 <meta name="htmx-config" content='{"history":false}'>
@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=21"></script>
+<script type="module" src="/assets/chat/app.js?v=22"></script>
 {{{reload}}}
 </head>
 <body>
@@ -27,7 +27,7 @@
     <div class="top-nav">
         <button class="icon-button top-button" type="button" data-do="back" title="Go back" aria-label="Go back"><i class="icon i-arrow-left" aria-hidden="true"></i></button>
         <button class="icon-button top-button" type="button" data-do="forward" title="Go forward" aria-label="Go forward"><i class="icon i-arrow-right" aria-hidden="true"></i></button>
-        <button class="icon-button top-button recent-trigger" type="button" data-do="recent" title="Recent chats" aria-label="Recent chats" aria-haspopup="dialog"><i class="icon i-clock" aria-hidden="true"></i><span>Recent</span></button>
+        <button class="icon-button top-button recent-trigger" type="button" data-do="recent" title="Recent chats" aria-label="Recent chats" aria-haspopup="dialog" aria-expanded="false"><i class="icon i-clock" aria-hidden="true"></i><span>Recent</span></button>
     </div>
     </div>
     <button id="top-search" class="search-trigger" type="button" data-do="search"><i class="icon i-search" aria-hidden="true"></i><span>Search in workspace</span><kbd>⌘ K</kbd></button>
@@ -78,7 +78,7 @@
         </div>
         <div class="side-scroll" id="side-scroll">
             <div class="side-primary">
-                <button class="sidebar-recent" type="button" data-do="recent" aria-haspopup="dialog"><i class="icon i-clock" aria-hidden="true"></i> Recent chats</button>
+                <button class="sidebar-recent" type="button" data-do="recent" aria-haspopup="dialog" aria-expanded="false"><i class="icon i-clock" aria-hidden="true"></i> Recent chats</button>
                 <button data-do="threads"><i class="icon i-messages-square" aria-hidden="true"></i> Threads</button>
                 <button data-do="people"><i class="icon i-users" aria-hidden="true"></i> People</button>
                 <button data-do="channels"><i class="icon i-hash" aria-hidden="true"></i> Channels</button>
@@ -107,8 +107,8 @@
             <div id="channel-resources"></div>
             <div id="call-banner" class="call-banner" hidden><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button data-do="join-call">Join call</button></div>
             <div class="timeline-window">
-                <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div><div class="pending-timeline" id="pending-timeline" aria-live="polite"></div></div>
-                <button class="secondary timeline-latest" type="button" id="timeline-latest" data-do="latest" hidden>Jump to latest <i class="icon i-arrow-down" aria-hidden="true"></i></button>
+                <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
+                <button class="secondary timeline-latest" type="button" id="timeline-latest" data-do="latest" hidden>Jump to newest <i class="icon i-arrow-down" aria-hidden="true"></i></button>
             </div>
             <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>
             <div class="conversation-notice" id="archived-notice" hidden>This channel is archived. Use conversation details to restore it.</div>
@@ -117,6 +117,7 @@
                 <div class="command-reply" id="command-reply" role="status" hidden><div><strong>Only visible to you</strong><p></p></div>
                     <button class="icon-button" type="button" data-do="dismiss-command" aria-label="Dismiss command reply"><i class="icon i-x" aria-hidden="true"></i></button>
                 </div>
+                <p class="typing-notice" id="conversation-typing" role="status" hidden></p>
                 <form id="composer" class="composer">
                     <div id="composer-context" class="composer-context" hidden>
                         <i class="icon" data-compose-context-icon aria-hidden="true"></i>
@@ -127,15 +128,19 @@
                     <div class="composer-input"><textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea></div>
                     {{>composer_actions}}
                 </form>
-                <div class="composer-footnote"><p class="typing-notice" id="conversation-typing" role="status" hidden></p>
-                <p class="composer-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</p></div>
+                <p class="composer-hint"><kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</p>
             </div>
         </section>
         <section class="panel-page" id="panel-page" hidden></section>
     </section>
     <aside class="drawer" id="drawer" aria-label="Channel details">
         <div class="panel-resizer" data-resize="drawer" role="separator" tabindex="0" aria-label="Resize details panel" aria-orientation="vertical" aria-controls="drawer"></div>
-        <div class="drawer-head"><h2 id="drawer-title">Channel details</h2><button type="button" class="icon-button" data-do="close-drawer" aria-label="Close details"><i class="icon i-x" aria-hidden="true"></i></button></div>
+        <div class="drawer-head">
+            <div><h2 id="drawer-title" tabindex="-1">Channel details</h2><p id="thread-conversation" hidden></p></div>
+            <button type="button" class="icon-button drawer-close" data-do="close-drawer" aria-label="Close details">
+                <i class="icon i-x" aria-hidden="true"></i><i class="icon i-arrow-left" aria-hidden="true"></i>
+            </button>
+        </div>
         <div class="drawer-scroll" id="drawer-body"></div>
     </aside>
 </main>
@@ -156,10 +161,7 @@
             <div class="attachment-preview"><p data-attachment-fallback hidden>A preview is unavailable for this file. Download it to open it.</p></div>
             <aside class="meeting-chat attachment-discussion" aria-label="Attachment thread">
                 <header class="meeting-sidebar-head"><h3>Attachment thread</h3></header>
-                <div class="meeting-chat-messages">
-                    <div class="attachment-thread-feed"></div>
-                    <div class="pending-timeline attachment-thread-pending" aria-live="polite"></div>
-                </div>
+                <div class="meeting-chat-messages"><div class="attachment-thread-feed" aria-live="polite"></div></div>
                 <form class="composer meeting-chat-form">
                     {{>composer_format}}
                     <div class="composer-input"><textarea rows="2" name="body" placeholder="Reply to attachment…" aria-label="Reply to attachment" maxlength="32000"></textarea></div>
@@ -204,12 +206,11 @@
             <div class="meeting-sidebar-head"><h3 id="meeting-chat-title">Call chat</h3><button type="button" class="icon-button" data-call="chat" aria-label="Close call chat"><i class="icon i-x" aria-hidden="true"></i></button></div>
             <div class="meeting-chat-messages">
                 <p class="meeting-chat-empty" role="status" hidden></p>
-                <div class="meeting-chat-feed"></div>
-                <div class="pending-timeline meeting-chat-pending" aria-live="polite"></div>
+                <div class="meeting-chat-feed" aria-live="polite"></div>
             </div>
             <form class="composer meeting-chat-form">
                 {{>composer_format}}
-                <div class="composer-input"><textarea rows="2" name="body" placeholder="Message to call…" aria-label="Message to call" maxlength="32000"></textarea></div>
+                <div class="composer-input"><textarea rows="2" name="body" placeholder="Message the call…" aria-label="Message the call" maxlength="32000"></textarea></div>
                 {{>composer_actions}}
             </form>
             <button type="button" class="meeting-thread-link" data-call="thread"><span>Open conversation thread</span><i class="icon i-arrow-up-right" aria-hidden="true"></i></button>
@@ -345,8 +346,7 @@
 </template>
 <template id="template-thread">
     <div class="thread-reader" tabindex="0" aria-label="Thread messages">
-        <div id="thread-timeline"></div>
-        <div class="pending-timeline" id="thread-pending" aria-live="polite"></div>
+        <div id="thread-timeline" aria-live="polite"></div>
         <section class="scheduled-inline" id="thread-scheduled" aria-label="Scheduled replies" hidden></section>
     </div>
     <form class="composer thread-compose" id="thread-form">
@@ -356,12 +356,12 @@
     </form>
 </template>
 <template id="template-pending-message">
-    <article class="message pending-message">
-        <div data-pending-avatar></div>
+    <article class="message group pending-message" data-mine="1">
+        <button type="button" class="author-avatar" data-pending-avatar data-do="mention-profile" aria-haspopup="dialog"></button>
         <div class="message-content">
-            <div class="message-byline"><b data-pending-author></b><small class="pending-status" data-pending-status></small></div>
-            <p class="pending-quote" data-pending-quote hidden></p>
-            <div class="message-body pending-body" data-pending-body></div>
+            <div class="message-byline"><button type="button" class="author-name" data-pending-author data-do="mention-profile" aria-haspopup="dialog"></button><time data-time></time><span class="author-status" hidden></span><small class="pending-status" data-pending-status></small></div>
+            <blockquote data-pending-quote hidden><b></b><span></span></blockquote>
+            <div class="message-body" data-pending-body></div>
             <div class="pending-actions" hidden>
                 <span data-pending-error></span>
                 <button type="button" class="secondary" data-do="retry-message">Retry</button>

@@ -1,14 +1,15 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=12";
-import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=3";
+import { createPanels } from "/assets/chat/panels.js?v=13";
+import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=4";
 import { resizePanels } from "/assets/chat/layout.js?v=3";
 import { liveUpdates } from "/assets/chat/live.js?v=2";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
-  markupSelection, replaceMarkup, syncMarkup,
-} from "/assets/chat/markup.js?v=15";
+  markupSelection, previewMessageMarkup, replaceMarkup, setMarkupPlaceholder, syncMarkup,
+} from "/assets/chat/markup.js?v=16";
 import { recordClip } from "/assets/chat/recorder.js?v=1";
+import { createReactions } from "/assets/chat/reactions.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -44,6 +45,8 @@ const grid = $("#body-grid");
 const detailsBody = $("#drawer-body");
 const threadScroll = () => $(".thread-reader",detailsBody);
 const scroller = $("#chat-scroll");
+const mobileThread = matchMedia("(max-width: 620px), (max-width: 920px) and (pointer: coarse)");
+const touchKeyboard = matchMedia("(pointer: coarse)");
 const timeline = $("#timeline");
 const composer = $("#message-body");
 const dialog = $("#dialog");
@@ -206,9 +209,14 @@ function fillProfileTime(target) {
 }
 
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "long" });
+const compactRelativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
+const englishCompactTime = /^en(?:-|$)/.test(compactRelativeTime.resolvedOptions().locale);
+const compactTimestamps = matchMedia("(max-width: 620px)");
+compactTimestamps.addEventListener("change", () => messageTimes(document));
 function messageTimes(target) {
   const now = Math.floor(Date.now() / 1000);
   const relative = state.data?.me?.message_time === "relative";
+  const formatter = compactTimestamps.matches ? compactRelativeTime : relativeTime;
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", ...clockOptions() });
   for (const el of target.querySelectorAll("[data-time]")) {
     const timestamp = +el.dataset.time;
@@ -216,8 +224,9 @@ function messageTimes(target) {
     const date = new Date(timestamp * 1000), exact = clock.format(date);
     const seconds = timestamp - now, age = Math.abs(seconds);
     const [unit, span] = age >= 86400 ? ["day",86400] : age >= 3600 ? ["hour",3600] : ["minute",60];
-    const label = !relative ? exact : age < 60 ? relativeTime.format(0,"second") :
-      relativeTime.format(Math.trunc(seconds / span),unit);
+    let label = !relative ? exact : age < 60 ? formatter.format(0,"second") :
+      formatter.format(Math.trunc(seconds / span),unit);
+    if (relative && compactTimestamps.matches && englishCompactTime) label = label.replace(/\. (?=ago\b)/, " ");
     if (el.textContent !== label) el.textContent = label;
     el.dateTime = date.toISOString();
     el.title = date.toLocaleDateString(undefined, { dateStyle: "medium" }) + " · " + exact;
@@ -259,7 +268,7 @@ function applyPreferences(me = {}) {
   }
   for (const toggle of document.querySelectorAll("[data-do=toggle-format]"))
     toggle.setAttribute("aria-pressed", root.dataset.format);
-  $(".composer-hint").hidden = me.send_enter === 0;
+  $(".composer-hint").hidden = me.send_enter === 0 || touchKeyboard.matches;
   if (["clock", "message_time"].some((key) => lastClock[key] !== me[key])) {
     lastClock = { clock: me.clock, message_time: me.message_time };
     messageTimes(document);
@@ -280,6 +289,7 @@ function updateActivity(count = 0, snoozing = false) {
 }
 
 function prepareTimeline(target) {
+  reactions.prepare(target);
   messageTimes(target);
   highlightBlocks(target);
   labelDates(target);
@@ -593,7 +603,7 @@ function refreshHeader() {
     (dm ? (channel.group_dm ? "Group message" :
       channel.alternate_name ? `(${channel.alternate_name}) · Direct message` : "Direct message") : channel.topic) || "Channel conversation";
   $("#channel-name").title = dm && !channel.group_dm && channel.alternate_name ? `(${channel.alternate_name})` : "";
-  composer.placeholder = `Message ${dm ? channel.name : "#" + channel.name}`;
+  updateComposerContext();
   const callLabel = channel.room ? "Join call" : "Start call";
   $("#call-button span").textContent = callLabel;
   $("#call-button").setAttribute("aria-label", callLabel);
@@ -620,15 +630,26 @@ function sidebarOpen(open) {
   if (!open) window.dispatchEvent(new Event("chat-close-workspace"));
 }
 function drawerOpen(open) {
+  grid.classList.toggle("thread-open", open && !!state.thread);
   grid.classList.toggle("no-drawer", !open);
+  labelDrawerClose();
   fitPanels();
   $(".details-button").classList.toggle("selected", open);
   $(".details-button").setAttribute("aria-expanded", String(open));
   $("#channel-title").setAttribute("aria-expanded", String(open));
 }
+function labelDrawerClose() {
+  const thread = grid.classList.contains("thread-open");
+  $(".drawer-close").setAttribute("aria-label",
+    thread ? (mobileThread.matches ? "Back to conversation" : "Close thread") : "Close details");
+}
+mobileThread.addEventListener("change", labelDrawerClose);
 function renderDetails() {
-  if (!state.thread && channelFragments)
+  if (!state.thread && channelFragments) {
     applySlots(channelFragments, (id) => id.startsWith("drawer-"));
+    $("#drawer").setAttribute("aria-label", "Channel details");
+    $("#thread-conversation").hidden = true;
+  }
 }
 
 async function loadDetails() {
@@ -679,16 +700,45 @@ function rememberConversation(id) {
   local.set(recentKey(), JSON.stringify(updated));
 }
 
-async function showRecent() {
-  const body = popup("Recent chats", template("recent"));
+async function showRecent(trigger) {
+  const request = new AbortController();
+  const options = { signal: request.signal };
+  const body = popup("Recent chats", template("recent"), { close: () => {
+    request.abort();
+    trigger.setAttribute("aria-expanded", "false");
+    for (const name of ["--recent-left", "--recent-top", "--recent-height", "--recent-width"])
+      dialog.style.removeProperty(name);
+  } });
+  focused = trigger;
+  trigger.setAttribute("aria-expanded", "true");
+  function position() {
+    const bounds = trigger.getBoundingClientRect();
+    const { offsetLeft = 0, offsetTop = 0, width = innerWidth, height = innerHeight } = window.visualViewport || {};
+    const gutter = 8, panelWidth = Math.min(380, width - 2 * gutter);
+    const below = offsetTop + height - bounds.bottom - 2 * gutter;
+    const above = bounds.top - offsetTop - 2 * gutter;
+    const placeAbove = below < 260 && above > below;
+    const panelHeight = Math.max(gutter, placeAbove ? above : below);
+    dialog.style.setProperty("--recent-width", `${panelWidth}px`);
+    dialog.style.setProperty("--recent-height", `${panelHeight}px`);
+    dialog.style.setProperty("--recent-left", `${Math.max(offsetLeft + gutter, Math.min(bounds.left, offsetLeft + width - gutter - panelWidth))}px`);
+    const top = placeAbove ? bounds.top - dialog.offsetHeight : bounds.bottom;
+    dialog.style.setProperty("--recent-top", `${top + (placeAbove ? -gutter : gutter)}px`);
+  }
+  position();
+  window.addEventListener("resize", position, options);
+  window.visualViewport?.addEventListener("resize", position, options);
   const list = $(".recent-chats", body);
   const ids = recentChannels().filter((id) => state.view !== "chat" || id !== state.channel);
   try {
     if (!navigator.onLine) throw Error("Reconnect to load recent chats.");
-    const content = await fragment(`/recent-chats?${new URLSearchParams({ channels: JSON.stringify(ids) })}`);
-    if (list.isConnected) list.replaceChildren(content);
+    const content = await fragment(`/recent-chats?${new URLSearchParams({ channels: JSON.stringify(ids) })}`, request.signal);
+    if (!request.signal.aborted) {
+      list.replaceChildren(content);
+      position();
+    }
   } catch (error) {
-    $(".recent-status", list).textContent = error.message;
+    if (!request.signal.aborted) $(".recent-status", list).textContent = error.message;
   } finally {
     list.removeAttribute("aria-busy");
   }
@@ -698,16 +748,20 @@ function setUrl(push = true, extra = {}) {
   if (push === null) return;
   const dm = state.view === "dms";
   const target = screenLocation(workspace()?.url_key, state.view, selected(), extra);
-  if (target !== location.pathname + location.search)
-    history[push ? "pushState" : "replaceState"]({ chat: true, dmFromChat: dm && (push || history.state?.dmFromChat) }, "", target);
+  const current = location.pathname + location.search;
+  if (target !== current) {
+    const previousThread = new URLSearchParams(location.search).get("t");
+    const threadEntry = extra.t && (push ? +previousThread !== extra.t : history.state?.threadEntry);
+    history[push ? "pushState" : "replaceState"]({ chat: true, dmFromChat: dm && (push || history.state?.dmFromChat), threadEntry }, "", target);
+  }
 }
 
-async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, latest = false } = {}) {
+async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, latest = false, unread = false } = {}) {
   if (!state.channel || !navigator.onLine) return;
   const generation = selectedGeneration;
   const route = path() + "/timeline";
   const slot = section ? $("#thread-timeline") : timeline;
-  if (!slot || (!section && state.timelineVersion?.anchored && !jump && !day && !latest)) return;
+  if (!slot || (!section && state.timelineVersion?.anchored && !jump && !day && !latest && !unread)) return;
   const first = !slot.querySelector(".message-page");
   const order = Symbol();
   slot.chatOrder = order;
@@ -718,6 +772,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   if (section) args.set("thread", section);
   if (jump) args.set("around", jump);
   if (day) args.set("day", day);
+  if (unread) args.set("unread", "1");
   const clean = first ? loadingPlaceholder(slot, "Loading messages…", true) : undefined;
   if (first) slot.setAttribute("aria-busy", "true");
   const threadBox = section ? threadScroll() : null;
@@ -734,7 +789,8 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
       !page?.classList.contains("message-page")) return;
   prepareTimeline(page);
   if (!section) {
-    if (!jump && !day && !latest && slot.querySelector(".message-page[data-older]")) {
+    const focus = Number(page.dataset.focusMessage) || jump;
+    if (!jump && !day && !latest && !unread && slot.querySelector(".message-page[data-older]")) {
       const previous = slot.querySelector(".message-page:not([data-older])");
       const overlap = new Set(
         [...page.querySelectorAll("[data-message]")].map(
@@ -760,19 +816,15 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
     state.timelineVersion = {
       latest: Number(page.dataset.latest),
       revision: Number(page.dataset.revision),
-      anchored: !!(jump || day) && !!Number(page.dataset.focusMessage),
+      anchored: !!focus,
     };
-    normalizeDates();
-    if (jump || day || latest) {
+    if (jump || day || latest || unread) {
       timeline.style.removeProperty("padding-top");
       timeline.style.removeProperty("padding-bottom");
     }
     $("#timeline-latest").hidden = !state.timelineVersion.anchored;
     renderPending();
-    if (jump || day) {
-      const focus = Number(page.dataset.focusMessage) || jump;
-      if (focus) reveal(focus);
-    }
+    if (focus) reveal(focus);
     else if (scroll || first || nearBottom)
       scroller.scrollTop = scroller.scrollHeight;
     else scroller.scrollTop = scrollBefore;
@@ -787,7 +839,7 @@ function normalizeDates() {
   let date;
   for (const page of timeline.querySelectorAll(".message-page")) {
     for (const rule of page.querySelectorAll(".date-rule")) rule.remove();
-    for (const message of page.querySelectorAll(":scope > article[data-message]")) {
+    for (const message of page.querySelectorAll(":scope > article:is([data-message],[data-pending-message])")) {
       const time = $("time[data-time]",message)?.dataset.time;
       if (!time) continue;
       const key = new Date(Number(time) * 1000).toDateString();
@@ -848,7 +900,7 @@ async function paginate(button) {
       host.before(page);
     }
     button.remove();
-    if (!thread) normalizeDates();
+    renderPending(thread);
     if (anchor?.isConnected) here.scrollTop += anchor.getBoundingClientRect().top - before;
   } finally {
     buttonPending(button, false);
@@ -878,6 +930,9 @@ function jumpToDate(when) {
 }
 function updateComposerContext() {
   const box = $("#composer-context");
+  const channel = selected();
+  const label = channel ? (channel.kind === "dm" ? channel.name : "#" + channel.name) : "";
+  setMarkupPlaceholder(composer, state.editing ? "Edit message" : label ? `Message ${label}` : "Write a message");
   box.hidden = !(state.quote || state.editing);
   if (box.hidden) return;
   $("[data-compose-context-icon]", box).className = state.editing ? "icon i-edit" : "icon i-quote";
@@ -992,16 +1047,23 @@ async function selectChannel(
   refreshHeader();
   renderPending();
   const revealDetails = innerWidth > 920 && local.get(drawerPreference(), local.get("chat-drawer", "1")) === "1";
+  const unread = !thread && !jump && !leavingThread && !!selected()?.unread;
   if (!change && !jump && !thread) {
     if (leavingThread) {
+      stopTyping();
       state.thread = 0;
       renderDetails();
+      watchTyping();
       if (!channelFragments) await loadDetails();
     }
     if (returning || leavingThread) drawerOpen(revealDetails);
     if (returning && revealDetails) await loadDetails();
-    if (!state.timelineVersion || state.timelineVersion.anchored) await loadTimeline({ scroll: true, latest: true });
-    else if (returning) await refreshTimelines();
+    if (!state.timelineVersion || state.timelineVersion.anchored || unread)
+      await loadTimeline({ scroll: true, latest: !unread, unread });
+    else {
+      if (returning) await refreshTimelines();
+      scroller.scrollTop = scroller.scrollHeight;
+    }
     return;
   }
   drawerOpen(revealDetails);
@@ -1012,7 +1074,7 @@ async function selectChannel(
   if (thread) openThread(thread, jump).catch(showError);
   highlightChannel();
   await Promise.all([
-    loadTimeline({ scroll: true, jump: thread || jump, latest: !thread && !jump }),
+    loadTimeline({ scroll: true, jump: thread || jump, latest: !thread && !jump && !unread, unread }),
     loadDetails(),
     loadScheduled(),
   ]);
@@ -1125,8 +1187,14 @@ function displayTyping(node, info) {
   if (!node) return;
   const count = info?.count || 0;
   const text = count === 1 ? `${info.name || "Someone"} is typing…` : count ? `${count} people are typing…` : "";
-  if (node.textContent !== text) node.textContent = text;
+  if (node.textContent === text && node.hidden === !count) return;
+  const reader = node.id === "conversation-typing" ? scroller
+    : node.closest("#drawer-body") ? threadScroll()
+    : $(".meeting-chat-messages", node.closest("aside"));
+  const atBottom = reader && reader.scrollHeight - reader.scrollTop - reader.clientHeight < 100;
+  node.textContent = text;
   node.hidden = !count;
+  if (atBottom) reader.scrollTop = reader.scrollHeight;
 }
 function updateTyping(update) {
   displayTyping($("#conversation-typing"),update?.main);
@@ -1134,10 +1202,11 @@ function updateTyping(update) {
     if (form === secondaryTyping?.form) continue;
     const target = composerInfo(form);
     const same = target.workspace === state.workspace && target.channel === update?.channel && target.thread === update?.thread;
-    displayTyping($(".typing-notice",form),same ? update.replies : null);
+    displayTyping(form.previousElementSibling, same ? update.replies : null);
   }
 }
-function watchTyping(form = $("#attachment-viewer[open] form, #meeting[open] .meeting-chat:not([hidden]) form")) {
+function watchTyping(form = $("#attachment-viewer[open] form[data-reply-composer], #meeting[open] .meeting-chat:not([hidden]) form[data-reply-composer]") ||
+  (state.view === "chat" && state.thread ? $("#thread-form[data-reply-composer]:not([hidden])") : null)) {
   const scope = form ? composerInfo(form) : state;
   const primary = scope.workspace === state.workspace && scope.channel === liveChannel();
   const secondary = form && scope.thread && !primary;
@@ -1153,12 +1222,12 @@ function watchTyping(form = $("#attachment-viewer[open] form, #meeting[open] .me
     const connection = liveUpdates(update, async (ws, channel, active) => {
       const result = await api(`/w/${ws}/changes?` + new URLSearchParams({ channel, known: cursor || "" }));
       if (active() && result.cursor) update(ws,channel,result);
-    }, (data) => displayTyping($(".typing-notice",form),data?.replies));
+    }, (data) => displayTyping(form.previousElementSibling, data?.replies));
     secondaryTyping = { form, connection };
     connection.thread(scope.thread);
   } else if (!secondary && secondaryTyping) {
     secondaryTyping.connection.stop();
-    displayTyping($(".typing-notice",secondaryTyping.form),null);
+    displayTyping(secondaryTyping.form.previousElementSibling, null);
     secondaryTyping = undefined;
   }
   if (secondary) secondaryTyping.connection.watch(scope.workspace,scope.channel);
@@ -1282,16 +1351,23 @@ async function queueUpdate(ws, channel, update) {
 async function openThread(id, jump = 0) {
   stopTyping();
   state.thread = id;
-  watchTyping();
   drawerOpen(true);
   $("#drawer-title").textContent = "Thread";
+  $("#drawer").setAttribute("aria-label", "Thread");
+  const conversation = $("#thread-conversation");
+  const channel = selected();
+  conversation.textContent = channel ? (channel.kind === "dm" ? "" : "#") + channel.name : "";
+  conversation.hidden = !conversation.textContent;
   destroyMarkup(detailsBody);
   detailsBody.replaceChildren(template("thread"));
   const threadForm = $("#thread-form");
-  threadForm.hidden = !selected()?.joined || !!selected()?.archived;
+  threadForm.hidden = !channel?.joined || !!channel?.archived;
   bindReplyComposer(threadForm, () => ({ channel: state.channel, workspace: state.workspace, thread: id }), {
     scroll: threadScroll(),
+    placeholder: conversation.textContent ? `Reply in ${conversation.textContent}` : "Reply in thread",
   });
+  watchTyping();
+  if (mobileThread.matches) $(".drawer-close").focus({ preventScroll: true });
   threadScroll().addEventListener("scroll", (event) => {
     const box = event.currentTarget;
     const edge = (box.scrollTop < 120 && $("[data-before]:not(:disabled)",box)) ||
@@ -1303,13 +1379,20 @@ async function openThread(id, jump = 0) {
 }
 function closeDrawer() {
   const thread = state.thread;
+  if (thread && mobileThread.matches && history.state?.threadEntry) {
+    history.back();
+    return;
+  }
   stopTyping();
   state.thread = 0;
   watchTyping();
   drawerOpen(false);
   local.set(drawerPreference(), "0");
   renderDetails();
-  if (thread) setUrl();
+  if (thread) {
+    setUrl(false);
+    $("#channel-title").focus({ preventScroll: true });
+  }
 }
 function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
@@ -1328,7 +1411,10 @@ async function upload(file, options = {}) {
   const args = new URLSearchParams({ nonce: options.nonce || nonce() });
   const form = new FormData();
   form.append("file", file, options.name || file.name || "Attachment");
-  let caption = options.caption ?? mentionPayload(composer).trim();
+  const draft = options.caption ?? mentionPayload(composer).trim();
+  const quote = state.quote?.id;
+  const active = () => channel === state.channel && (!options.workspace || options.workspace === state.workspace);
+  let caption = draft;
   const encoder = new TextEncoder();
   while (encoder.encode(caption).length > 3500)
     caption = caption.slice(0, Math.floor(caption.length * 0.84));
@@ -1338,19 +1424,20 @@ async function upload(file, options = {}) {
     args.set("recording", options.recording.room);
     args.set("thread", options.recording.thread);
   }
-  if (state.quote && !options.recording && !options.keepDraft && channel === state.channel)
-    args.set("quote", state.quote.id);
+  if (quote && !options.recording && !options.keepDraft && active())
+    args.set("quote", quote);
   const result = await api(
     path(channel, options.workspace || state.workspace) + "/media?" + args,
     form,
     options.recording ? { headers: { "X-Recording-Ticket": options.recording.ticket } } : {},
   );
-  if (!options.recording && !options.keepDraft && state.channel === channel) {
+  if (!options.recording && !options.keepDraft && active() && state.quote?.id === quote &&
+      mentionPayload(composer).trim() === draft) {
     composer.value = "";
     local.remove(draftKey());
     clearContext();
   }
-  if (!options.workspace || options.workspace === state.workspace) await afterWrite(channel);
+  if (active()) await afterWrite(channel);
   await options.refresh?.();
   return result;
 }
@@ -1387,13 +1474,13 @@ function refreshPending() {
   window.dispatchEvent(new Event("chat-outbox"));
 }
 function renderPending(thread = 0) {
-  const host = $(thread ? "#thread-pending" : "#pending-timeline");
   const messages = thread ? $("#thread-timeline") : timeline;
-  renderOutbox(host, messages, state.workspace, state.channel, thread);
+  renderOutbox(messages, state.workspace, state.channel, thread);
+  if (!thread) normalizeDates();
 }
-function renderOutbox(host, messages, ws, channel, thread) {
+function renderOutbox(messages, ws, channel, thread) {
   const me = state.data?.me;
-  if (!host || !messages || !me) return;
+  if (!messages || !me) return;
   const jobs = queued().filter((job) => job.workspace === ws &&
     job.channel === channel && (job.message.thread || 0) === thread);
   const delivered = new Set([...messages.querySelectorAll("[data-message-nonce]")].map((row) => row.dataset.messageNonce));
@@ -1401,37 +1488,57 @@ function renderOutbox(host, messages, ws, channel, thread) {
     if (job.sent && messages.querySelector(`[data-message="${Number(job.sent)}"]`)) delivered.add(jobNonce(job));
   if (jobs.some((job) => delivered.has(jobNonce(job))))
     changeQueue((records) => records.filter((job) => !delivered.has(jobNonce(job))));
-  const cards = document.createDocumentFragment();
+  const host = [...messages.children].findLast((node) => node.classList.contains("message-page")) || messages;
+  const previous = new Map([...messages.querySelectorAll("[data-pending-message]")]
+    .map((card) => [card.dataset.pendingMessage, card]));
   for (const job of jobs) {
     const key = jobNonce(job);
     if (delivered.has(key)) continue;
-    const card = template("pending-message").firstElementChild;
+    const reused = previous.get(key);
+    previous.delete(key);
+    const card = reused || template("pending-message").firstElementChild;
     const busy = sending.has(key);
     card.dataset.pendingMessage = key;
     card.dataset.delivery = busy ? "sending" : job.sent ? "sent" : job.failed ? "failed" : "queued";
-    $("[data-pending-avatar]",card).innerHTML = avatar(job.author || me);
-    $("[data-pending-author]",card).textContent = personLabel(job.author || me);
-    $("[data-pending-body]",card).textContent = job.message.body.replace(/@\[([^\]]+)\]\((?:user|group):\d+\)/g,"@$1");
-    const quote = $("[data-pending-quote]",card);
-    quote.textContent = job.preview || "";
-    quote.hidden = !quote.textContent;
+    if (!reused) {
+      const person = job.author || me, name = personLabel(person);
+      const photo = $("[data-pending-avatar]", card), author = $("[data-pending-author]", card);
+      photo.innerHTML = avatar(person);
+      photo.dataset.user = author.dataset.user = person.id || me.id;
+      photo.setAttribute("aria-label", `View profile for ${name}`);
+      author.textContent = name;
+      $("time", card).dataset.time = job.created || Math.floor(Date.now() / 1000);
+      const status = $(".author-status", card);
+      status.textContent = person.status_emoji || "";
+      status.title = person.status_text || "";
+      status.hidden = !status.textContent || (person.status_until && person.status_until < Date.now() / 1000);
+      const quote = $("[data-pending-quote]",card);
+      $("b",quote).textContent = job.quoteAuthor || "";
+      $("span",quote).textContent = job.preview || "";
+      quote.hidden = !job.preview;
+      previewMessageMarkup($("[data-pending-body]",card), job.message.body);
+      prepareTimeline(card);
+    }
     $("[data-pending-status]",card).textContent = {
       sending: "Sending…", sent: "Sent", failed: "Failed to send", queued: "Waiting for connection",
     }[card.dataset.delivery];
     const actions = $(".pending-actions",card);
     actions.hidden = busy || !!job.sent || (!job.failed && !job.retryOnConnect);
     $("[data-pending-error]",card).textContent = job.failure || "";
-    cards.append(card);
+    if (card.parentElement !== host) host.append(card);
   }
-  host.replaceChildren(cards);
+  for (const card of previous.values()) card.remove();
 }
 function personLabel(person) {
   return person.show_display && person.display_name ? person.display_name : person.name;
 }
-function enqueueMessage(message, preview = "", scope = state, author = state.data.me) {
-  const { name, initials, color, display_name, show_display, id, avatar_version, profile_ws } = author;
-  const job = { channel: scope.channel, workspace: scope.workspace, message, preview,
-    author: { name, initials, color, display_name, show_display, id, avatar_version, profile_ws } };
+function enqueueMessage(message, quote, scope = state, author = state.data.me) {
+  const { name, initials, color, display_name, show_display, id, avatar_version, profile_ws,
+    status_emoji, status_text, status_until } = author;
+  const job = { channel: scope.channel, workspace: scope.workspace, message,
+    created: Math.floor(Date.now() / 1000), preview: quote?.snippet, quoteAuthor: quote?.author,
+    author: { name, initials, color, display_name, show_display, id, avatar_version, profile_ws,
+      status_emoji, status_text, status_until } };
   if (queued().length >= 40) throw Error("The outbox is full. Retry or discard a message before sending.");
   changeQueue((jobs) => [...jobs, job], true);
   const delivery = sendQueued(job);
@@ -1527,7 +1634,7 @@ $("#composer").addEventListener("submit", async (event) => {
       finish();
       await afterWrite(current.channel);
     } else {
-      enqueueMessage(message, state.quote?.snippet);
+      enqueueMessage(message, state.quote);
       finish();
     }
   } catch (error) {
@@ -1551,29 +1658,48 @@ function bindComposer(form, scope, refresh) {
   const input = markupInput(field);
   input.addEventListener("keydown", (event) => composerKey(event, field), true);
   input.addEventListener("paste", (event) => {
-    const file = event.clipboardData?.files[0];
-    if (!file) return;
+    const files = [...(event.clipboardData?.files || [])];
+    if (!files.length) return;
     event.preventDefault();
-    uploadAttachment(form, file).catch(showError);
+    uploadAttachments(form, files).catch(showError);
+  }, true);
+  const hasFiles = (event) => event.dataTransfer?.types.includes("Files");
+  form.addEventListener("dragover", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    const busy = $(".attach-button", form).disabled;
+    event.dataTransfer.dropEffect = busy ? "none" : "copy";
+    if (!busy) form.dataset.fileDrop = "";
+  }, true);
+  form.addEventListener("dragleave", (event) => {
+    if (!form.contains(event.relatedTarget)) delete form.dataset.fileDrop;
+  });
+  form.addEventListener("drop", (event) => {
+    delete form.dataset.fileDrop;
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    uploadAttachments(form, [...event.dataTransfer.files]).catch(showError);
   }, true);
   form.elements.attachment.addEventListener("change", (event) => {
     const picker = event.currentTarget;
-    const file = picker.files[0];
+    const files = [...picker.files];
     picker.value = "";
-    uploadAttachment(form, file).catch(showError);
+    uploadAttachments(form, files).catch(showError);
   });
   input.addEventListener("focus", () => { if (form.id !== "composer") watchTyping(form); });
   field.addEventListener("input", () => signalTyping(form));
   input.addEventListener("blur", () => stopTyping(form));
   form.addEventListener("submit", () => stopTyping(form), { capture: true });
 }
-function bindReplyComposer(form, scope, { scroll, refresh, author } = {}) {
+function bindReplyComposer(form, scope, { scroll, refresh, author, placeholder } = {}) {
   form.dataset.replyComposer = "";
   const indicator = document.createElement("p");
   indicator.className = "typing-notice";
   indicator.setAttribute("role","status");
   indicator.hidden = true;
-  form.append(indicator);
+  form.before(indicator);
+  if (placeholder) setMarkupPlaceholder(form.elements.body, placeholder);
   bindComposer(form, scope, refresh);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1581,7 +1707,7 @@ function bindReplyComposer(form, scope, { scroll, refresh, author } = {}) {
     const body = mentionPayload(field).trim();
     if (!body || !target.thread) return;
     try {
-      enqueueMessage({ body, thread: target.thread, nonce: nonce() }, "", target, author?.() || state.data.me);
+      enqueueMessage({ body, thread: target.thread, nonce: nonce() }, null, target, author?.() || state.data.me);
       field.value = "";
       syncMarkup(field);
       forgetMentions(field);
@@ -1595,7 +1721,7 @@ composer.addEventListener("input", () => {
 });
 function composerKey(event, field) {
   if (event.key !== "Enter" || event.isComposing || event.defaultPrevented || field.disabled) return;
-  const lineBreak = event.shiftKey || state.data?.me?.send_enter === 0;
+  const lineBreak = event.shiftKey || touchKeyboard.matches || state.data?.me?.send_enter === 0;
   if (!(event.ctrlKey || event.metaKey)) {
     if (markupLineBreak(field, lineBreak)) {
       event.preventDefault();
@@ -1606,20 +1732,62 @@ function composerKey(event, field) {
   event.preventDefault();
   field.form.requestSubmit();
 }
-async function uploadAttachment(form, file) {
+
+function fitComposerViewport() {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const root = document.documentElement;
+  let frame, fullHeight = viewport.height, previousWidth = viewport.width;
+  let geometry = "";
+  function resize() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const visible = viewport.height, width = viewport.width;
+      const editing = document.activeElement?.closest(".composer-input");
+      if (Math.abs(width - previousWidth) > 30) fullHeight = visible;
+      previousWidth = width;
+      if (!editing) fullHeight = visible;
+      else fullHeight = Math.max(fullHeight, visible);
+      const keyboard = touchKeyboard.matches && !!editing && viewport.scale === 1 &&
+        Math.max(fullHeight, window.innerHeight) - visible > 90;
+      const height = Math.round(visible), top = Math.round(viewport.offsetTop);
+      const next = keyboard ? `${height}:${top}` : "";
+      if (next === geometry) return;
+      const readers = [scroller, threadScroll(), $("#attachment-viewer[open] .meeting-chat-messages"),
+        $("#meeting[open] .meeting-chat:not([hidden]) .meeting-chat-messages")];
+      const stuck = readers.filter(reader => reader && reader.scrollHeight - reader.scrollTop - reader.clientHeight < 100);
+      root.toggleAttribute("data-chat-keyboard", keyboard);
+      root.style.setProperty("--chat-viewport-height", `${height}px`);
+      root.style.setProperty("--chat-viewport-top", `${top}px`);
+      geometry = next;
+      for (const reader of stuck) reader.scrollTop = reader.scrollHeight;
+    });
+  }
+  viewport.addEventListener("resize", resize);
+  viewport.addEventListener("scroll", resize);
+  document.addEventListener("focusin", resize);
+  document.addEventListener("focusout", resize);
+}
+fitComposerViewport();
+
+async function uploadAttachments(form, files) {
   const button = $(".attach-button", form);
-  if (!file || button.disabled) return;
+  const uploads = files.filter((file) => file.size);
+  if (!uploads.length || button.disabled) return;
   const target = composerInfo(form), field = form.elements.body;
-  if (!target.channel || (form.id !== "composer" && !target.thread)) return;
+  const reply = form.id !== "composer";
+  if (!target.channel || (reply && !target.thread)) return;
   const caption = mentionPayload(field).trim();
   buttonPending(button, true);
   try {
-    await upload(file, { ...target, caption, keepDraft: form.id !== "composer",
-      refresh: composerScopes.get(form)?.refresh });
-    if (form.id !== "composer" && field.isConnected && mentionPayload(field).trim() === caption) {
-      field.value = "";
-      syncMarkup(field);
-      forgetMentions(field);
+    const refresh = composerScopes.get(form)?.refresh;
+    for (const [index, file] of uploads.entries()) {
+      await upload(file, { ...target, caption: index ? "" : caption, keepDraft: reply || index > 0, refresh });
+      if (!index && reply && field.isConnected && mentionPayload(field).trim() === caption) {
+        field.value = "";
+        syncMarkup(field);
+        forgetMentions(field);
+      }
     }
   } finally {
     buttonPending(button, false);
@@ -1650,19 +1818,17 @@ function format(type, field = composer) {
   }
   formatMarkup(field, type);
 }
-async function emojiPicker({ id, field = composer, status = false, onPick } = {}) {
-  const channelPath = path();
-  const box = popup(id ? "Add reaction" : status ? "Choose status emoji" : "Insert emoji", template("emoji"));
+const reactions = createReactions({ api, fragment, showError });
+async function emojiPicker({ reactionMessage, field = composer, status = false, onPick } = {}) {
+  const box = popup(reactionMessage ? "Add reaction" : status ? "Choose status emoji" : "Insert emoji", template("emoji"));
   const root = $(".emoji-picker", box);
   const { mountEmojiPicker } = await import("/assets/chat/emoji.js");
   await mountEmojiPicker(root, local, async (emoji) => {
     dialog.close();
     try {
       if (onPick) onPick(emoji);
-      else if (id) {
-        await api(channelPath + "/messages/reaction", { id, emoji });
-        await afterWrite();
-      } else if (status) field.value = emoji;
+      else if (reactionMessage) reactions.toggle(reactionMessage, emoji);
+      else if (status) field.value = emoji;
       else if (field.isConnected) replaceMarkup(field, emoji, ...markupSelection(field));
     } catch (error) {
       showError(error);
@@ -1671,9 +1837,9 @@ async function emojiPicker({ id, field = composer, status = false, onPick } = {}
 }
 let attachmentSession;
 function previewAttachment(target) {
-  const { file, mime, name, thread, chat: channel } = target.dataset;
-  if (!Number(file) || !Number(channel) || !Number(thread)) return;
-  const source = `/files/${Number(file)}`;
+  const { mime, name, thread, chat: channel } = target.dataset;
+  const source = target.getAttribute("href");
+  if (!/^\/files\/[a-f0-9]{32}$/.test(source) || !Number(channel) || !Number(thread)) return;
   const layout = template("attachment-viewer");
   const stage = $(".attachment-preview",layout), fallback = $("[data-attachment-fallback]",stage);
   $("#attachment-title",layout).textContent = name;
@@ -1705,10 +1871,9 @@ function previewAttachment(target) {
   attachmentSession = controller;
   const scope = { channel: +channel, thread: +thread, workspace: +(target.dataset.workspace || state.workspace) };
   const host = $(".attachment-thread-feed",attachmentViewer), scroller = host.parentElement;
-  const pending = $(".attachment-thread-pending",attachmentViewer);
   const form = $("form",attachmentViewer);
   let request;
-  const render = () => renderOutbox(pending, host, scope.workspace, scope.channel, scope.thread);
+  const render = () => renderOutbox(host, scope.workspace, scope.channel, scope.thread);
   async function load() {
     request?.abort();
     request = new AbortController();
@@ -1796,7 +1961,7 @@ function recordMessage(mode, form) {
 let meeting;
 async function runMeeting(action, value) {
   const version = selectedGeneration;
-  meeting ??= import("/assets/chat/meeting.js?v=7").then(({ createMeeting }) =>
+  meeting ??= import("/assets/chat/meeting.js?v=8").then(({ createMeeting }) =>
     createMeeting({ api, path, upload, toast, esc, avatar, getState: () => state, refresh: refreshState,
       template, fragment, prepareTimeline, nonce, renderOutbox, bindReplyComposer, loadingPlaceholder, watchTyping,
       openThread: async (ws, channel, thread) => {
@@ -2392,7 +2557,11 @@ document.addEventListener("click", async (event) => {
         setUrl(true, { t: id });
         return void (await openThread(id));
       }
-      if (data.action === "react") return void (await emojiPicker({ id }));
+      if (data.action === "react") return void (await emojiPicker({ reactionMessage: article }));
+      if (data.action === "reaction") {
+        if (target.getAttribute("aria-disabled") !== "true") reactions.toggle(article, data.emoji);
+        return;
+      }
       if (data.action === "quote") {
         const text = ($(".message-body", article)?.innerText || $(".file-card strong", article)?.textContent || "Attachment")
           .trim().replace(/\s+/g, " ");

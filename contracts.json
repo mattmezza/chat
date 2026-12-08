@@ -71,7 +71,20 @@
         "type": "text",
         "max": 64,
         "required": false
+      },
+      "reacted": {
+        "type": "bool",
+        "required": false
       }
+    }
+  },
+  "message_action_output": {
+    "kind": "output",
+    "fields": {
+      "id": {"type":"i64","min":1},
+      "reaction_count": {"type":"i64","min":0,"required":false},
+      "reacted": {"type":"bool","required":false},
+      "revision": {"type":"i64","min":0,"required":false}
     }
   },
   "message_id_output": {

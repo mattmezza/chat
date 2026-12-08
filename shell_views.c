@@ -467,7 +467,7 @@ bare_response *view_details(Context *c, Json *channel, Json *details)
         buf(&b, "<section class=\"drawer-block\"><h3>Meeting recordings</h3>");
         for (size_t i = 0; i < view_count(recordings); ++i) {
             Json *file = view_row(recordings, i);
-            buf(&b, "<a class=\"drawer-link\" href=\"/files/%lld\" target=\"_blank\" rel=\"noopener\">", val(file, "id"));
+            buf(&b, "<a class=\"drawer-link\" href=\"/files/%s\" target=\"_blank\" rel=\"noopener\">", str(file, "public_id"));
             view_icon(&b, "video");
             buf(&b, "<span>");
             escape(&b, str(file, "name"));
