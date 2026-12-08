@@ -13,9 +13,11 @@ typedef struct {
     bare_local_blobs *local_blobs;
     int storage;
     size_t upload_max;
+    const char *spool_directory;
+    bool s3_only;
     const char *origin, *database_path;
     const char *call_control, *call_key, *call_signal;
-    bool dedicated_workspace;
+    bool dedicated_workspace, call_recordings;
 #ifdef APP_API_AUTH
     const char *api_key;
 #endif

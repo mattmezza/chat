@@ -1,13 +1,14 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=9";
-import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, restoreMentionPayload } from "/assets/chat/account.js?v=2";
-import { resizePanels } from "/assets/chat/layout.js";
+import { createPanels } from "/assets/chat/panels.js?v=10";
+import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=3";
+import { resizePanels } from "/assets/chat/layout.js?v=2";
 import { liveUpdates } from "/assets/chat/live.js";
 import { readLocation, returnLocation, screenLocation } from "/assets/chat/navigation.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, syncMarkup,
-} from "/assets/chat/markup.js?v=14";
+} from "/assets/chat/markup.js?v=15";
+import { recordClip } from "/assets/chat/recorder.js?v=1";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -218,7 +219,6 @@ function applyPreferences(me = {}) {
   const root = document.documentElement;
   setTheme(me.theme && me.theme !== "device" ? me.theme : "light");
   root.dataset.accent = me.accent && me.accent !== "workspace" ? me.accent : workspace()?.color || "harbor";
-  local.set("chat-accent", root.dataset.accent);
   root.dataset.font = me.font || "default";
   root.dataset.radius = me.corner_radius || "medium";
   root.dataset.messageSize = me.message_size || "standard";
@@ -228,8 +228,6 @@ function applyPreferences(me = {}) {
     state.timelineVersion = null;
     timeline.querySelectorAll("[data-older]").forEach((page) => page.remove());
   }
-  local.set("chat-font", root.dataset.font);
-  local.set("chat-radius", root.dataset.radius);
   for (const [attr, key, fallback] of [
     ["gradient", "gradient", false],
     ["format", "format_toolbar", true], ["compact", "compact", false],
@@ -238,7 +236,12 @@ function applyPreferences(me = {}) {
     ["railLabels", "rail_labels", true], ["motion", "reduced_motion", false],
     ["contrast", "high_contrast", false],
   ]) root.dataset[attr] = String(me[key] == null ? fallback : Boolean(me[key]));
-  local.set("chat-gradient", root.dataset.gradient);
+  const key = workspace()?.url_key;
+  if (key) {
+    local.set("chat-active-workspace", key);
+    const { themeChoice, accent, font, radius, gradient } = root.dataset;
+    local.set("chat-workspace-preferences:" + key, JSON.stringify({ themeChoice, accent, font, radius, gradient }));
+  }
   for (const toggle of document.querySelectorAll("[data-do=toggle-format]"))
     toggle.setAttribute("aria-pressed", root.dataset.format);
   $(".composer-hint").hidden = me.send_enter === 0;
@@ -288,6 +291,7 @@ function prepareTimeline(target) {
 
 function openDialog(content, options = {}) {
   if (!dialog.open) focused = document.activeElement;
+  else modalOptions.close?.();
   modalOptions = options;
   destroyMarkup(dialogBody);
   dialogBody.replaceChildren(content);
@@ -303,11 +307,33 @@ function openDialog(content, options = {}) {
 function template(name) {
   return document.getElementById(`template-${name}`).content.cloneNode(true);
 }
-function popup(title, content) {
+function popup(title, content, options) {
   const layout = template("dialog");
   $("h2", layout).textContent = title;
   $(".dialog-content", layout).append(content);
-  return openDialog(layout);
+  return openDialog(layout, options);
+}
+function loadingPlaceholder(host, label, skeleton = false) {
+  const placeholder = template(skeleton ? "timeline-loading" : "loading").firstElementChild;
+  const text = $("[data-loading-label]", placeholder);
+  if (text) text.textContent = label;
+  host.replaceChildren(placeholder);
+  return () => placeholder.remove();
+}
+let progressToken;
+function pageProgress(label) {
+  const status = $("#page-progress"), token = Symbol();
+  progressToken = token;
+  status.querySelector(".loading-status span:last-child").textContent = label;
+  status.hidden = false;
+  return () => {
+    if (progressToken === token) status.hidden = true;
+  };
+}
+function buttonPending(button, active) {
+  button.disabled = active;
+  if (active) button.setAttribute("aria-busy", "true");
+  else button.removeAttribute("aria-busy");
 }
 function modalForm(title, fields, label, submit) {
   const content = template("dialog-form");
@@ -323,7 +349,7 @@ function bindForm(box, submit) {
     const form = event.currentTarget,
       button = form.querySelector(".primary"),
       error = form.querySelector(".form-error");
-    button.disabled = true;
+    buttonPending(button, true);
     error.hidden = true;
     try {
       if ((await submit(new FormData(form))) !== false && form.isConnected && dialog.open)
@@ -332,7 +358,7 @@ function bindForm(box, submit) {
       error.textContent = reason.message;
       error.hidden = false;
     } finally {
-      button.disabled = false;
+      buttonPending(button, false);
     }
   });
   return box;
@@ -358,7 +384,7 @@ function confirmAction(title, body, label, callback) {
 }
 
 function setTheme(choice) {
-  local.set("chat-theme", choice);
+  document.documentElement.dataset.themeChoice = choice;
   const theme =
     choice === "system"
       ? matchMedia("(prefers-color-scheme: dark)").matches
@@ -370,24 +396,18 @@ function setTheme(choice) {
     glyph.className = `icon i-${theme === "dark" ? "sun" : "moon"}`;
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  if (local.get("chat-theme") === "system") setTheme("system");
+  if (document.documentElement.dataset.themeChoice === "system") setTheme("system");
 });
-setTheme(local.get("chat-theme", "light"));
 
-function initials(name) {
-  return name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((word) => word[0])
-    .join("")
-    .toUpperCase();
-}
 function applySlots(content, include = () => true) {
   for (const part of content.querySelectorAll("template[data-slot]")) {
     const id = part.dataset.slot;
     if (!include(id)) continue;
     const target = document.getElementById(id);
+    if (!target) continue;
+    if (["rail-workspace", "mobile-workspace-icon", "workspace-menu"].includes(id) &&
+      target.childNodes.length === part.content.childNodes.length &&
+      [...part.content.childNodes].every((child, index) => child.isEqualNode(target.childNodes[index]))) continue;
     if (target === detailsBody) destroyMarkup(target);
     const expanded = id === "channel-resources"
       ? [...target.querySelectorAll("details[open]")].map((folder) => folder.dataset.bookmark) : [];
@@ -430,7 +450,6 @@ async function syncSidebar() {
   const name = work?.name || "Super Simple Chat";
   $(".workspace-title span").textContent = name;
   $("#mobile-workspace-name").textContent = name;
-  $("#rail-workspace").textContent = initials(name);
   $("#top-search span").textContent = `Search in ${name}`;
   $("[data-do=analytics].rail-button").hidden = !isAdmin();
   $("[data-do=settings].rail-button").hidden = !isAdmin();
@@ -454,12 +473,20 @@ async function syncSidebar() {
       const content = await fragment((ws ? `/w/${ws}` : "") + "/state?fragment=1", request.signal);
       if (request.signal.aborted || ws !== state.workspace) return;
       applySlots(content);
+      $("#sidebar-groups").removeAttribute("aria-busy");
       for (const toggle of document.querySelectorAll("#sidebar-groups [data-collapse]"))
         toggleSection(toggle, local.get(collapseKey(toggle)) === "1");
       highlightChannel();
       sidebarSignature = signature;
     } catch (reason) {
-      if (!request.signal.aborted) throw reason;
+      if (!request.signal.aborted) {
+        const sidebar = $("#sidebar-groups");
+        if (sidebar.hasAttribute("aria-busy")) {
+          sidebar.removeAttribute("aria-busy");
+          sidebar.textContent = "Could not load conversations.";
+        }
+        throw reason;
+      }
     } finally {
       if (sidebarRequest === request) sidebarRequest = undefined;
     }
@@ -510,6 +537,11 @@ function refreshHeader() {
   $("#call-button span").textContent = callLabel;
   $("#call-button").setAttribute("aria-label", callLabel);
   $("#call-banner").hidden = !channel.joined || !channel.room;
+  for (const card of timeline.querySelectorAll(".call-history[data-call-room]")) {
+    if (!card.dataset.callRoom || card.dataset.callRoom === channel.room && !channel.archived) continue;
+    $("[data-call-status]", card).textContent = "Ended";
+    $("[data-do=join-history-call]", card)?.remove();
+  }
   if (state.view === "chat")
     document.title = `${dm ? "" : "#"}${channel.name}${workspace()?.name ? " · " + workspace().name : ""} · Super Simple Chat`;
 }
@@ -536,6 +568,8 @@ async function loadDetails() {
   detailRequest = request;
   const channel = state.channel;
   const generation = selectedGeneration;
+  const clean = !channelFragments && !state.thread && !grid.classList.contains("no-drawer")
+    ? loadingPlaceholder(detailsBody, "Loading channel details…") : undefined;
   try {
     const content = await fragment(path(channel) + "/details/details?fragment=1", request.signal);
     if (request.signal.aborted || generation !== selectedGeneration) return;
@@ -546,6 +580,7 @@ async function loadDetails() {
   } catch (reason) {
     if (!request.signal.aborted && generation === selectedGeneration) throw reason;
   } finally {
+    clean?.();
     if (detailRequest === request) detailRequest = undefined;
   }
 }
@@ -603,7 +638,7 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
   const route = path() + "/timeline";
   const slot = section ? $("#thread-timeline") : timeline;
   if (!slot) return;
-  const first = !slot.childElementCount;
+  const first = !slot.querySelector(".message-page");
   const order = Symbol();
   slot.chatOrder = order;
   const nearBottom =
@@ -612,7 +647,15 @@ async function loadTimeline({ scroll = false, jump = 0, section = 0 } = {}) {
   const args = new URLSearchParams();
   if (section) args.set("thread", section);
   if (jump) args.set("around", jump);
-  const result = await fragment(route + "?" + args);
+  const clean = first ? loadingPlaceholder(slot, "Loading messages…", true) : undefined;
+  if (first) slot.setAttribute("aria-busy", "true");
+  let result;
+  try {
+    result = await fragment(route + "?" + args);
+  } finally {
+    clean?.();
+    if (slot.chatOrder === order) slot.removeAttribute("aria-busy");
+  }
   const page = result.firstElementChild;
   if (generation !== selectedGeneration || slot.chatOrder !== order ||
       !page?.classList.contains("message-page")) return;
@@ -673,7 +716,7 @@ async function older(button) {
     offset = here.scrollTop;
   const args = new URLSearchParams({ before: button.dataset.before, before_at: button.dataset.beforeTime || 0 });
   if (thread) args.set("thread", thread);
-  button.disabled = true;
+  buttonPending(button, true);
   try {
     const result = await fragment(path() + "/timeline?" + args);
     const page = result.firstElementChild;
@@ -685,13 +728,18 @@ async function older(button) {
     button.remove();
     here.scrollTop = offset + (here.scrollHeight - before);
   } finally {
-    button.disabled = false;
+    buttonPending(button, false);
   }
 }
 function updateComposerContext() {
   const box = $("#composer-context");
   box.hidden = !(state.quote || state.editing);
-  if (!box.hidden) $("span", box).textContent = state.editing ? "Editing message" : "Quoting " + state.quote.author;
+  if (box.hidden) return;
+  $("[data-compose-context-icon]", box).className = state.editing ? "icon i-edit" : "icon i-quote";
+  $("[data-compose-context-title]", box).textContent = state.editing ? "Editing message" : "Quoting " + state.quote.author;
+  const preview = $("[data-compose-context-preview]", box);
+  preview.textContent = state.quote?.snippet || "";
+  preview.hidden = !preview.textContent;
 }
 const draftKey = () =>
   `chat-draft-${state.data?.me?.id}-${state.workspace}-${state.channel}`;
@@ -708,6 +756,7 @@ function showChat() {
   state.view = "chat";
   chat.hidden = false;
   const panel = $("#panel-page");
+  $("#page-progress").hidden = true;
   panel.hidden = true;
   panel.replaceChildren();
   document
@@ -723,6 +772,7 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
   state.view = nav;
   chat.hidden = true;
   const panel = $("#panel-page");
+  $("#page-progress").hidden = true;
   panel.hidden = false;
   highlightBlocks(content);
   panel.replaceChildren(content);
@@ -752,7 +802,13 @@ async function selectChannel(
 ) {
   if (!state.data.channels?.some((channel) => channel.id === id)) {
     const ws = state.workspace;
-    const [channel] = await api(`/w/${ws}/state?conversation=${id}`);
+    const done = pageProgress("Opening conversation…");
+    let channel;
+    try {
+      [channel] = await api(`/w/${ws}/state?conversation=${id}`);
+    } finally {
+      done();
+    }
     if (ws !== state.workspace || !channel) return;
     if (!state.data.channels.some((entry) => entry.id === id))
       state.data.channels.push({ ...channel, pinnedConversation: true });
@@ -794,12 +850,13 @@ async function selectChannel(
     if (returning || leavingThread) drawerOpen(revealDetails);
     if (returning && revealDetails) await loadDetails();
     if (!state.timelineVersion) await loadTimeline({ scroll: true });
+    else if (returning) await refreshTimelines();
     return;
   }
   drawerOpen(revealDetails);
   if (revealDetails) {
     destroyMarkup(detailsBody);
-    detailsBody.replaceChildren(template("drawer-loading"));
+    detailsBody.replaceChildren();
   }
   if (thread) openThread(thread, jump).catch(showError);
   highlightChannel();
@@ -820,7 +877,13 @@ async function collectChannels(id, data) {
 }
 async function switchWorkspace(id, target = 0, push = true) {
   const navigation = ++workspaceNavigation;
-  const dataset = await collectChannels(id, await api(`/w/${id}/state`));
+  const done = pageProgress("Opening workspace…");
+  let dataset;
+  try {
+    dataset = await collectChannels(id, await api(`/w/${id}/state`));
+  } finally {
+    done();
+  }
   if (navigation !== workspaceNavigation) return;
   state.data = dataset;
   state.workspace = id;
@@ -1000,22 +1063,26 @@ async function openThread(id, jump = 0) {
   threadForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = event.currentTarget.elements.body;
+    const button = $(".send-button", threadForm);
     const body = mentionPayload(input).trim(),
       thread = state.thread;
-    if (!body || input.disabled) return;
-    input.disabled = true;
+    if (!body || button.disabled) return;
+    buttonPending(button, true);
     try {
       await api(path() + "/messages/send", { body, thread, nonce: nonce() });
-      input.value = "";
-      syncMarkup(input);
-      forgetMentions(input);
+      if (!threadForm.isConnected) return;
+      if (mentionPayload(input).trim() === body) {
+        input.value = "";
+        syncMarkup(input);
+        forgetMentions(input);
+      }
       await Promise.all([loadTimeline({ section: thread }), loadTimeline()]);
       detailsBody.scrollTop = detailsBody.scrollHeight;
     } catch (error) {
       showError(error);
     } finally {
-      input.disabled = false;
-      markupInput(input).focus();
+      buttonPending(button, false);
+      if (threadForm.isConnected) markupInput(input).focus();
     }
   });
   await Promise.all([loadTimeline({ section: id, jump }), loadScheduled()]);
@@ -1042,7 +1109,7 @@ async function upload(file, options = {}) {
   if (!file?.size) return;
   if (file.size > state.data.upload_max) throw Error(`The upload limit is ${(state.data.upload_max / 1048576).toFixed(1)} MiB.`);
   const channel = options.channel || state.channel;
-  const args = new URLSearchParams({ nonce: nonce() });
+  const args = new URLSearchParams({ nonce: options.nonce || nonce() });
   const form = new FormData();
   form.append("file", file, options.name || file.name || "Attachment");
   let caption = options.caption ?? mentionPayload(composer).trim();
@@ -1050,14 +1117,18 @@ async function upload(file, options = {}) {
   while (encoder.encode(caption).length > 3500)
     caption = caption.slice(0, Math.floor(caption.length * 0.84));
   if (caption) form.append("caption", caption);
-  if (options.recording) args.set("recording", "1");
-  if (state.quote && !options.recording && channel === state.channel)
+  if (options.recording) {
+    args.set("recording", options.recording.room);
+    args.set("thread", options.recording.thread);
+  }
+  if (state.quote && !options.recording && !options.keepDraft && channel === state.channel)
     args.set("quote", state.quote.id);
   const result = await api(
     path(channel, options.workspace || state.workspace) + "/media?" + args,
     form,
+    options.recording ? { headers: { "X-Recording-Ticket": options.recording.ticket } } : {},
   );
-  if (!options.recording && state.channel === channel) {
+  if (!options.recording && !options.keepDraft && state.channel === channel) {
     composer.value = "";
     local.remove(draftKey());
     clearContext();
@@ -1138,7 +1209,8 @@ $("#composer").addEventListener("submit", async (event) => {
   };
   const message = { body, quote: state.quote?.id || 0, nonce: nonce() };
   const button = $(".send-button", event.currentTarget);
-  button.disabled = true;
+  if (button.disabled) return;
+  buttonPending(button, true);
   try {
     if (!current.id && navigator.onLine && /^\/[\da-z_-]+(?:\s|$)/.test(body)) {
       const result = await api(path() + "/command", { text: body });
@@ -1188,7 +1260,7 @@ $("#composer").addEventListener("submit", async (event) => {
   } catch (error) {
     showError(error);
   } finally {
-    button.disabled = false;
+    buttonPending(button, false);
   }
 });
 bindMarkup(composer);
@@ -1210,10 +1282,20 @@ function composerKey(event, field) {
   field.form.requestSubmit();
 }
 markupInput(composer).addEventListener("keydown", (event) => composerKey(event, composer), true);
+async function uploadAttachment(file) {
+  const button = $("#composer .attach-button");
+  if (!file || button.disabled) return;
+  buttonPending(button, true);
+  try {
+    await upload(file);
+  } finally {
+    buttonPending(button, false);
+  }
+}
 $("#attachment").addEventListener("change", async (event) => {
   const input = event.target;
   try {
-    await upload(input.files[0]);
+    await uploadAttachment(input.files[0]);
   } catch (error) {
     showError(error);
   } finally {
@@ -1224,7 +1306,7 @@ markupInput(composer).addEventListener("paste", (event) => {
   const file = event.clipboardData?.files[0];
   if (file) {
     event.preventDefault();
-    upload(file).catch(showError);
+    uploadAttachment(file).catch(showError);
   }
 }, true);
 function format(type, field = composer) {
@@ -1271,112 +1353,34 @@ async function emojiPicker({ id, field = composer, status = false, onPick } = {}
     }
   });
 }
-async function recordMessage(mode) {
+function recordMessage(mode) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder)
     throw Error("Microphone and camera require HTTPS or localhost.");
-  const disclosure = mode === "video" ? "video" : "voice";
+  const video = mode === "video";
+  const channel = state.channel, workspace = state.workspace;
   const content = template("record");
-  $(".record-preview", content).hidden = mode === "voice";
-  const box = popup(`Record a ${disclosure} message`, content);
-  let stream, recorder;
-  const buffers = [];
-  let cancelled = false;
-  const startedChannel = state.channel,
-    startedWorkspace = state.workspace;
-  modalOptions.close = () => {
-    cancelled = true;
-    stream?.getTracks().forEach((track) => track.stop());
-    if (recorder?.state === "recording") recorder.stop();
-  };
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: mode === "video",
-    });
-    if (cancelled) {
-      stream.getTracks().forEach((track) => track.stop());
-      return;
-    }
-    const preview = $("video", box);
-    if (mode === "video") preview.srcObject = stream;
-    const types =
-      mode === "video"
-        ? ["video/webm;codecs=vp8,opus", "video/mp4"]
-        : ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg"];
-    const mimeType = types.find((type) => MediaRecorder.isTypeSupported(type));
-    recorder = new MediaRecorder(stream, {
-      ...(mimeType ? { mimeType } : {}),
-      videoBitsPerSecond: 900000,
-      audioBitsPerSecond: 48000,
-    });
-    let bytes = 0;
-    recorder.ondataavailable = ({ data }) => {
-      if (data.size) {
-        buffers.push(data);
-        bytes += data.size;
-      }
-      if (bytes > 30 * 1024 * 1024 && recorder.state === "recording")
-        recorder.stop();
-    };
-    const stop = $("[data-stop]", box);
-    stop.disabled = false;
-    stop.onclick = () => {
-      if (recorder.state === "recording") recorder.stop();
-    };
-    recorder.onstop = () => {
-      stream.getTracks().forEach((track) => track.stop());
-      if (cancelled) return;
-      const recording = new Blob(buffers, {
-        type: recorder.mimeType || buffers[0]?.type,
-      });
-      const extension = recording.type.includes("mp4")
-        ? "mp4"
-        : recording.type.includes("ogg")
-          ? "ogg"
-          : "webm";
-      const url = URL.createObjectURL(recording);
-      modalOptions.close = () => URL.revokeObjectURL(url);
-      const status = $("[data-record-status]", box);
-      status.replaceChildren();
-      const player = document.createElement(
-        mode === "video" ? "video" : "audio",
-      );
-      player.controls = true;
-      player.src = url;
-      player.className = "message-media";
-      status.append(player);
-      $(".record-preview", box).hidden = true;
-      stop.textContent = "Send recording";
-      stop.disabled = false;
-      stop.onclick = async () => {
-        stop.disabled = true;
-        try {
-          await upload(recording, {
-            channel: startedChannel,
-            workspace: startedWorkspace,
-            name: `${disclosure === "video" ? "Video" : "Voice"} message.${extension}`,
-            caption: "",
-          });
-          dialog.close();
-        } catch (error) {
-          showError(error);
-          stop.disabled = false;
-        }
-      };
-    };
-    $("[data-record-status]", box).textContent = "Recording…";
-    recorder.start(1000);
-  } catch (reason) {
-    stream?.getTracks().forEach((track) => track.stop());
-    if (!cancelled) $("[data-record-status]", box).textContent = reason.message;
-  }
+  let cleanup;
+  const box = popup(video ? "Record a video message" : "Record a voice message", content, {
+    close: () => cleanup?.(),
+  });
+  cleanup = recordClip($(".clip-recorder", box), {
+    video,
+    maxBytes: state.data.upload_max,
+    send: (clip, name) => upload(clip, { channel, workspace, name, caption: "", keepDraft: true }),
+    close: () => dialog.close(),
+  });
 }
 
 let meeting;
 async function runMeeting(action, value) {
   const version = selectedGeneration;
-  meeting ??= import("/assets/chat/meeting.js?v=3").then(({ createMeeting }) =>
-    createMeeting({ api, path, upload, toast, icon, esc, avatar, getState: () => state, refresh: refreshState }),
+  meeting ??= import("/assets/chat/meeting.js?v=4").then(({ createMeeting }) =>
+    createMeeting({ api, path, upload, toast, esc, avatar, getState: () => state, refresh: refreshState,
+      template, fragment, prepareTimeline, nonce,
+      openThread: async (ws, channel, thread) => {
+        if (ws !== state.workspace) await switchWorkspace(ws, channel);
+        if (state.workspace === ws) await selectChannel(channel, { thread });
+      } }),
   ).catch((reason) => {
     meeting = undefined;
     throw reason;
@@ -1392,6 +1396,9 @@ const panels = createPanels({
   openDialog,
   bindForm,
   fragment,
+  loadingPlaceholder,
+  pageProgress,
+  buttonPending,
   template,
   confirmAction,
   showPanel,
@@ -1679,10 +1686,15 @@ const operations = {
   recent: showRecent,
   "mention-profile": async (target) => {
     const at = viewEpoch, ws = state.workspace;
-    const content = await fragment(`/w/${ws}/profiles/${Number(target.dataset.user)}`);
-    if (ws === state.workspace && at === viewEpoch) {
-      fillProfileTime(content);
-      openDialog(content);
+    const done = pageProgress("Loading profile…");
+    try {
+      const content = await fragment(`/w/${ws}/profiles/${Number(target.dataset.user)}`);
+      if (ws === state.workspace && at === viewEpoch) {
+        fillProfileTime(content);
+        openDialog(content);
+      }
+    } finally {
+      done();
     }
   },
   "edit-own-profile": () => {
@@ -1692,7 +1704,7 @@ const operations = {
   "own-profile": () => panels.profile(state.data.me.id),
   "toggle-format": async () => {
     const current = state.data.me;
-    const me = await api("/account/advanced", {
+    const me = await api(workspacePath() + "/account/advanced", {
       format_toolbar: current.format_toolbar === 0,
       send_enter: current.send_enter !== 0, timezone_warning: current.timezone_warning !== 0,
     });
@@ -1765,6 +1777,12 @@ const operations = {
         );
   },
   "join-call": () => selected().room && runMeeting("join", selected().room),
+  "join-history-call": (target) => runMeeting("join", target.dataset.room),
+  "open-call-thread": (target) => {
+    const thread = +target.dataset.thread;
+    setUrl(true, { t: thread });
+    return openThread(thread);
+  },
   "join-channel": async () => {
     const generation = selectedGeneration;
     await api(path() + "/details/join", {});
@@ -1785,7 +1803,7 @@ const operations = {
     popup("Install Super Simple Chat", template("install"));
   },
   signout: async () => {
-    await configurePush(api, false).catch(() => {});
+    await preparePush(api).then((device) => configurePush(api, false, device)).catch(() => {});
     await api("/auth/signout", {});
     location.replace("/login");
   },
@@ -1798,6 +1816,52 @@ window.addEventListener("appinstalled", () => { installPrompt = null; });
 document.addEventListener("mousedown", (event) => {
   if (event.button === 0 && event.target.closest(".composer-format [data-format]")) event.preventDefault();
 });
+function showMessageMenu(article, trigger) {
+  const menu = $(".message-menu", article);
+  if (menu.matches(":popover-open")) return menu.hidePopover();
+  const reactions = $(".quick-reactions", article);
+  if (reactions && getComputedStyle(reactions).display === "none")
+    menu.prepend(reactions.cloneNode(true));
+  const reply = $(".message-reply-action", article);
+  if (reply && getComputedStyle(reply).display === "none") {
+    const item = reply.cloneNode(true), label = document.createElement("span");
+    item.className = "";
+    item.dataset.temporaryAction = "";
+    label.textContent = item.getAttribute("aria-label");
+    item.append(label);
+    ($(".quick-reactions", menu) || menu.firstElementChild)?.before(item);
+  }
+  trigger.setAttribute("aria-expanded", "true");
+  menu.addEventListener("toggle", function toggle(event) {
+    if (event.newState === "open") return;
+    menu.removeEventListener("toggle", toggle);
+    trigger.setAttribute("aria-expanded", "false");
+    $(".quick-reactions", menu)?.remove();
+    $("[data-temporary-action]", menu)?.remove();
+    document.removeEventListener("scroll", position, true);
+    window.visualViewport?.removeEventListener("resize", position);
+  });
+  function position() {
+    if (!menu.isConnected) {
+      document.removeEventListener("scroll", position, true);
+      window.visualViewport?.removeEventListener("resize", position);
+      return;
+    }
+    const anchor = trigger.getBoundingClientRect();
+    const { offsetLeft = 0, offsetTop = 0, width = innerWidth, height = innerHeight } = window.visualViewport || {};
+    const gutter = 12;
+    const below = anchor.bottom + 5;
+    const above = anchor.top - menu.offsetHeight - 5;
+    const maxY = offsetTop + height - menu.offsetHeight - gutter;
+    menu.style.top = `${Math.max(offsetTop + gutter, below <= maxY ? below : above)}px`;
+    menu.style.left = `${Math.max(offsetLeft + gutter, Math.min(anchor.right, offsetLeft + width - gutter) - menu.offsetWidth)}px`;
+  }
+  menu.showPopover({ source: trigger });
+  position();
+  document.addEventListener("scroll", position, true);
+  window.visualViewport?.addEventListener("resize", position);
+  $("button", menu)?.focus({ preventScroll: true });
+}
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button,a");
   if (!target || event.defaultPrevented || event.button !== 0) return;
@@ -1843,13 +1907,19 @@ document.addEventListener("click", async (event) => {
     if (data.action && target.closest(".message")) {
       const article = target.closest(".message"),
         id = +article.dataset.message;
+      if (data.action === "more") return showMessageMenu(article, target);
+      if (target.closest(".message-menu")) $(".message-menu", article).hidePopover();
       if (data.action === "thread") {
         setUrl(true, { t: id });
         return void (await openThread(id));
       }
       if (data.action === "react") return void (await emojiPicker({ id }));
       if (data.action === "quote") {
-        state.quote = { id, author: article.dataset.author };
+        const text = ($(".message-body", article)?.innerText || $(".file-card strong", article)?.textContent || "Attachment")
+          .trim().replace(/\s+/g, " ");
+        const characters = Array.from(text);
+        const snippet = characters.length > 200 ? characters.slice(0, 199).join("") + "…" : text;
+        state.quote = { id, author: article.dataset.author, snippet };
         state.editing = 0;
         updateComposerContext();
         markupInput(composer).focus();
@@ -1971,11 +2041,16 @@ async function boot() {
     showPanel("chat", template("no-workspaces"));
   }
   const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if (detected && !root.me.timezone_manual && detected !== root.me.timezone) {
-    const me = await api("/account/detect-zone", { timezone: detected }).catch(() => null);
+  if (detected && detected !== root.me.detected_timezone) {
+    const base = state.workspace ? workspacePath() : "";
+    const me = await api(base + "/account/detect-zone", { timezone: detected }).catch(() => null);
     if (me) state.data.me = me;
   }
-  await openLocation(openAt);
+  const initialChannel = +openAt.get("c");
+  if ((!initialChannel || initialChannel === state.channel) &&
+      !openAt.has("view") && !openAt.has("m") && !openAt.has("t")) {
+    if (state.view === "chat") setUrl(false);
+  } else await openLocation(openAt);
   initialized = true;
   connectivity();
   setInterval(() => {

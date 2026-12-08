@@ -1,4 +1,4 @@
-import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js?v=14";
+import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js?v=15";
 
 const dateField = (date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
@@ -9,32 +9,38 @@ export function localDateTime(timestamp) {
   return dateField(new Date(timestamp * 1000));
 }
 
-export async function configurePush(api, enabled) {
+export async function preparePush(api) {
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window))
     throw Error("Push requires a supported browser. On iPhone or iPad, open Super Simple Chat from your Home Screen.");
-  if (enabled && await Notification.requestPermission() !== "granted")
-    throw Error("Allow Super Simple Chat notifications in your browser or device settings.");
-  const registration = await navigator.serviceWorker.getRegistration();
+  const [registration, { key }] = await Promise.all([navigator.serviceWorker.getRegistration(), api("/notifications/push")]);
   if (!registration?.active) throw Error("Reload Super Simple Chat after its service worker finishes installing.");
-  let sub = await registration.pushManager.getSubscription();
+  const subscription = await registration.pushManager.getSubscription();
+  const bytes = key ? Uint8Array.from(atob(key.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - key.length % 4) % 4)),
+    (character) => character.charCodeAt(0)) : null;
+  return { manager: registration.pushManager, bytes, subscription };
+}
+
+export async function configurePush(api, enabled, device) {
+  const { manager, bytes, subscription } = device;
   if (!enabled) {
-    if (sub) {
-      await api("/notifications/push", { endpoint: sub.endpoint, remove: true });
-      await sub.unsubscribe();
+    if (subscription) {
+      await api("/notifications/push", { endpoint: subscription.endpoint, remove: true });
+      await subscription.unsubscribe();
+      device.subscription = null;
     }
     return;
   }
-  const { key } = await api("/notifications/push");
-  if (!key) throw Error("The Super Simple Chat administrator has not configured Web Push.");
-  const bytes = Uint8Array.from(atob(key.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - key.length % 4) % 4)),
-    (character) => character.charCodeAt(0));
-  if (sub && new Uint8Array(sub.options.applicationServerKey).some((byte, i) => byte !== bytes[i])) {
-    await api("/notifications/push", { endpoint: sub.endpoint, remove: true });
-    await sub.unsubscribe();
-    sub = null;
+  if (!bytes) throw Error("The Super Simple Chat administrator has not configured Web Push.");
+  if (Notification.permission === "denied")
+    throw Error("Allow Super Simple Chat notifications in your browser or device settings.");
+  const existingKey = subscription && new Uint8Array(subscription.options.applicationServerKey);
+  if (existingKey && (existingKey.length !== bytes.length || existingKey.some((byte, i) => byte !== bytes[i]))) {
+    await configurePush(api, false, device);
+    throw Error("This server has a new push key. Select Enable push here again to reconnect this device.");
   }
-  sub ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
-  await api("/notifications/push", sub.toJSON());
+  // Safari requires subscribe() to be called directly from the user gesture.
+  device.subscription = subscription ?? await manager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
+  await api("/notifications/push", device.subscription.toJSON());
 }
 
 const mentions = new WeakMap();

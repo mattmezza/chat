@@ -8,11 +8,24 @@ Voice and video messages work in the core app. Live calls use a separate [Videoc
 | `SSC_VIDEOCALLS_API_KEY` | Server-side Videocalls API key. |
 | `SSC_VIDEOCALLS_SIGNAL_ORIGIN` | Browser-reachable signaling origin, e.g. `wss://calls.example.com:8443`. Use the origin before `/v1/signal`. |
 | `SSC_VIDEOCALLS_CA_FILE` | Optional PEM bundle for a private control API CA. |
+| `SSC_CALL_RECORDINGS` | Set to `1` to enable browser recordings when [S3 storage](/docs/configure/#attachment-storage) is configured. Default `0`. |
 
 Keep the control key on the server and restrict access to the control API. Browser clients connect to the configured signaling origin. Super Simple Chat checks channel membership before creating short-lived join credentials and supports one signaling origin per installation.
 
-## Verify calling
+## Join and use a call
 
-Join a call from two distinct member accounts. Check both microphones and cameras, then try sharing and annotating a screen. Check one connection from a different network to verify TURN. Call hosts and channel managers can end a call or remove a participant.
+Starting a call posts a card in the conversation. The card offers **Join call** while the call is active and keeps its **Call chat** thread after the call ends. **Chat** in the call opens the same thread.
 
-Recordings are captured in the browser and saved as attachments. They share the same upload ceiling as files. Let participants know before recording. Choose the media, TURN, and recording storage regions explicitly when placement matters.
+**Minimize call** keeps the connection running while you browse and compose in the app. Select **Return to call** to restore the call window. Reloading or closing the app ends your connection.
+
+Open **Devices** to switch your microphone or camera. Browsers that expose speaker selection can switch audio output there too. Devices without browser speaker selection use the system output. Tap **Space** in the call window to mute or unmute. Hold **Space** to push to talk when muted or to mute temporarily when unmuted. Typing in the call chat keeps its usual keyboard behavior. [Browser audio output support](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/setSinkId)
+
+To verify a deployment, join from two distinct member accounts and try each microphone and camera, screen sharing, annotations, and the call chat. Test from another network to exercise TURN. Hosts and channel managers can end a call or remove a participant.
+
+## Record a call
+
+Recording is off by default. To enable it, configure the S3 bucket and set `SSC_CALL_RECORDINGS=1`. Recordings appear as playable **Call recording** messages in the call thread and are subject to workspace retention. People with access to the conversation can play or download them.
+
+One participant can record or save a recording at a time. Everyone sees a recording indicator. A recording stops after 10 minutes or when it approaches `SSC_UPLOAD_MAX_BYTES`, whichever comes first.
+
+The recorder’s browser mixes the audio and camera feeds it receives. When a screen is shared, it adds the shared screen and its annotations alongside participant tiles. A paused or unavailable media feed can leave a gap. Keep the recording tab open and in the foreground until saving completes. The browser builds the recording in memory and uploads it to the app’s S3-backed attachment endpoint. With `SSC_S3_ONLY=1`, the server’s upload staging uses memory-backed storage. If upload fails, the app offers the browser’s local download as a recovery copy.

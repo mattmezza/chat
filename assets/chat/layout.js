@@ -15,7 +15,7 @@ export function resizePanels(grid, local) {
     const drawerOpen = !grid.classList.contains("no-drawer");
     const rail = small ? 59 : desktop ? (large ? 72 : 66) : 60;
     const defaults = { sidebar: small ? 245 : large ? 247 : desktop ? 221 : 197,
-      drawer: desktop ? (large ? 282 : 247) : 300 };
+      drawer: desktop ? (large ? 356 : 318) : 340 };
     const available = width - rail - 290;
     const sideMax = small ? width - rail - 24 : available;
     const drawerMax = desktop ? available : width - 32;

@@ -140,10 +140,11 @@ Create a private bucket and give Super Simple Chat credentials with permission t
 | `SSC_S3_REGION` | Signing region, defaults to `us-east-1` |
 | `SSC_S3_ACCESS_KEY`, `SSC_S3_SECRET_KEY` | Credentials for the private bucket |
 | `SSC_S3_CA_FILE` | PEM trust bundle for an endpoint signed by a private CA |
+| `SSC_S3_ONLY` | Set to `1` after migrating local media to require S3 and stage transfers on Linux tmpfs |
 
-When S3 is configured, new attachments, voice and video messages, meeting recordings, and profile avatars use the bucket. Super Simple Chat checks conversation access before serving each download. SQLite records the filename, size, author, and object key. Retention and message deletion schedule object cleanup with retry. On versioned buckets, configure lifecycle rules for noncurrent versions if your retention policy requires physical deletion.
+When S3 is configured, new attachments, voice and video messages, meeting recordings, profile avatars, and workspace icons use the bucket. Super Simple Chat checks access before serving each download. SQLite records the filename, size, author, and object key. Retention and message deletion schedule object cleanup with retry. On versioned buckets, configure lifecycle rules for noncurrent versions if your retention policy requires physical deletion.
 
-Run `supersimplechat storage-migrate` with the same database, spool, bucket settings, and previous `SSC_BLOB_DIR` to copy disk attachments and avatars and legacy database attachments to S3. The command is safe to rerun. Back up both SQLite and the bucket, or the local object directory. `supersimplechat backup /path/to/backup.db` snapshots SQLite. A workspace ZIP export includes the original files accessible to the exporting account.
+Run `supersimplechat storage-migrate` with the same database, spool, bucket settings, and previous `SSC_BLOB_DIR` to copy local objects and legacy database attachments to S3. The command is safe to rerun. After migration, unset `SSC_BLOB_DIR` and set `SSC_S3_ONLY=1` to require S3 for media and use bounded memory-backed transfer staging. SQLite and its WAL still use the data volume. [S3-only setup and Docker settings](https://supersimple.chat/docs/configure/#transfer-staging-without-persistent-disk)
 
 ### Continuous backup and point-in-time restore
 
@@ -206,8 +207,9 @@ Deploy [Videocalls](https://github.com/mattmezza/videocalls/tree/v0.1.0) as a se
 | `SSC_VIDEOCALLS_API_KEY` | The Videocalls `apiKey`, kept on the server |
 | `SSC_VIDEOCALLS_SIGNAL_ORIGIN` | `wss://calls.example.com:8443`, the public origin in the node's `signalingUrl` before `/v1/signal` |
 | `SSC_VIDEOCALLS_CA_FILE` | Optional trust bundle for a private control API CA |
+| `SSC_CALL_RECORDINGS` | Set to `1` to enable browser recording when S3 storage is configured. Default `0`. |
 
-Browser clients must be able to connect to the configured signaling origin. The integration currently accepts one signaling origin per installation. Keep the control API restricted to the backend. Super Simple Chat checks channel membership before requesting short-lived join credentials. Call hosts and channel managers can end a call or remove participants. Screen annotations and recording indicators use the app’s authenticated WebSocket, and recordings are saved as attachments. Voice and video messages are available on installations with or without Videocalls.
+Browser clients must be able to connect to the configured signaling origin. The integration currently accepts one signaling origin per installation. Keep the control API restricted to the backend. Super Simple Chat checks channel membership before requesting short-lived join credentials. Call hosts and channel managers can end a call or remove participants. A call posts a card in the conversation with its join status and a persistent chat thread. Users can minimize the call and come back to it. Recording is opt-in and limited to one participant at a time, ten minutes, and the configured upload ceiling. The recording is uploaded to S3 and posted to the call thread. Voice and video messages are available on installations with or without Videocalls. [Call and recording documentation](https://supersimple.chat/docs/calls/)
 
 For a loopback demo, run these commands from the Super Simple Chat checkout with the Videocalls executable on your path.
 
@@ -228,18 +230,22 @@ Open `http://127.0.0.1:8080` in two separate browser profiles. Sign in as differ
 
 ### Single sign-on
 
-The example [Caddyfile](deploy/Caddyfile) connects Super Simple Chat to an OIDC provider through OAuth2 Proxy. Register `https://chat.example.com/oauth2/callback` as the redirect URI. Set `SSC_SSO_KEY` on Super Simple Chat and `CHAT_SSO_KEY` in the included Caddy example to the same random value of at least 32 characters. Set `SSC_SSO_ISSUER` on Super Simple Chat and `CHAT_EDGE_HOST` on Caddy. Configure the broker using the [OAuth2 Proxy example](deploy/oauth2-proxy.cfg.example). Super Simple Chat uses the provider's stable subject and verified email, then applies invitation-based membership.
+Super Simple Chat uses a trusted broker such as OAuth2 Proxy for OIDC. Register `https://chat.example.com/oauth2/callback` as the redirect URI and configure the edge and app to share a random broker key. The provider’s stable subject and verified email identify the account. Each workspace admits people through invitations or its configured signup rule. Follow the [Google sign-in setup](https://supersimple.chat/docs/identity-notifications/#sign-in-with-google) or use the [generic OAuth2 Proxy configuration](deploy/oauth2-proxy.cfg.example) with [Caddy](deploy/Caddyfile).
+
+### Invitations, signup, and password recovery
+
+From **Workspace settings → Permissions**, invite teammates by email. Copy the invitation link to share yourself or send it through the configured SMTP relay. Pending invitations can be edited, reissued, or revoked. Administrators can also share a signup link with people whose exact email domain or address is on the approved list. Signup by email and password reset both use expiring email links. [Identity and notification setup](https://supersimple.chat/docs/identity-notifications/)
 
 ## Slack feature coverage
 
 | Area | Super Simple Chat includes | Current gaps and differences |
 | --- | --- | --- |
 | Messaging | Public and private channels, one-to-one and group DMs, private-channel conversion, scheduled sends, live Markdown styling, channel archiving, thread following, full-text search with modifiers, channel bookmarks and folders, pinned messages, automatic link previews, a shared Files screen, quotes, customizable quick reactions, saved messages, custom sidebar sections, and an offline text queue | A group DM supports up to 9 people including you. Super Simple Chat keeps channels and history without plan limits. Slack Connect, canvases, lists, and native desktop and mobile clients are outside current coverage. |
-| Voice and video | Audio and video messages, one-to-one and group calls, screen sharing, live annotations, and recordings posted to the conversation | Calls require a separately deployed Videocalls service. Media passes through its WebRTC SFU. Uploads and recordings default to 32 MiB and share the configured upload ceiling. Transcription, AI notes, dial-in, and large-room conferencing are outside current coverage. |
+| Voice and video | Audio and video messages, one-to-one and group calls, screen sharing, live annotations, persistent call chat, and optional recordings | Calls require a separately deployed Videocalls service. Media passes through its WebRTC SFU. Browser recording requires S3 and is limited to ten minutes and the upload ceiling. Transcription, AI notes, dial-in, and large-room conferencing are outside current coverage. |
 | Migration | Slack JSON ZIP import for messages, authors, timestamps, threads, and file links. Workspace and channel ZIP export includes Super Simple Chat attachment bytes. | Slack export file links keep their original access rules. Imported DMs require matching workspace accounts for all participants. Slack apps, workflows, and every Slack-specific metadata field are outside ZIP migration coverage. |
-| Administration | Workspace roles, guests, user groups with automatic channel enrollment, channel managers, OIDC through a broker, configurable retention, and an audit log | SCIM, custom roles, organization-wide policy enforcement, legal holds, eDiscovery, DLP, and compliance integrations are outside current coverage. |
+| Administration | Workspace roles, guests, managed invitations, email-domain or address-list signup, password reset, user groups with automatic channel enrollment, channel managers, workspace icons, OIDC through a broker, configurable retention, and an audit log | SCIM, custom roles, organization-wide policy enforcement, legal holds, eDiscovery, DLP, and compliance integrations are outside current coverage. |
 | Analytics | 7-, 30-, and 90-day workspace, organization, and channel views. Storage totals by workspace and seat, with search and pagination. | Organization figures cover workspaces the requester administers. Slack's read activity, admin analytics API, and enterprise reporting integrations are outside current coverage. |
-| Activity and preferences | Personal and group mentions, `@all`, `@here`, activity inbox, Web Push, daily email digest, presence overrides, expiring status, avatars, display names, built-in preferences, personal corner radius, Geist and Geist Mono | Super Simple Chat uses browser Web Push on supported platforms, including installed Home Screen apps on iOS and iPadOS. Preferences and delivery controls cover the Super Simple Chat PWA. |
+| Activity and preferences | Personal and group mentions, `@all`, `@here`, activity inbox, Web Push, daily email digest, presence overrides, expiring status, avatars, display names, workspace-specific preferences, personal corner radius, Geist and Geist Mono | Super Simple Chat uses browser Web Push on supported platforms, including installed Home Screen apps on iOS and iPadOS. Preferences and delivery controls cover the Super Simple Chat PWA. |
 | Apps and automation | Workspace bot tokens with explicit channel grants, Slack Web API compatibility for common bot operations, incoming webhooks, signed message events, and per-channel slash commands | Slack Marketplace installation, OAuth, Socket Mode, full Block Kit interactivity, Workflow Builder, and vendor-hosted Slack-only apps are outside current coverage. |
 
 [Slack plans and features](https://slack.com/help/articles/115003205446-Slack-plans-and-features) · [Slack JSON export format](https://slack.com/help/articles/220556107-How-to-read-Slack-data-exports)
@@ -381,6 +387,7 @@ Stop the demo and run `make run` for a fresh workspace. For hot reload with `bar
 
 ```sh
 python3 tests/http_flows.py
+python3 tests/onboarding.py
 python3 tests/notification_delivery.py
 npm ci
 npx playwright install chromium

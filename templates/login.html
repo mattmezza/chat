@@ -2,33 +2,57 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#142749">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#122343">
 <meta property="og:title" content="Super Simple Chat">
 <meta property="og:description" content="Team chat you can host yourself.">
 <meta property="og:image" content="{{social_preview}}">
-<title>Super Simple Chat · Sign in</title>
+<title>{{title}} · Super Simple Chat</title>
 <link rel="icon" href="/assets/chat/icon-192.png">
 <link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/assets/chat/login.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script type="module" src="/assets/chat/login.js"></script>
 {{{reload}}}
 </head>
-<body class="login-body">
-<div class="login-art">
-    <a class="brand" href="/"><span class="brand-mark"></span><strong>Super Simple Chat</strong></a>
-    <div class="login-art-copy"><span class="brand-mark large" aria-hidden="true"></span><h1>A little closer<br>to your team.</h1><p>Conversations, calls, and the work in between.</p></div>
-</div>
-<main class="login-main"><form class="login-card" id="login-form" data-intent="{{intent}}">
-    <h1>{{title}}</h1><p>Sign in to your Super Simple Chat workspace.</p>
-    <input name="invite" type="hidden" value="{{invite}}">
-    {{{name_field}}}
-    <label>Email address<input type="email" name="email" autocomplete="email" required maxlength="254"></label>
-    <label>Password<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label>
-    <p id="login-error" class="form-error" role="alert" hidden></p>
-    <button type="submit" class="primary">{{action}}</button>
-    {{{sso}}}
-    {{{demo_member}}}
-</form></main>
+<body class="auth-page">
+<main class="auth-shell">
+    <section class="auth-main" aria-labelledby="auth-heading">
+        <a class="auth-brand" href="/login"><img src="/assets/chat/brand-mark.png" width="36" height="36" alt=""><span>Super Simple Chat</span></a>
+        <div class="auth-card">
+            <div class="auth-card-title">
+                <p class="auth-workspace">{{workspace}}</p>
+                <h1 id="auth-heading">{{title}}</h1>
+                <p>{{subtitle}}</p>
+            </div>
+            <p class="auth-notice">{{notice}}</p>
+            {{{form}}}
+            {{{alternatives}}}
+        </div>
+    </section>
+    <aside class="auth-stage" aria-hidden="true">
+        <div class="auth-grid"></div>
+        <div class="auth-orbit auth-orbit-one"></div>
+        <div class="auth-orbit auth-orbit-two"></div>
+        <div class="auth-stage-inner">
+            <div class="auth-window">
+                <div class="auth-window-head"><span class="auth-window-icon">#</span><strong>studio</strong>
+                    <span class="auth-window-online"><i></i> Around now</span></div>
+                <div class="auth-window-body">
+                    <div class="auth-window-message"><span class="auth-person auth-person-blue">L</span>
+                        <div><strong>Liv</strong><small>10:23</small><p>First sketch is ready to share.</p></div></div>
+                    <div class="auth-window-message"><span class="auth-person auth-person-green">M</span>
+                        <div><strong>Maya</strong><small>10:24</small><p>Looks great. Let’s walk through it together.</p></div></div>
+                    <span class="auth-window-reaction">🙌 <b>3</b></span>
+                </div>
+            </div>
+            <div class="auth-window-call"><span class="icon i-video" aria-hidden="true"></span><div><strong>Call started</strong><span>Join in when you’re ready</span></div></div>
+        </div>
+        <div class="auth-stage-copy">
+            <strong>Good work starts with a conversation.</strong>
+            <span>Keep the whole team in the loop.</span>
+        </div>
+    </aside>
+</main>
 </body>
 </html>

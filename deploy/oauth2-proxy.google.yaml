@@ -1,0 +1,46 @@
+# OAuth2 Proxy 7.15.6. Load with --alpha-config and supply the environment
+# variables in the Google sign-in guide. Use the broker behind the app's edge.
+server:
+  bindAddress: "127.0.0.1:4180"
+
+providers:
+  - id: google
+    provider: oidc
+    name: Google
+    clientID: "${GOOGLE_CLIENT_ID}"
+    clientSecret: "${GOOGLE_CLIENT_SECRET}"
+    scope: "openid profile email"
+    code_challenge_method: S256
+    additionalClaims:
+      - hd
+      - email_verified
+    skipClaimsFromProfileURL: true
+    oidcConfig:
+      issuerURL: "https://accounts.google.com"
+      userIDClaim: sub
+      insecureSkipNonce: false
+
+upstreamConfig:
+  upstreams:
+    - id: static
+      path: /
+      static: true
+      staticCode: 202
+
+injectResponseHeaders:
+  - name: X-Auth-Request-User
+    values:
+      - claimSource:
+          claim: user
+  - name: X-Auth-Request-Email
+    values:
+      - claimSource:
+          claim: email
+  - name: X-Auth-Request-Hosted-Domain
+    values:
+      - claimSource:
+          claim: hd
+  - name: X-Auth-Request-Email-Verified
+    values:
+      - claimSource:
+          claim: email_verified

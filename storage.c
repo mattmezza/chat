@@ -1,15 +1,47 @@
 #include "chat.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
+
+#define TMPFS_MAGIC 0x01021994
 
 static const char *value(const char *name)
 {
     const char *text = getenv(name);
     return text && *text ? text : NULL;
+}
+
+bool storage_check(const app_state *app)
+{
+    if (app->s3_only && (!value("CHAT_S3_ENDPOINT") || value("CHAT_BLOB_DIR"))) {
+        fputs("SSC_S3_ONLY requires an S3 endpoint and SSC_BLOB_DIR to be unset.\n",stderr);
+        return false;
+    }
+    const char *dir=app->spool_directory;
+    if (mkdir(dir,0700) && errno!=EEXIST) {
+        perror("Create private transfer directory");
+        return false;
+    }
+    int fd=open(dir,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    struct stat access;
+    struct statfs fs;
+    bool valid=fd>=0 && !fstat(fd,&access) && access.st_uid==geteuid() && !(access.st_mode&0077) &&
+        (!app->s3_only || (!fstatfs(fd,&fs) && fs.f_type==TMPFS_MAGIC));
+    if (valid && app->s3_only) {
+        int probe=openat(fd,".",O_TMPFILE|O_RDWR|O_CLOEXEC,0600);
+        valid=probe>=0;
+        if (probe>=0) close(probe);
+    }
+    if (fd>=0) close(fd);
+    if (!valid)
+        fputs(app->s3_only ? "SSC_S3_ONLY requires a private tmpfs transfer directory with anonymous file support.\n"
+                           : "The transfer directory must be private and owned by the service user.\n",stderr);
+    return valid;
 }
 
 bool storage_open(app_state *app)
@@ -89,7 +121,8 @@ int storage_read(const app_state *app, bare_request *r, const char *key, Id back
     if (backend == 1) {
         loaded = app->local_blobs && bare_local_blob_open(app->local_blobs, object, &fd) == BARE_OK;
     } else {
-        fd = temporary_file();
+        if (app->s3_only && backend!=2) return -1;
+        fd = temporary_file(app);
         loaded = fd >= 0 && (backend == 2
             ? bare_blob_get(&app->s3, r, object, write_blob, &fd) == BARE_OK
             : write_bytes(fd, legacy, size));
@@ -102,9 +135,59 @@ int storage_read(const app_state *app, bare_request *r, const char *key, Id back
     return -1;
 }
 
+bare_response *workspace_icon_upload(bare_request *r)
+{
+    const app_state *app=bare_request_app_context(r);
+    size_t size=bare_upload_size(r);
+    if (!size || size>1024*1024 || size>upload_limit(app))
+        return problem(r,413,"Choose an image up to 1 MiB and within the server upload limit.");
+    const char *mime=upload_image_type(r);
+    if (!mime) return problem(r,422,"Choose a PNG, JPEG or WebP image.");
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
+    char key[65];
+    bool allowed=admin(&c), staged=allowed && storage_stage(c.db,app->storage,key);
+    sqlite3_close(c.db);
+    if (!allowed) return problem(r,403,"A workspace admin is required.");
+    if (!staged || !storage_publish(r,NULL,key)) return problem(r,503,"Workspace image storage is temporarily unavailable.");
+    if (!context_open(&c,r,true)) return problem(r,403,"Workspace access is required.");
+    allowed=admin(&c);
+    bool saved=allowed && run_sql(c.db,"UPDATE workspaces SET icon_key=?,icon_storage=?,icon_mime=?,icon_bytes=?,"
+        "icon_version=max(icon_version+1,unixepoch()) WHERE id=?","sisii",key,(Id)app->storage,mime,(Id)size,c.workspace) &&
+        run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
+    if (saved) audit(c.db,c.workspace,c.actor->id,"workspace.icon-uploaded","");
+    sqlite3_close(c.db);
+    if (!allowed) return problem(r,403,"A workspace admin is required.");
+    return saved ? ok(r) : problem(r,503,"The workspace image could not be saved.");
+}
+
+bare_response *workspace_icon_read(bare_request *r)
+{
+    Context c;
+    if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
+    sqlite3_stmt *s=sql(c.db,"SELECT icon_key,icon_storage,icon_mime,icon_bytes FROM workspaces "
+        "WHERE id=? AND icon_key<>''","i",c.workspace);
+    char key[65]="", mime[16]="";
+    Id backend=0;
+    size_t size=0;
+    if (s && sqlite3_step(s)==SQLITE_ROW) {
+        snprintf(key,sizeof(key),"%s",col(s,0));
+        snprintf(mime,sizeof(mime),"%s",col(s,2));
+        backend=sqlite3_column_int64(s,1);
+        size=(size_t)sqlite3_column_int64(s,3);
+    }
+    sqlite3_finalize(s);
+    sqlite3_close(c.db);
+    if (!*key) return problem(r,404,"Workspace image unavailable.");
+    int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL);
+    if (fd<0) return problem(r,503,"Workspace image storage is temporarily unavailable.");
+    return bare_file_reply(r,fd,&(bare_file_options){.content_type=mime});
+}
+
 void storage_collect(const app_state *app, sqlite3 *db)
 {
-    Json *due = rows(db, "SELECT object_key,storage FROM blob_gc WHERE ready<=unixepoch() ORDER BY ready LIMIT 3", "");
+    Json *due = rows(db,"SELECT object_key,storage FROM blob_gc WHERE ready<=unixepoch() AND (storage=2 OR ?) "
+        "ORDER BY ready LIMIT 3","i",(Id)(app->local_blobs!=NULL));
     for (size_t i = 0; i < json_object_array_length(due); ++i) {
         Json *entry = json_object_array_get_idx(due, i);
         const char *key = str(entry, "object_key");
@@ -130,16 +213,9 @@ static bare_status from_file(void *context, char *bytes, size_t capacity, size_t
     return BARE_OK;
 }
 
-static bare_status migrate_objects(app_state *app, sqlite3 *db, bool avatars, Id *migrated)
+static bare_status migrate_objects(app_state *app, sqlite3 *db, const char *select, const char *update, Id *migrated)
 {
     Id cursor=0;
-    const char *select=avatars
-        ? "SELECT id,avatar_key,avatar_storage,avatar_bytes,NULL FROM users "
-          "WHERE avatar_storage=1 AND avatar_key<>'' AND id>? ORDER BY id LIMIT 1"
-        : "SELECT id,object_key,storage,size,data FROM files WHERE storage<>2 AND id>? ORDER BY id LIMIT 1";
-    const char *update=avatars
-        ? "UPDATE users SET avatar_key=?,avatar_storage=2 WHERE id=? AND avatar_storage=? AND avatar_key IS ?"
-        : "UPDATE files SET data=X'',object_key=?,storage=2 WHERE id=? AND storage=? AND coalesce(object_key,'') IS ?";
     for (;;) {
         sqlite3_stmt *stmt=sql(db,select,"i",cursor);
         int step=stmt ? sqlite3_step(stmt) : SQLITE_ERROR;
@@ -174,11 +250,24 @@ bare_status storage_migrate(app_state *app)
     if (app->storage!=2) return BARE_INVALID;
     sqlite3 *db=chat_db(app);
     if (!db) return BARE_IO;
-    Id attachments=0, avatars=0;
-    bare_status result=migrate_objects(app,db,false,&attachments);
-    if (result==BARE_OK) result=migrate_objects(app,db,true,&avatars);
+    Id attachments=0, avatars=0, icons=0;
+    bare_status result=migrate_objects(app,db,
+        "SELECT id,object_key,storage,size,data FROM files WHERE storage<>2 AND id>? ORDER BY id LIMIT 1",
+        "UPDATE files SET data=X'',object_key=?,storage=2 WHERE id=? AND storage=? AND coalesce(object_key,'') IS ?",
+        &attachments);
+    if (result==BARE_OK) result=migrate_objects(app,db,
+        "SELECT id,avatar_key,avatar_storage,avatar_bytes,NULL FROM users "
+        "WHERE avatar_storage=1 AND avatar_key<>'' AND id>? ORDER BY id LIMIT 1",
+        "UPDATE users SET avatar_key=?,avatar_storage=2 WHERE id=? AND avatar_storage=? AND avatar_key IS ?",
+        &avatars);
+    if (result==BARE_OK) result=migrate_objects(app,db,
+        "SELECT id,icon_key,icon_storage,icon_bytes,NULL FROM workspaces "
+        "WHERE icon_storage=1 AND icon_key<>'' AND id>? ORDER BY id LIMIT 1",
+        "UPDATE workspaces SET icon_key=?,icon_storage=2 WHERE id=? AND icon_storage=? AND icon_key IS ?",
+        &icons);
     sqlite3_close(db);
     printf("Migrated %lld attachment(s) to S3.\n",attachments);
     printf("Migrated %lld avatar(s) to S3.\n",avatars);
+    printf("Migrated %lld workspace icon(s) to S3.\n",icons);
     return result;
 }

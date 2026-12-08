@@ -1,3 +1,9 @@
+## Write and share in conversations
+
+Choose **More message actions** to quote, pin, save, or follow a message. The composer shows an excerpt when you quote a message. Start a line with `> ` to format your own block quote, or choose **Block quote** in the formatting toolbar. Open **Pins** or **N pinned** in the conversation header to jump to pinned messages.
+
+Choose **Record voice message** or **Record video message** in the composer. Check the microphone level, choose an input device, and start recording. Review or retake the clip before sending. Clip uploads use the workspace’s [configured file storage](/docs/configure/#attachment-storage).
+
 ## Choose a home for each workspace
 
 The default installation has one local SQLite database. If one workspace needs its own region, backup schedule, or independent writer lock, move it to a separate Super Simple Chat process with its own SQLite file and media store. Run its HTTP, WebSocket, and background workers in that region. Use a separate HTTPS hostname and optionally share an OIDC sign-in provider. Each workspace has one writable home. Sessions, activity, and organization analytics are local to each instance.

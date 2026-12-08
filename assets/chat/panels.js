@@ -1,9 +1,9 @@
-import { configurePush, localDateTime } from "/assets/chat/account.js?v=2";
+import { configurePush, localDateTime, preparePush } from "/assets/chat/account.js?v=3";
 
 export function createPanels(ui) {
   const {
     $, api, fragment, template, toast, popup, openDialog, bindForm, confirmAction,
-    showPanel, selectChannel, switchWorkspace, refresh, loadDetails,
+    showPanel, selectChannel, switchWorkspace, refresh, loadDetails, loadingPlaceholder, pageProgress, buttonPending,
     workspacePath, path, getState, getChannel, viewVersion, local, queued, queueKey, applyPreferences, setViewUrl, jumpToActivity, modalForm, fillProfileTime,
   } = ui;
   const panel = $("#panel-page");
@@ -22,6 +22,7 @@ export function createPanels(ui) {
     const current = new AbortController();
     pageRequest = current;
     const version = viewVersion();
+    const done = pageProgress("Loading view…");
     try {
       const content = await fragment(route, current.signal);
       if (current.signal.aborted || version !== viewVersion()) return false;
@@ -32,6 +33,8 @@ export function createPanels(ui) {
     } catch (reason) {
       if (current.signal.aborted || version !== viewVersion()) return false;
       throw reason;
+    } finally {
+      done();
     }
   }
 
@@ -40,6 +43,9 @@ export function createPanels(ui) {
     const current = new AbortController();
     dialogRequest = current;
     const version = viewVersion();
+    const pending = dialog.open ? document.activeElement?.closest("button") : null;
+    const done = dialog.open ? null : pageProgress("Loading…");
+    if (pending && !pending.disabled) buttonPending(pending, true);
     try {
       const content = await fragment(url(workspacePath() + "/dialogs/" + name, args), current.signal);
       if (current.signal.aborted || version !== viewVersion()) return;
@@ -49,6 +55,9 @@ export function createPanels(ui) {
     } catch (reason) {
       if (current.signal.aborted || version !== viewVersion()) return;
       throw reason;
+    } finally {
+      done?.();
+      if (pending?.getAttribute("aria-busy") === "true") buttonPending(pending, false);
     }
   }
 
@@ -75,6 +84,8 @@ export function createPanels(ui) {
       pending = request;
       prev.disabled = next.disabled = true;
       results.setAttribute("aria-busy", "true");
+      const clean = (!results.firstChild || $("[data-pending-placeholder]", results))
+        ? loadingPlaceholder(results, "Loading results…") : undefined;
       try {
         const params = { q: field.value.trim(), after: cursors[page] };
         if (root.dataset.target) params.target = root.dataset.target;
@@ -100,6 +111,7 @@ export function createPanels(ui) {
           prev.disabled = !index;
         }
       } finally {
+        clean?.();
         if (pending === request) results.removeAttribute("aria-busy");
       }
     }
@@ -286,10 +298,18 @@ export function createPanels(ui) {
       pending = current;
       const q = field.value.trim();
       if (!more) setViewUrl(false, { q });
-      const content = await fragment(insights("search", { q, before: more?.dataset.more || 0 }, base), current.signal);
-      if (current.signal.aborted || !results.isConnected || field.value.trim() !== q) return;
-      if (more) more.replaceWith(content);
-      else results.replaceChildren(content);
+      results.setAttribute("aria-busy", "true");
+      const clean = (!results.firstChild || $("[data-pending-placeholder]", results))
+        ? loadingPlaceholder(results, "Searching…") : undefined;
+      try {
+        const content = await fragment(insights("search", { q, before: more?.dataset.more || 0 }, base), current.signal);
+        if (current.signal.aborted || !results.isConnected || field.value.trim() !== q) return;
+        if (more) more.replaceWith(content);
+        else results.replaceChildren(content);
+      } finally {
+        clean?.();
+        if (pending === current) results.removeAttribute("aria-busy");
+      }
     }
     field.oninput = () => {
       pending?.abort();
@@ -313,10 +333,11 @@ export function createPanels(ui) {
   }
 
   async function activity(unread = false, options) {
-    if (!await page("activity", url("/activity", { unread: +unread }), { ...options, params: { unread: +unread } })) return;
+    const base = getState().workspace ? workspacePath() : "";
+    if (!await page("activity", url(base + "/activity", { unread: +unread }), { ...options, params: { unread: +unread } })) return;
     const version = viewVersion();
     const snooze = async (until) => {
-      getState().data.me = await api("/account/snooze", { until });
+      getState().data.me = await api(base + "/account/snooze", { until });
       await refresh();
       if (viewVersion() === version) await activity(unread, { history: false });
       toast(until ? "Notifications snoozed." : "Notifications resumed.");
@@ -485,10 +506,28 @@ export function createPanels(ui) {
   }
 
   async function preferences(tab = "profile", options) {
-    if (!await page("preferences", "/preferences/" + tab, { ...options, params: { tab } })) return;
+    const base = getState().workspace ? workspacePath() : "";
+    if (!await page("preferences", base + "/preferences/" + tab, { ...options, params: { tab } })) return;
     const version = viewVersion();
+    let pushDevice;
+    if (tab === "notifications") {
+      const notice = $("[data-push-status]", panel);
+      const enable = $('[data-push="on"]', panel), disable = $('[data-push="off"]', panel);
+      preparePush(api).then((device) => {
+        if (viewVersion() !== version) return;
+        pushDevice = device;
+        enable.disabled = !device.bytes;
+        disable.disabled = !device.subscription;
+        notice.textContent = device.bytes
+          ? (device.subscription ? "Push is enabled on this device." : "Push is available on this device.")
+          : "Web Push needs to be configured by your administrator.";
+      }).catch((reason) => {
+        if (viewVersion() === version) notice.textContent = reason.message;
+      });
+    }
     const send = async (which, payload) => {
-      const profile = await api("/account/" + which, payload);
+      const profile = await api(base + "/account/" + which, payload);
+      if (base !== (getState().workspace ? workspacePath() : "")) return;
       if (["show_display", "name", "display_name", "clock", "link_previews", "quick_reactions", "reaction_1", "reaction_2", "reaction_3"].some(
         (key) => getState().data.me[key] !== profile[key]))
         getState().timelineVersion = null;
@@ -507,7 +546,12 @@ export function createPanels(ui) {
         if (btn.dataset.statusEmoji) btn.form.elements.emoji.value = btn.dataset.statusEmoji;
         else if (btn.dataset.preferenceTab) await preferences(btn.dataset.preferenceTab);
         else if (btn.dataset.push) {
-          await configurePush(api, btn.dataset.push === "on");
+          if (!pushDevice) return;
+          await configurePush(api, btn.dataset.push === "on", pushDevice);
+          const disable = $('[data-push="off"]', panel), notice = $("[data-push-status]", panel);
+          if (disable) disable.disabled = !pushDevice.subscription;
+          if (notice) notice.textContent = pushDevice.subscription
+            ? "Push is enabled on this device." : "Push is disabled on this device.";
           toast(btn.dataset.push === "on" ? "Push enabled on this device." : "Push disabled on this device.");
         } else if ("clearStatus" in btn.dataset) await send("status", { emoji: "", status: "", until: 0 });
         else await send("avatar-remove", {});
@@ -609,24 +653,35 @@ export function createPanels(ui) {
     };
   }
 
-  function secret(title, message, label, value) {
+  function secret(title, message, label, value, link) {
     const content = template("secret"), button = $("[data-copy-secret]",content);
     const field = $("input",content), feedback = $(".form-error",content);
+    const fieldLabel = $("span",content);
     $("p", content).textContent = message;
-    $("span", content).textContent = label;
+    fieldLabel.textContent = label;
     field.value = value;
-    button.onclick = async () => {
+    const copy = async (target, text, labelNode) => {
       feedback.hidden = true;
       try {
-        await navigator.clipboard.writeText(value);
-        $("span",button).textContent = "Copied!";
-        $(".icon",button).classList.replace("i-link","i-check");
+        await navigator.clipboard.writeText(text);
+        labelNode.textContent = "Copied!";
+        $(".icon",target)?.classList.replace("i-link","i-check");
       } catch {
+        fieldLabel.textContent = text === link ? "Invitation link" : label;
+        field.value = text;
         field.select();
         feedback.textContent = "Copy the selected text with your keyboard or device menu.";
         feedback.hidden = false;
       }
     };
+    const primaryLabel = $("span",button);
+    button.onclick = () => copy(button, value, primaryLabel);
+    if (link) {
+      const linkButton = $("[data-copy-secret-link]",content);
+      linkButton.hidden = false;
+      linkButton.onclick = () => copy(linkButton, link, linkButton);
+      primaryLabel.textContent = "Copy code";
+    }
     popup(title,content);
   }
 
@@ -687,16 +742,43 @@ export function createPanels(ui) {
     if (!await page("settings", insights("settings", { tab }, base), { ...options, params: { tab } })) return;
     const browsers = [...panel.querySelectorAll("[data-browser]")].map((el) => memberBrowser(el));
     const permissions = browsers[0];
+    const invites = async (inviteId = "") => dialogView("invite", inviteId ? { invitation: inviteId } : {}, async (fields) => {
+      const result = await write(inviteId ? "invite-edit" : "invite", {
+        invite_id: inviteId, email: fields.get("email"), role: fields.get("role"), channel: +fields.get("channel"),
+        send_mail: fields.has("send_mail"),
+      });
+      await browsers[1]?.load();
+      const link = new URL(result.url, location.href);
+      const description = result.mail_status === "sent" ? "The invitation was sent by email. You can also share it yourself." :
+        result.mail_status === "failed" ? "The email could not be sent. Copy the code or link to share the invitation." :
+        "Send this code or link to the teammate you invited. It expires in seven days.";
+      secret("Invitation ready", description, "Invitation code", link.searchParams.get("invite"), link.href);
+      return false;
+    });
     const actions = {
-      invite: () => dialogView("invite", {}, async (fields) => {
-        const result = await write("invite", {
-          email: fields.get("email"), role: fields.get("role"), channel: +fields.get("channel"),
+      invite: () => invites(),
+      "invite-edit": (_, target) => invites(target.dataset.invitation),
+      "invite-revoke": (_, target) => confirmAction("Revoke this invitation?",
+        "The invitation link stops working immediately. Existing members keep their access.", "Revoke invitation", async () => {
+          await write("invite-revoke", { invite_id: target.dataset.invitation });
+          await browsers[1]?.load();
+          toast("Invitation revoked.");
+        }),
+      "signup-policy": async () => {
+        const root = await dialogView("signup-policy", {}, async (fields) => {
+          await write("signup-policy", Object.fromEntries(fields));
+          await settings("people");
+          toast("Signup rules saved.");
         });
-        await settings("people");
-        secret("Invitation ready", "Send this link to the teammate you invited. It expires in seven days.",
-          "Invitation link", new URL(result.url, location.href).href);
-        return false;
-      }),
+        if (!root) return;
+        const mode = $("select[name=mode]", root);
+        mode.addEventListener("change", () => {
+          for (const fields of root.querySelectorAll("[data-signup-fields]"))
+            fields.hidden = fields.dataset.signupFields !== mode.value;
+        });
+      },
+      "signup-link": (_, target) => secret("Workspace signup", "Share this link with people covered by your signup rules.",
+        "Signup link", new URL(target.dataset.url, location.href).href),
       integration: () => dialogView("integration", {}, async (fields) => {
         const kind = fields.get("kind");
         const result = await write("integration", { kind, name: fields.get("name"),
@@ -714,6 +796,11 @@ export function createPanels(ui) {
       "integration-toggle": async (id, target) => {
         await write("integration-toggle", { id, enabled: target.dataset.enabled === "0" });
         await settings("apps");
+      },
+      "icon-remove": async () => {
+        await write("icon-remove", {});
+        await refresh();
+        if (base === workspacePath()) await settings("general", { history: false });
       },
       import: () => $("#slack-import", panel).click(),
     };
@@ -746,6 +833,15 @@ export function createPanels(ui) {
           await refresh();
         } catch (reason) { error(reason); }
         await permissions.load();
+      } else if (target.hasAttribute("data-workspace-icon-upload") && target.files[0]) {
+        const file = target.files[0];
+        target.disabled = true;
+        try {
+          await api(base + "/icon", file);
+          await refresh();
+          if (base === workspacePath()) await settings("general", { history: false });
+        } catch (reason) { error(reason); }
+        finally { target.disabled = false; target.value = ""; }
       } else if (target.id === "slack-import") {
         const file = target.files[0];
         if (!file) return;

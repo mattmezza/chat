@@ -146,8 +146,8 @@ void view_channel_resources(Buffer *b,const Context *c)
     }
     buf(b,"</div><button type=\"button\" data-do=\"channel-pins\" class=\"resource-button pins-button\">");
     view_icon(b,"pin");
-    buf(b,"<span>Pins</span>");
-    if (pins) buf(b,"<small>%lld</small>",pins);
+    if (pins) buf(b,"<span>%lld pinned</span>",pins);
+    else buf(b,"<span>Pins</span>");
     buf(b,"</button></div>");
     json_object_put(child_offsets);
     json_object_put(bookmarks);

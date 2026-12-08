@@ -238,6 +238,14 @@ def run(base, database):
     member.call(f"/w/{second}/state",code=403)
     second_key = next(work["url_key"] for work in owner.call("/state")["workspaces"] if work["id"] == second)
     member.call(f"/app/{second_key}/people",code=404)
+    owner.call(f"/w/{second}/account/appearance",{"theme":"dark","font":"geist","accent":"teal"})
+    assert owner.call(f"/w/{second}/state")["me"]["accent"]=="teal"
+    assert owner.call(endpoint+"/state")["me"]["accent"]=="workspace"
+    owner.call(f"/w/{second}/account/notifications",{"notify":"nothing","email_digest":False,"push":False,
+        "digest_time":"18:00","timezone":"Europe/Zurich","paused_until":0})
+    assert owner.call(f"/w/{second}/state")["me"]["digest_timezone"]=="Europe/Zurich"
+    assert not owner.call(endpoint+"/state")["me"]["notify"]
+    member.call(f"/w/{second}/account/appearance",{"theme":"dark","font":"geist"},code=403)
 
     with sqlite3.connect(database) as conn:
         conn.executemany("INSERT INTO channels(workspace_id,name,kind) VALUES(?,?,'public')",
@@ -383,6 +391,12 @@ def run(base, database):
     member.call("/account/detect-zone",{"timezone":"Europe/Zurich"})
     assert member.call("/state")["me"]["timezone"]=="America/New_York"
     png=b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6XBrXcAAAAASUVORK5CYII=")
+    member.call(endpoint+"/icon",png,mime="image/png",code=403)
+    owner.call(endpoint+"/icon",png,mime="image/png")
+    assert member.call(endpoint+"/icon")==png
+    assert f'{endpoint}/icon?v='.encode() in member.call(endpoint+"/state?fragment=1")
+    owner.settings(ws,"icon-remove",{})
+    member.call(endpoint+"/icon",code=404)
     member.call("/profile/avatar",png,mime="image/png")
     assert owner.call(f"/avatars/{mid}")==png
     member.call("/profile/avatar",b'<svg xmlns="http://www.w3.org/2000/svg"/>',mime="image/svg+xml",code=422)

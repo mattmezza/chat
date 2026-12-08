@@ -31,6 +31,12 @@ bool meeting_configure(app_state *app)
 {
     const char *control=getenv("CHAT_VIDEOCALLS_URL"), *key=getenv("CHAT_VIDEOCALLS_API_KEY");
     const char *signal=getenv("CHAT_VIDEOCALLS_SIGNAL_ORIGIN");
+    const char *recordings=getenv("CHAT_CALL_RECORDINGS");
+    if (recordings && *recordings && strcmp(recordings,"0") && strcmp(recordings,"1")) {
+        fputs("Set SSC_CALL_RECORDINGS to 0 or 1.\n",stderr);
+        return false;
+    }
+    app->call_recordings=recordings && !strcmp(recordings,"1");
     if ((!control || !*control) && (!key || !*key) && (!signal || !*signal)) return true;
     if (!control || !key || !signal || !origin_valid(control,"https://","http://") ||
         !origin_valid(signal,"wss://","ws://") || strlen(key)<32 || strlen(key)>256 ||
@@ -141,14 +147,35 @@ static void close_local(sqlite3 *db, const char *room, bool closed)
     run_sql(db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND left_at IS NULL","s",room);
 }
 
+static bool publish_call(Context *c, const char *room)
+{
+    if (!run_sql(c->db,"BEGIN IMMEDIATE","")) return false;
+    bool published=number(c->db,"SELECT 1 FROM rooms WHERE id=? AND ready=1 AND message_id IS NOT NULL","s",room);
+    if (!published && run_sql(c->db,
+        "INSERT INTO messages(channel_id,user_id,body,source_body,system_event) "
+        "SELECT r.channel_id,r.host,CASE r.mode WHEN 'voice' THEN 'Voice call started' ELSE 'Video call started' END,"
+        "'','call_started' FROM rooms r JOIN channels ch ON ch.id=r.channel_id "
+        "JOIN members m ON m.workspace_id=ch.workspace_id AND m.user_id=? "
+        "JOIN channel_members cm ON cm.channel_id=ch.id AND cm.user_id=m.user_id "
+        "WHERE r.id=? AND r.ended IS NULL AND r.message_id IS NULL AND ch.archived IS NULL",
+        "is",c->actor->id,room) && sqlite3_changes(c->db)) {
+        Id message=sqlite3_last_insert_rowid(c->db);
+        published=run_sql(c->db,"UPDATE rooms SET ready=1,message_id=? WHERE id=?","is",message,room);
+        if (published) audit(c->db,c->workspace,c->actor->id,"meeting.started",room);
+    }
+    if (published && run_sql(c->db,"COMMIT","")) return true;
+    run_sql(c->db,"ROLLBACK","");
+    return false;
+}
+
 static bare_response *start_call(Context *c, const app_state *app, Json *input)
 {
     const char *requested=!strcmp(str(input,"mode"),"voice") ? "voice" : "video";
     char room[33]="";
-    Json *current=rows(c->db,"SELECT id,ready FROM rooms WHERE channel_id=? AND ended IS NULL","i",c->channel);
+    Json *current=rows(c->db,"SELECT id,ready,message_id FROM rooms WHERE channel_id=? AND ended IS NULL","i",c->channel);
     Json *existing=json_object_array_get_idx(current,0);
     snprintf(room,sizeof(room),"%s",str(existing,"id"));
-    bool ready=val(existing,"ready"), reserved=*room;
+    bool ready=val(existing,"ready"), has_message=val(existing,"message_id"), reserved=*room;
     json_object_put(current);
     if (!reserved) {
         reserved=random_hex(room,16) && run_sql(c->db,
@@ -166,12 +193,9 @@ static bare_response *start_call(Context *c, const app_state *app, Json *input)
         json_object_put(create);
         if (!complete(result))
             return problem(c->req,503,"The call service could not reserve a room. Try again shortly.");
-        if (!run_sql(c->db,"UPDATE rooms SET ready=1 WHERE id=? AND ready=0 AND ended IS NULL "
-                     "AND EXISTS(SELECT 1 FROM channels WHERE id=rooms.channel_id AND archived IS NULL)","s",room))
-            return problem(c->req,503,"Could not publish the call. Try again.");
-        if (sqlite3_changes(c->db))
-            audit(c->db,c->workspace,c->actor->id,"meeting.started",room);
     }
+    if (!has_message && !publish_call(c,room))
+        return problem(c->req,503,"Could not publish the call. Try again.");
     if (!number(c->db,"SELECT 1 FROM rooms WHERE id=? AND ready=1 AND ended IS NULL","s",room))
         return problem(c->req,409,"This call has ended.");
     Json *out=json_object_new_object();
@@ -229,7 +253,8 @@ static bare_response *call_events(Context *c, const char *room)
 {
     Json *out=json_object_new_object();
     add(out,"people",rows(c->db,"SELECT p.peer,u.id," CHAT_USER_NAME("u","?2") " name,u.initials,u.color,"
-        "u.id avatar_user,u.avatar_version,p.recording FROM participants p JOIN users u ON u.id=p.user_id "
+        "u.id avatar_user,u.avatar_version,coalesce(r.recording_by=u.id AND r.recording_until>unixepoch(),0) recording "
+        "FROM participants p JOIN users u ON u.id=p.user_id JOIN rooms r ON r.id=p.room_id "
         "WHERE p.room_id=?1 AND p.left_at IS NULL ORDER BY p.joined LIMIT 24",
         "si",room,(Id)prefers_display_names(c)));
     add(out,"events",rows(c->db,"SELECT id,kind,sender,payload FROM signals WHERE room_id=? AND id>? ORDER BY id LIMIT 200",
@@ -245,9 +270,8 @@ static bare_response *post_event(Context *c, const char *room, Json *input)
     snprintf(peer,sizeof(peer),"u%lld",c->actor->id);
     const char *screen=str(data,"screen");
     Json *points=item(data,"points");
-    bool stroke=!strcmp(kind,"stroke"), clear_event=!strcmp(kind,"clear"), recording=!strcmp(kind,"recording");
-    bool valid=recording ? json_object_is_type(item(data,"active"),json_type_boolean) :
-        (stroke || clear_event) && screen[0]=='u' && integer(screen+1) &&
+    bool stroke=!strcmp(kind,"stroke"), clear_event=!strcmp(kind,"clear");
+    bool valid=(stroke || clear_event) && screen[0]=='u' && integer(screen+1) &&
         number(c->db,"SELECT 1 FROM participants WHERE room_id=? AND peer=? AND left_at IS NULL","ss",room,screen);
     if (stroke) {
         valid=valid && json_object_is_type(points,json_type_array) && json_object_array_length(points)==4;
@@ -262,12 +286,60 @@ static bare_response *post_event(Context *c, const char *room, Json *input)
     if (!valid || !encoded || strlen(encoded)>240) return problem(c->req,422,"Invalid call event.");
     if (number(c->db,"SELECT count(*) FROM signals WHERE room_id=? AND sender=? AND created>=unixepoch()-1","ss",room,peer)>=80)
         return problem(c->req,429,"Too many call events.");
-    if ((recording && !run_sql(c->db,"UPDATE participants SET recording=? WHERE room_id=? AND peer=?",
-                               "iss",(Id)flag(data,"active"),room,peer)) ||
-        !run_sql(c->db,"INSERT INTO signals(room_id,sender,target,kind,payload) VALUES(?,?,'*',?,?)",
+    if (!run_sql(c->db,"INSERT INTO signals(room_id,sender,target,kind,payload) VALUES(?,?,'*',?,?)",
                  "ssss",room,peer,kind,encoded) || !run_sql(c->db,"COMMIT",""))
         return problem(c->req,503,"Could not save the call event.");
     return ok(c->req);
+}
+
+bool meeting_recordings_enabled(const app_state *app)
+{
+    return app->call_control && app->call_recordings && app->storage==2;
+}
+
+bool meeting_recording_ticket(const Context *c, const char *room, Id thread, const char *ticket)
+{
+    return thread && room_id(room) && room_id(ticket) &&
+        number(c->db,"SELECT 1 FROM rooms WHERE id=? AND channel_id=? AND message_id=? AND recording_by=? "
+                     "AND recording_ticket=? AND recording_until>unixepoch()",
+               "siiis",room,c->channel,thread,c->actor->id,ticket);
+}
+
+static bool recording_signal(sqlite3 *db, const char *room, Id user)
+{
+    return run_sql(db,"INSERT INTO signals(room_id,sender,target,kind,payload) VALUES(?,printf('u%lld',?),'*','recording','{}')",
+                   "si",room,user);
+}
+
+static bool release_recording(const Context *c, const char *room, const char *ticket)
+{
+    return run_sql(c->db,"UPDATE rooms SET recording_by=NULL,recording_ticket=NULL,recording_until=0 "
+                         "WHERE id=? AND channel_id=? AND recording_by=? AND recording_ticket=?",
+                   "siis",room,c->channel,c->actor->id,ticket) &&
+           (!sqlite3_changes(c->db) || recording_signal(c->db,room,c->actor->id));
+}
+
+bool meeting_recording_saved(const Context *c, const char *room, Id message, const char *ticket)
+{
+    return run_sql(c->db,"UPDATE messages SET system_event='call_recording' WHERE id=?","i",message) &&
+           release_recording(c,room,ticket);
+}
+
+static bare_response *claim_recording(Context *c, const char *room)
+{
+    char ticket[33];
+    if (!random_hex(ticket,16) || !run_sql(c->db,
+        "UPDATE rooms SET recording_by=?,recording_ticket=?,recording_until=unixepoch()+720 "
+        "WHERE id=? AND message_id IS NOT NULL AND recording_until<=unixepoch()",
+        "iss",c->actor->id,ticket,room))
+        return problem(c->req,503,"Could not reserve the recording. Try again.");
+    if (!sqlite3_changes(c->db))
+        return problem(c->req,409,"Another recording is already in progress or being uploaded.");
+    if (!recording_signal(c->db,room,c->actor->id) || !run_sql(c->db,"COMMIT",""))
+        return problem(c->req,503,"Could not reserve the recording. Try again.");
+    Json *out=json_object_new_object();
+    add_text(out,"ticket",ticket);
+    return reply(c->req,out,200);
 }
 
 bare_response *room_action(bare_request *r)
@@ -276,8 +348,10 @@ bare_response *room_action(bare_request *r)
     const char *action=param(r,"action");
     bool read=bare_request_method(r)==BARE_GET;
     bool start=!read && !strcmp(action,"start"), event=!read && !strcmp(action,"event");
+    bool record=!read && !strcmp(action,"record"), release=!read && !strcmp(action,"record-release");
+    bool leave=!read && !strcmp(action,"leave");
     Context c;
-    if (!context_open(&c,r,start || event)) return problem(r,404,"Meeting unavailable.");
+    if (!context_open(&c,r,start || event || record || release || leave)) return problem(r,404,"Meeting unavailable.");
     bare_response *response;
     Json *input=read ? NULL : read_json(bare_request_body(r));
     const char *room=read ? query(r,"room") : str(input,"room");
@@ -291,8 +365,11 @@ bare_response *room_action(bare_request *r)
         response=start_call(&c,app,input);
     else if (!room_id(room))
         response=problem(r,422,"A valid call ID is required.");
+    else if (release)
+        response=room_id(str(input,"ticket")) && release_recording(&c,room,str(input,"ticket")) &&
+                 run_sql(c.db,"COMMIT","") ? ok(r) : problem(r,422,"Could not release the recording.");
     else {
-        Json *records=rows(c.db,"SELECT mode,host FROM rooms WHERE id=? AND channel_id=? AND ended IS NULL AND ready=1",
+        Json *records=rows(c.db,"SELECT mode,host,message_id FROM rooms WHERE id=? AND channel_id=? AND ended IS NULL AND ready=1",
                            "si",room,c.channel);
         Json *record=json_object_array_get_idx(records,0);
         bool moderate=val(record,"host")==c.actor->id || channel_manage(&c);
@@ -301,7 +378,9 @@ bare_response *room_action(bare_request *r)
         else if (read && !strcmp(action,"info")) {
             Json *info=json_object_new_object();
             add_text(info,"mode",str(record,"mode"));
+            add_int(info,"thread",val(record,"message_id"));
             add(info,"can_end",json_object_new_boolean(moderate));
+            add(info,"recordings",json_object_new_boolean(meeting_recordings_enabled(app) && val(record,"message_id")));
             response=reply(r,info,200);
         } else if (!read && !strcmp(action,"join"))
             response=admit(&c,app,room,str(record,"mode"),moderate);
@@ -325,6 +404,13 @@ bare_response *room_action(bare_request *r)
             response=problem(r,403,"Join the call before using its controls.");
         else if (read && !strcmp(action,"events")) response=call_events(&c,room);
         else if (event) response=post_event(&c,room,input);
+        else if (record) response=meeting_recordings_enabled(app) ? claim_recording(&c,room) :
+            problem(r,403,"Call recording is disabled on this server.");
+        else if (leave) response=run_sql(c.db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND user_id=?",
+                                "si",room,c.actor->id) &&
+            run_sql(c.db,"UPDATE rooms SET occupied_at=min(occupied_at,unixepoch()-67) WHERE id=? AND NOT EXISTS"
+                         "(SELECT 1 FROM participants WHERE room_id=? AND left_at IS NULL)","ss",room,room) &&
+            run_sql(c.db,"COMMIT","") ? ok(r) : problem(r,503,"Could not update call presence.");
         else response=problem(r,404,"Call action unavailable.");
         json_object_put(records);
     }
@@ -336,6 +422,15 @@ bare_response *room_action(bare_request *r)
 static void meeting_reconcile(const app_state *app, sqlite3 *db)
 {
     if (!app->call_control) return;
+    if (number(db,"SELECT 1 FROM rooms WHERE recording_ticket IS NOT NULL AND recording_until<=unixepoch() LIMIT 1","") &&
+        run_sql(db,"BEGIN IMMEDIATE","")) {
+        bool expired=run_sql(db,"INSERT INTO signals(room_id,sender,target,kind,payload) "
+            "SELECT id,printf('u%lld',recording_by),'*','recording','{}' FROM rooms "
+            "WHERE recording_ticket IS NOT NULL AND recording_until<=unixepoch() AND ended IS NULL","") &&
+            run_sql(db,"UPDATE rooms SET recording_by=NULL,recording_ticket=NULL,recording_until=0 "
+                       "WHERE recording_ticket IS NOT NULL AND recording_until<=unixepoch()","");
+        if (!expired || !run_sql(db,"COMMIT","")) run_sql(db,"ROLLBACK","");
+    }
     Json *closures=rows(db,"SELECT id FROM meeting_remote_closures WHERE checked<=unixepoch()-8 ORDER BY checked,id LIMIT 1","");
     const char *deleted=str(json_object_array_get_idx(closures,0),"id");
     if (*deleted) {

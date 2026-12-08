@@ -77,16 +77,19 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
 {
     if (!env("CHAT_SMTP_URL") || !env("CHAT_MAIL_FROM")) return;
     if (!run_sql(db,"BEGIN IMMEDIATE","")) return;
-    Json *targets=rows(db,"SELECT user_id,failures FROM digest_due WHERE due<=? ORDER BY due,user_id LIMIT 4","i",now);
-    for (size_t i=0;i<json_object_array_length(targets);i++)
-        run_sql(db,"UPDATE digest_due SET due=? WHERE user_id=?","ii",now+120,
-            val(json_object_array_get_idx(targets,i),"user_id"));
+    Json *targets=rows(db,"SELECT workspace_id,user_id,failures FROM digest_due WHERE due<=? "
+        "ORDER BY due,workspace_id,user_id LIMIT 4","i",now);
+    for (size_t i=0;i<json_object_array_length(targets);i++) {
+        Json *row=json_object_array_get_idx(targets,i);
+        run_sql(db,"UPDATE digest_due SET due=? WHERE workspace_id=? AND user_id=?","iii",
+            now+120,val(row,"workspace_id"),val(row,"user_id"));
+    }
     if (!run_sql(db,"COMMIT","")) { json_object_put(targets); return; }
     for (size_t i=0;i<json_object_array_length(targets);i++) {
         Json *row=json_object_array_get_idx(targets,i);
-        Id user=val(row,"user_id"), failures=val(row,"failures");
-        Json *p=account_profile(db,user);
-        Json *unread=activity_rows(db,user,0,0,true,101);
+        Id user=val(row,"user_id"), scope=val(row,"workspace_id"), failures=val(row,"failures");
+        Json *p=account_profile(db,user,scope);
+        Json *unread=activity_rows(db,user,scope,0,0,true,101);
         Id count=0;
         char workspace[11]="";
         bool all=!strcmp(str(p,"notify"),"all");
@@ -98,25 +101,26 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
         }
         json_object_put(unread);
         if (!p || (item(p,"email_digest") && !flag(p,"email_digest")) || !strcmp(str(p,"notify"),"nothing")) {
-            run_sql(db,"DELETE FROM digest_due WHERE user_id=?","i",user);
+            run_sql(db,"DELETE FROM digest_due WHERE workspace_id=? AND user_id=? AND due=?","iii",scope,user,now+120);
         } else if (!count) {
-            Id mark=number(db,"SELECT coalesce(max(id),0) FROM activity WHERE user_id=?","i",user);
-            bool remaining=activity_count(db,user)>0;
-            if (remaining) run_sql(db,"UPDATE digest_due SET due=? WHERE user_id=?","ii",now+3600,user);
-            else run_sql(db,"DELETE FROM digest_due WHERE user_id=?1 AND NOT EXISTS(SELECT 1 FROM activity "
-                "WHERE user_id=?1 AND id>?2 AND read_at IS NULL)","ii",user,mark);
+            run_sql(db,"DELETE FROM digest_due WHERE workspace_id=?1 AND user_id=?2 AND due=?3 AND NOT EXISTS("
+                "SELECT 1 FROM activity a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id "
+                "WHERE c.workspace_id=?1 AND a.user_id=?2 AND a.read_at IS NULL AND (a.reason>1 OR ?4))",
+                "iiii",scope,user,now+120,(Id)all);
+            run_sql(db,"UPDATE digest_due SET due=? WHERE workspace_id=? AND user_id=? AND due=?","iiii",
+                now+3600,scope,user,now+120);
         } else {
-            const char *clock=str(p,"digest_time"), *zone=str(p,"timezone");
+            const char *clock=str(p,"digest_time"), *zone=str(p,"digest_timezone");
             int minute=strlen(clock)==5 ? 60*atoi(clock)+atoi(clock+3) : 540;
             char today[16]="";
             bool elapsed=false;
             Id next=digest_slot(zone,now,minute,today,&elapsed);
             Id paused=val(p,"snoozed_until");
             bool due=elapsed && paused<=now && !number(db,
-                "SELECT 1 FROM user_preferences WHERE user_id=? AND digest_day=?","is",user,today);
+                "SELECT 1 FROM user_preferences WHERE workspace_id=? AND user_id=? AND digest_day=?","iis",scope,user,today);
             if (due && digest_render_send(app,p,count,workspace)) {
-                run_sql(db,"INSERT INTO user_preferences(user_id,digest_day) VALUES(?,?) "
-                    "ON CONFLICT(user_id) DO UPDATE SET digest_day=excluded.digest_day","is",user,today);
+                run_sql(db,"INSERT INTO user_preferences(workspace_id,user_id,digest_day) VALUES(?,?,?) "
+                    "ON CONFLICT(workspace_id,user_id) DO UPDATE SET digest_day=excluded.digest_day","iis",scope,user,today);
                 failures=0;
             } else if (due) {
                 ++failures;
@@ -126,7 +130,8 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
             } else if (paused>now && paused<next) {
                 next=paused;
             }
-            run_sql(db,"UPDATE digest_due SET due=?,failures=? WHERE user_id=?","iii",next,failures,user);
+            run_sql(db,"UPDATE digest_due SET due=?,failures=? WHERE workspace_id=? AND user_id=? AND due=?",
+                "iiiii",next,failures,scope,user,now+120);
         }
         json_object_put(p);
     }
@@ -136,12 +141,11 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
 static void dispatch_push(sqlite3 *db, Id now)
 {
     if (!push_configured() || !run_sql(db,"BEGIN IMMEDIATE","")) return;
-    Json *targets=rows(db,"SELECT s.*,coalesce(p.show_preview,0) preview,coalesce(p.notify,'mentions') notify "
-        "FROM push_subscriptions s JOIN users u ON u.id=s.user_id LEFT JOIN user_preferences p ON p.user_id=s.user_id "
-        "WHERE s.next_attempt<=?1 AND coalesce(p.push,1)=1 AND coalesce(p.notify,'mentions')<>'nothing' "
-        "AND coalesce(p.paused_until,0)<=?1 AND (u.status_snooze=0 OR coalesce(u.status_until,0)<=?1) "
-        "AND EXISTS(SELECT 1 FROM activity a WHERE a.user_id=s.user_id "
-        "AND a.read_at IS NULL AND a.id>s.last_activity AND a.created<=?1-15 AND a.created>?1-86400) "
+    Json *targets=rows(db,"SELECT s.* FROM push_subscriptions s JOIN users u ON u.id=s.user_id "
+        "WHERE s.next_attempt<=?1 AND (u.status_snooze=0 OR coalesce(u.status_until,0)<=?1) "
+        "AND EXISTS(SELECT 1 FROM activity a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id "
+        "LEFT JOIN user_preferences p ON p.workspace_id=c.workspace_id AND p.user_id=s.user_id "
+        "WHERE a.user_id=s.user_id AND a.read_at IS NULL AND a.id>s.last_activity AND " CHAT_PUSH_ACTIVITY_ALLOWED("?1") ") "
         "ORDER BY s.next_attempt,s.id LIMIT 6","i",now);
     for (size_t i=0;i<json_object_array_length(targets);i++)
         run_sql(db,"UPDATE push_subscriptions SET next_attempt=? WHERE id=?","ii",now+120,
@@ -150,25 +154,19 @@ static void dispatch_push(sqlite3 *db, Id now)
     for (size_t i=0;i<json_object_array_length(targets);i++) {
         Json *target=json_object_array_get_idx(targets,i);
         Id id=val(target,"id"), user=val(target,"user_id"), cursor=val(target,"last_activity");
-        Json *list=activity_rows(db,user,0,cursor,true,101), *recent=NULL;
-        Id count=0, highest=cursor;
-        for (size_t j=0;j<json_object_array_length(list);j++) {
-            Json *row=json_object_array_get_idx(list,j);
-            if (val(row,"id")>highest) highest=val(row,"id");
-            if (val(row,"created")<now-86400 ||
-                (val(row,"reason")==1 && strcmp(str(target,"notify"),"all"))) continue;
-            if (!recent) recent=row;
-            count++;
-        }
+        Json *list=push_activity_rows(db,user,cursor,now);
+        Id count=(Id)json_object_array_length(list), highest=cursor;
+        Json *recent=json_object_array_get_idx(list,0);
         int status=204;
         if (count) {
+            highest=val(recent,"id");
             Json *payload=json_object_new_object();
             char summary[120];
             if (count==1) snprintf(summary,sizeof(summary),"You have new activity in Super Simple Chat");
             else snprintf(summary,sizeof(summary),"You have %lld%s new updates",count,count==101?"+":"");
             add_text(payload,"title","Super Simple Chat");
             add_text(payload,"workspace",str(recent,"workspace_key"));
-            add_text(payload,"body",count==1 && flag(target,"preview") && *str(recent,"preview") ? str(recent,"preview") : summary);
+            add_text(payload,"body",count==1 && flag(recent,"show_preview") && *str(recent,"preview") ? str(recent,"preview") : summary);
             add_int(payload,"count",activity_count(db,user));
             const char *text=json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN);
             if (strlen(text)>1400) {

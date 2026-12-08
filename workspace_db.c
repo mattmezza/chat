@@ -17,13 +17,13 @@ static bool key_valid(const char *key)
 static bool snapshot_schema_supported(sqlite3 *db)
 {
     static const char *const tables[]={
-        "activity", "audit", "bare_jobs", "bare_migrations", "bare_schedules", "blob_gc", "bot_channels",
+        "account_mail_requests", "account_tokens", "activity", "audit", "bare_jobs", "bare_migrations", "bare_schedules", "blob_gc", "bot_channels",
         "bots", "channel_bookmarks", "channel_members", "channel_reads", "channels", "deliveries", "digest_due",
         "files", "group_channels", "group_members", "hidden_dms", "hook_receipts", "integrations", "invitations",
         "link_cards", "link_gc", "live_user_versions", "live_workspace_versions", "meeting_remote_closures", "members", "message_links",
         "message_search", "messages", "organizations", "participants", "pinned_messages", "push_subscriptions",
         "reactions", "rooms", "saved", "scheduled_messages", "section_channels", "sections", "sessions",
-        "sidebar_orders", "sign_in_limits", "signals", "slash_commands", "slash_responses", "thread_followers",
+        "sidebar_orders", "sign_in_limits", "signals", "signup_emails", "signup_rules", "slash_commands", "slash_responses", "thread_followers",
         "user_groups", "user_preferences", "users", "workspace_placement", "workspaces", NULL,
     };
     sqlite3_stmt *s=sql(db,"SELECT name FROM pragma_table_list WHERE schema='main' AND "
@@ -86,6 +86,13 @@ static bool prune_scheduled_jobs(sqlite3 *db)
                    "(s.generation=1 AND bare_jobs.payload=printf('%lld',s.id))))","");
 }
 
+static bool prune_digest_jobs(sqlite3 *db)
+{
+    return run_sql(db,"DELETE FROM digest_due WHERE NOT EXISTS (SELECT 1 FROM activity a "
+        "JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id "
+        "WHERE a.user_id=digest_due.user_id AND c.workspace_id=digest_due.workspace_id AND a.read_at IS NULL)","");
+}
+
 static bool scope_snapshot(sqlite3 *db, Id workspace)
 {
     if (sqlite3_exec(db,"PRAGMA secure_delete=ON",NULL,NULL,NULL)!=SQLITE_OK ||
@@ -95,9 +102,10 @@ static bool scope_snapshot(sqlite3 *db, Id workspace)
         run_sql(db,"CREATE TEMP TABLE active_accounts(id INTEGER PRIMARY KEY)","") &&
         run_sql(db,"INSERT INTO active_accounts SELECT user_id FROM members UNION SELECT user_id FROM bots","") &&
         run_sql(db,"DELETE FROM sessions","") && run_sql(db,"DELETE FROM sign_in_limits","") &&
+        run_sql(db,"DELETE FROM account_tokens","") && run_sql(db,"DELETE FROM account_mail_requests","") &&
         run_sql(db,"DELETE FROM push_subscriptions","") && run_sql(db,"DELETE FROM slash_responses","") &&
         run_sql(db,"DELETE FROM activity WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
-        run_sql(db,"DELETE FROM digest_due WHERE user_id NOT IN (SELECT user_id FROM activity WHERE read_at IS NULL)","") &&
+        prune_digest_jobs(db) &&
         run_sql(db,"DELETE FROM saved WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
         run_sql(db,"DELETE FROM user_preferences WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
         run_sql(db,"DELETE FROM live_user_versions","") &&
@@ -112,7 +120,8 @@ static bool scope_snapshot(sqlite3 *db, Id workspace)
         run_sql(db,"DELETE FROM meeting_remote_closures","") &&
         run_sql(db,"DELETE FROM signals","") &&
         run_sql(db,"UPDATE participants SET left_at=unixepoch() WHERE left_at IS NULL","") &&
-        run_sql(db,"UPDATE rooms SET ended=coalesce(ended,unixepoch()),remote_closed=1","") &&
+        run_sql(db,"UPDATE rooms SET ended=coalesce(ended,unixepoch()),remote_closed=1,"
+            "recording_by=NULL,recording_ticket=NULL,recording_until=0","") &&
         run_sql(db,"CREATE TEMP TABLE retained_authors(id INTEGER PRIMARY KEY)","") &&
         keep_referenced_authors(db) &&
         run_sql(db,"DELETE FROM users WHERE id NOT IN (SELECT id FROM active_accounts UNION SELECT id FROM retained_authors)","") &&
@@ -140,7 +149,7 @@ static bool scope_remainder(sqlite3 *db, Id workspace)
         run_sql(db,"DELETE FROM workspaces WHERE id=?","i",workspace) &&
         run_sql(db,"DELETE FROM organizations WHERE id NOT IN (SELECT org_id FROM workspaces)","") &&
         prune_scheduled_jobs(db) &&
-        run_sql(db,"DELETE FROM digest_due WHERE user_id NOT IN (SELECT user_id FROM activity WHERE read_at IS NULL)","") &&
+        prune_digest_jobs(db) &&
         run_sql(db,"DELETE FROM link_cards WHERE NOT EXISTS (SELECT 1 FROM message_links WHERE link_id=link_cards.id) "
                    "AND NOT EXISTS (SELECT 1 FROM channel_bookmarks WHERE link_id=link_cards.id)","") &&
         run_sql(db,"DELETE FROM blob_gc","") &&
@@ -217,6 +226,7 @@ bare_status workspace_db_objects(const app_state *app)
     if (!db) return BARE_IO;
     sqlite3_stmt *s=sql(db,"SELECT storage,object_key,size FROM files WHERE storage IN (1,2) "
         "UNION SELECT avatar_storage,avatar_key,avatar_bytes FROM users WHERE avatar_key<>'' AND avatar_storage IN (1,2) "
+        "UNION SELECT icon_storage,icon_key,icon_bytes FROM workspaces WHERE icon_key<>'' AND icon_storage IN (1,2) "
         "ORDER BY 1,2", "");
     int rc=SQLITE_ERROR;
     if (s) while ((rc=sqlite3_step(s))==SQLITE_ROW) {

@@ -1,0 +1,41 @@
+# Include only in the app's TLS server block. Replace the host, private app
+# address, and secret as needed. If the deployment has an operator-only gate,
+# apply its existing restrictions to the two public locations here too.
+location = /oauth2/auth {
+    internal;
+    proxy_pass http://127.0.0.1:4180;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host app.supersimple.chat;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Original-URI $request_uri;
+    proxy_set_header Authorization "";
+}
+
+location ^~ /oauth2/ {
+    access_log off;
+    proxy_pass http://127.0.0.1:4180;
+    proxy_set_header Host app.supersimple.chat;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Host app.supersimple.chat;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Uri $request_uri;
+    proxy_set_header Authorization "";
+}
+
+location = /auth/sso {
+    access_log off;
+    auth_request /oauth2/auth;
+    auth_request_set $ssc_subject $upstream_http_x_auth_request_user;
+    auth_request_set $ssc_email $upstream_http_x_auth_request_email;
+    auth_request_set $ssc_hosted_domain $upstream_http_x_auth_request_hosted_domain;
+    auth_request_set $ssc_email_verified $upstream_http_x_auth_request_email_verified;
+    proxy_pass http://10.231.77.2:8080;
+    proxy_set_header Host app.supersimple.chat;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Chat-Broker-Key "replace-with-the-same-secret-as-SSC_SSO_KEY";
+    proxy_set_header X-Chat-SSO-Subject $ssc_subject;
+    proxy_set_header X-Chat-SSO-Email $ssc_email;
+    proxy_set_header X-Chat-SSO-Hosted-Domain $ssc_hosted_domain;
+    proxy_set_header X-Chat-SSO-Email-Verified $ssc_email_verified;
+}

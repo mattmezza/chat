@@ -88,9 +88,10 @@ bare_response *member_list(bare_request *r)
     }
     Json *page;
     if (!strcmp(view, "invites")) {
-        page = rows(c.db, "SELECT rowid id,email,role,expires FROM invitations WHERE workspace_id=? AND "
-                          "expires>unixepoch() AND accepted IS NULL AND rowid>? AND "
-                          "(?='' OR instr(lower(email),lower(?))>0) ORDER BY rowid LIMIT 41",
+        page = rows(c.db, "SELECT i.rowid id,i.email,i.role,i.expires,i.invite_id,i.mail_status,c.name channel "
+                          "FROM invitations i LEFT JOIN channels c ON c.id=i.channel_id WHERE i.workspace_id=? AND "
+                          "i.expires>unixepoch() AND i.accepted IS NULL AND i.rowid>? AND "
+                          "(?='' OR instr(lower(i.email),lower(?))>0) ORDER BY i.rowid LIMIT 41",
                     "iiss", workspace, after, needle, needle);
     } else if (!strcmp(view, "group")) {
         page = rows(c.db, group_query, "iisi", workspace, after, needle, target);

@@ -16,11 +16,6 @@ static bool editable_role(const char *role)
 {
     return !strcmp(role, "admin") || !strcmp(role, "member") || !strcmp(role, "guest");
 }
-static bool invite_email(const char *s)
-{
-    const char *at = strchr(s, '@');
-    return name_ok(s, 254) && at && at != s && at[1] && !strchr(at + 1, '@') && !strpbrk(s, " \t");
-}
 static bool choice(const char *action, const char *a, const char *b)
 {
     return !strcmp(action, a) || !strcmp(action, b);
@@ -37,6 +32,63 @@ static bool channel_target(Context *c, Id channel)
     Id scope = 0;
     return channel_access(c->db, channel, c->actor->id, &scope, NULL) && scope == c->workspace &&
            number(c->db, "SELECT 1 FROM channels WHERE id=? AND kind<>'dm'", "i", channel);
+}
+
+static bool manage_invitation(Context *c, Json *p, Json *out, const char *action,
+                              bool *denied, char token[65], char invite_id[33])
+{
+    const char *role = str(p,"role"), *email = str(p,"email"), *existing = str(p,"invite_id");
+    Id channel=val(p,"channel");
+    bool create=!strcmp(action,"invite"), revoke=!strcmp(action,"invite-revoke"), owner=!strcmp(c->role,"owner");
+    *denied=!admin(c) || (!owner && !revoke && !strcmp(role,"admin"));
+    if (*denied) return false;
+    if (!create) {
+        Json *records=rows(c->db,"SELECT role FROM invitations WHERE workspace_id=? AND invite_id=? "
+            "AND accepted IS NULL AND expires>unixepoch()","is",c->workspace,existing);
+        Json *record=json_object_array_get_idx(records,0);
+        *denied=record && !owner && !strcmp(str(record,"role"),"admin");
+        bool available=record!=NULL;
+        json_object_put(records);
+        if (!available || *denied) return false;
+        if (revoke)
+            return run_sql(c->db,"DELETE FROM invitations WHERE workspace_id=? AND invite_id=?","is",c->workspace,existing);
+    }
+    if (!account_email(email) || !editable_role(role) || (!channel && !strcmp(role,"guest")) ||
+        (channel && (!channel_target(c,channel) || number(c->db,"SELECT archived FROM channels WHERE id=?","i",channel))))
+        return false;
+    char digest[65];
+    if (!random_hex(token,32) || !random_hex(invite_id,16)) return false;
+    sha(token,digest);
+    bool saved=create ?
+        run_sql(c->db,"INSERT INTO invitations(token,workspace_id,email,role,channel_id,expires,invite_id) "
+            "VALUES(?,?,?,?,nullif(?,0),unixepoch()+604800,?)","sissis",digest,c->workspace,email,role,channel,invite_id) :
+        run_sql(c->db,"UPDATE invitations SET token=?,email=?,role=?,channel_id=nullif(?,0),expires=unixepoch()+604800,"
+            "invite_id=?,mail_status='' WHERE workspace_id=? AND invite_id=?","sssisis",
+            digest,email,role,channel,invite_id,c->workspace,existing);
+    if (saved) {
+        char url[96];
+        snprintf(url,sizeof(url),"/login?invite=%s",token);
+        add_text(out,"url",url);
+    }
+    return saved;
+}
+
+static void deliver_invitation(bare_request *r, Id workspace, Id actor, Json *invitation, Json *out,
+                               const char *token, const char *invite_id)
+{
+    const app_state *app=bare_request_app_context(r);
+    sqlite3 *db=chat_db(app);
+    if (!db) { add_text(out,"mail_status","failed"); return; }
+    Json *details=rows(db,"SELECT w.name,w.color,u.name inviter FROM workspaces w JOIN users u ON u.id=? "
+        "JOIN invitations i ON i.workspace_id=w.id AND i.invite_id=? WHERE w.id=? AND i.accepted IS NULL",
+        "isi",actor,invite_id,workspace);
+    Json *row=json_object_array_get_idx(details,0);
+    const char *status=row && invitation_mail(app,str(invitation,"email"),str(row,"name"),str(row,"color"),
+        str(row,"inviter"),token) ? "sent" : "failed";
+    run_sql(db,"UPDATE invitations SET mail_status=? WHERE workspace_id=? AND invite_id=?","sis",status,workspace,invite_id);
+    add_text(out,"mail_status",status);
+    json_object_put(details);
+    sqlite3_close(db);
 }
 
 static bool open_dm(Context *c, Json *p, Id *id, bool *denied)
@@ -141,6 +193,7 @@ bare_response *workspace_action(bare_request *r)
     Id ws = c.workspace, actor = c.actor->id, id = val(p, "id"), user = val(p, "user"),
        channel = val(p, "channel");
     bool success = false, denied = false;
+    char invitation_token[65]="", invitation_id[33]="";
     if (!strcmp(action, "channel")) {
         const char *kind = flag(p, "private") ? "private" : "public";
         denied = is_guest(&c);
@@ -217,26 +270,11 @@ bare_response *workspace_action(bare_request *r)
         if (name_ok(name, 80))
             success = run_sql(c.db,"UPDATE users SET name=trim(?1),first_name=substr(trim(?1),1,instr(trim(?1)||' ',' ')-1),"
                 "last_name=trim(substr(trim(?1),instr(trim(?1)||' ',' ')+1)) WHERE id=?2","si",name,actor);
-    } else if (!strcmp(action, "invite")) {
-        denied = !admin(&c) || (!strcmp(role, "admin") && strcmp(c.role, "owner"));
-        const char *email = str(p, "email");
-        bool target = !channel || channel_target(&c, channel);
-        if (!denied && invite_email(email) && editable_role(role) && target &&
-            (strcmp(role, "guest") || channel)) {
-            char token[65], digest[65];
-            if (random_hex(token, 32)) {
-                sha(token, digest);
-                success = run_sql(c.db,
-                                  "INSERT INTO invitations(token,workspace_id,email,role,channel_id,expires) "
-                                  "VALUES(?,?,?,?,nullif(?,0),unixepoch()+604800)",
-                                  "sissi", digest, ws, email, role, channel);
-                if (success) {
-                    char link[96];
-                    snprintf(link, sizeof(link), "/login?invite=%s", token);
-                    add_text(out, "url", link);
-                }
-            }
-        }
+    } else if (choice(action,"invite","invite-edit") || !strcmp(action,"invite-revoke")) {
+        success=manage_invitation(&c,p,out,action,&denied,invitation_token,invitation_id);
+    } else if (!strcmp(action,"signup-policy")) {
+        denied=!admin(&c);
+        if (!denied) success=signup_policy_save(&c,str(p,"mode"),str(p,"domain"),str(p,"emails"));
     } else if (choice(action, "role", "remove")) {
         Id target = member(&c, user);
         Id owner =
@@ -316,6 +354,11 @@ bare_response *workspace_action(bare_request *r)
         denied = !admin(&c);
         if (!denied && valid_palette(color) && name_ok(name, 80))
             success = run_sql(c.db, "UPDATE workspaces SET name=?,color=? WHERE id=?", "ssi", name, color, ws);
+    } else if (!strcmp(action, "icon-remove")) {
+        denied = !admin(&c);
+        if (!denied)
+            success = run_sql(c.db,"UPDATE workspaces SET icon_key='',icon_storage=0,icon_mime='',icon_bytes=0,icon_version=0 "
+                "WHERE id=?","i",ws);
     } else if (!strcmp(action, "workspace")) {
         const app_state *app=bare_request_app_context(r);
         denied = app->dedicated_workspace || strcmp(c.role, "owner") != 0;
@@ -386,9 +429,11 @@ bare_response *workspace_action(bare_request *r)
     }
     if (success && !strcmp(action, "retention"))
         retention(c.db, ws);
-    json_object_put(p);
     success = success && run_sql(c.db, "COMMIT", "");
     sqlite3_close(c.db);
+    if (success && *invitation_token && flag(p,"send_mail"))
+        deliver_invitation(r,ws,actor,p,out,invitation_token,invitation_id);
+    json_object_put(p);
     if (!success) {
         json_object_put(out);
         return problem(r, denied ? 403 : 422,
@@ -695,7 +740,7 @@ bare_response *insights(bare_request *r)
                  "WHERE a.workspace_id=?1 AND a.id<?2 ORDER BY a.id DESC LIMIT 60",
                  "iii",ws,before ? before : (Id)9223372036854775807LL,(Id)prefers_display_names(&c)));
     } else if (!strcmp(view, "settings") && permitted) {
-        add(out, "workspace", rows(c.db, "SELECT id,name,color,retention FROM workspaces WHERE id=?", "i", ws));
+        add(out, "workspace", rows(c.db, "SELECT id,name,color,retention,icon_version FROM workspaces WHERE id=?", "i", ws));
 #ifdef APP_HTML
         if (!fragment || !strcmp(query(r, "tab"), "apps"))
 #endif

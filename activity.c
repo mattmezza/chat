@@ -286,7 +286,7 @@ bool activity_message(sqlite3 *db, Id ws, Id message, bool edited)
         success=run_sql(db,"INSERT OR IGNORE INTO activity(user_id,message_id,reason) "
             "SELECT p.user_id,?1,1 FROM user_preferences p JOIN channel_members cm ON cm.user_id=p.user_id "
             "AND cm.channel_id=?2 JOIN members m ON m.user_id=p.user_id AND m.workspace_id=?3 "
-            "WHERE p.notify='all' AND p.user_id<>?4","iiii",message,channel,ws,actor);
+            "WHERE p.workspace_id=?3 AND p.notify='all' AND p.user_id<>?4","iiii",message,channel,ws,actor);
     success=success && mention_text(db,ws,channel,actor,message,body);
     free(body);
     return success;
@@ -296,34 +296,47 @@ static const char *const activity_join =
     " FROM activity a JOIN messages msg ON msg.id=a.message_id JOIN channels c ON c.id=msg.channel_id "
     "JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=a.user_id LEFT JOIN channel_members cm "
     "ON cm.channel_id=c.id AND cm.user_id=m.user_id LEFT JOIN users u ON u.id=msg.user_id "
+    "LEFT JOIN user_preferences p ON p.workspace_id=c.workspace_id AND p.user_id=a.user_id "
     "WHERE a.user_id=?1 AND " CHANNEL_READER("c");
 
-Json *activity_rows(sqlite3 *db, Id user, Id before, Id after, bool unread, Id limit)
+static Json *read_activity(sqlite3 *db, Id user, Id workspace, Id before, Id after, bool unread, Id limit, Id push_at)
 {
     Buffer sqlbuf={0};
     buf(&sqlbuf,"SELECT a.id,a.message_id,a.reason,a.created,a.read_at,c.workspace_id,c.id channel_id,"
         "coalesce(msg.thread_id,0) thread_id,coalesce(msg.original_author,"
-            CHAT_USER_NAME("u","(SELECT show_display FROM user_preferences WHERE user_id=?1)") ",'Super Simple Chat') author,"
+            CHAT_USER_NAME("u","p.show_display") ",'Super Simple Chat') author,"
         "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE '#'||c.name END conversation,"
         "(SELECT name FROM workspaces WHERE id=c.workspace_id) workspace,"
         "(SELECT url_key FROM workspaces WHERE id=c.workspace_id) workspace_key,c.kind,c.name slug,"
-        "substr(msg.body,1,240) preview,u.id avatar_user,u.avatar_version,u.color,u.initials,m.role viewer_role "
-        "%s AND a.id<?2 AND a.id>?3 AND (?4=0 OR a.read_at IS NULL) ORDER BY a.id DESC LIMIT ?5",
+        "substr(msg.body,1,240) preview,u.id avatar_user,u.avatar_version,u.color,u.initials,m.role viewer_role,"
+        "coalesce(p.show_display,0) show_display,coalesce(p.show_preview,0) show_preview "
+        "%s AND a.id<?2 AND a.id>?3 AND (?4=0 OR a.read_at IS NULL) AND (?6=0 OR c.workspace_id=?6) "
+        "AND (?7=0 OR (" CHAT_PUSH_ACTIVITY_ALLOWED("?7") ")) ORDER BY a.id DESC LIMIT ?5",
         activity_join);
     Json *result=sqlbuf.failed ? json_object_new_array() :
-        rows(db,sqlbuf.data,"iiiii",user,before>0 ? before : 9223372036854775807LL,after,(Id)unread,limit);
+        rows(db,sqlbuf.data,"iiiiiii",user,before>0 ? before : 9223372036854775807LL,after,(Id)unread,limit,workspace,push_at);
     clear(&sqlbuf);
     Actor actor={.id=user};
     Context c={.db=db,.actor=&actor};
-    bool prefer=prefers_display_names(&c);
     for (size_t i=0;i<json_object_array_length(result);i++) {
         Json *row=json_object_array_get_idx(result,i);
         c.workspace=val(row,"workspace_id");
         c.role=str(row,"viewer_role");
-        mention_text_preview(row,"preview",&c,prefer);
+        mention_text_preview(row,"preview",&c,flag(row,"show_display"));
+        json_object_object_del(row,"show_display");
         json_object_object_del(row,"viewer_role");
     }
     return result;
+}
+
+Json *activity_rows(sqlite3 *db, Id user, Id workspace, Id before, Id after, bool unread, Id limit)
+{
+    return read_activity(db,user,workspace,before,after,unread,limit,0);
+}
+
+Json *push_activity_rows(sqlite3 *db, Id user, Id after, Id now)
+{
+    return read_activity(db,user,0,0,after,true,101,now);
 }
 
 Id activity_count(sqlite3 *db, Id user)
@@ -353,9 +366,9 @@ bare_response *activity_feed(bare_request *r)
     if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
     bool unread=!strcmp(query(r,"unread"),"1");
     Id cursor=integer(query(r,"before"));
-    Json *list=activity_rows(c.db,c.actor->id,cursor,0,unread,41);
+    Json *list=activity_rows(c.db,c.actor->id,0,cursor,0,unread,41);
     bool fragment=!strcmp(query(r,"fragment"),"1");
-    Json *me=fragment && !cursor ? account_profile(c.db,c.actor->id) : NULL;
+    Json *me=fragment && !cursor ? account_profile(c.db,c.actor->id,preference_workspace(&c)) : NULL;
     sqlite3_close(c.db);
     if (!fragment) return reply(r,list,200);
     Buffer b={0};
@@ -541,8 +554,10 @@ bare_response *contact_profile(bare_request *r)
     Id id=integer(subject);
     const bool guest=!strcmp(c.role,"guest");
     Json *list=rows(c.db,"SELECT u.id,u.name,u.display_name,u.job_title,u.initials,u.color,u.avatar_version,"
-        "u.profile_key,u.pronouns,u.location,u.bio,u.timezone,u.presence,u.status_emoji,u.status_text,u.status_until,m.seen,m.role FROM users u "
-        "JOIN members m ON m.user_id=u.id WHERE m.workspace_id=?1 AND u.id=CASE WHEN ?2>0 THEN ?2 ELSE "
+        "u.profile_key,u.pronouns,u.location,u.bio,coalesce(nullif(p.timezone,''),u.timezone) timezone,"
+        "u.presence,u.status_emoji,u.status_text,u.status_until,m.seen,m.role FROM users u "
+        "JOIN members m ON m.user_id=u.id LEFT JOIN user_preferences p ON p.user_id=u.id AND p.workspace_id=m.workspace_id "
+        "WHERE m.workspace_id=?1 AND u.id=CASE WHEN ?2>0 THEN ?2 ELSE "
         "(SELECT id FROM users WHERE profile_key=?5 AND profile_key<>'') END AND " VISIBLE_CONTACT,
         "iiiis",c.workspace,id,(Id)guest,c.actor->id,subject);
     Json *person=view_row(list,0);
@@ -639,7 +654,7 @@ bare_response *contact_profile(bare_request *r)
     buf(&b,"<dl class=\"contact-details\">");
     profile_details(&b,person);
     buf(&b,"</dl></div><footer class=\"contact-actions\"><a class=\"contact-profile-link\" href=\"/app/%s/profile/%s\" "
-           "data-do=\"profile\" data-user=\"%lld\">View profile ",c.workspace_key,str(person,"profile_key"),id);
+           "data-do=\"profile\" data-user=\"%lld\"><span>View profile</span> ",c.workspace_key,str(person,"profile_key"),id);
     view_icon(&b,"arrow-right");
     buf(&b,"</a>");
     profile_actions(&b,self,direct,id);

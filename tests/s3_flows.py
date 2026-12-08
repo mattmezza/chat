@@ -79,49 +79,67 @@ def run(folder):
             owner.call(chat + "/media?name=old.webm", local, code=201, mime="audio/webm")
             user = owner.call("/state")["me"]["id"]
             owner.call("/profile/avatar", avatar, mime="image/png")
+            owner.call(f"/w/{ws}/icon", avatar, mime="image/png")
         env.update(CHAT_S3_ENDPOINT=endpoint, CHAT_S3_ACCESS_KEY=access, CHAT_S3_SECRET_KEY=secret,
                    CHAT_S3_CA_FILE=str(cert))
         subprocess.run([app, "storage-migrate"], check=True, env=env)
-        with running(env) as base:
-            owner = Client(base)
-            owner.call("/authenticate/login", {"email":"owner@example.test", "password":"chat-test-pwd"})
-            owner.session()
-            with sqlite3.connect(env["BARE_DB"]) as db:
-                key, backend = db.execute("SELECT avatar_key,avatar_storage FROM users WHERE id=?", (user,)).fetchone()
-            assert backend == 2 and subprocess.check_output(curl + [endpoint + "/" + key]) == avatar
-            assert owner.call(f"/avatars/{user}") == avatar
-            owner.call("/profile/avatar", avatar, mime="image/png")
-            with sqlite3.connect(env["BARE_DB"]) as db:
-                new_key, backend = db.execute("SELECT avatar_key,avatar_storage FROM users WHERE id=?", (user,)).fetchone()
-                assert db.execute("SELECT storage FROM blob_gc WHERE object_key=?", (key,)).fetchone() == (2,)
-            assert backend == 2 and new_key != key
-            assert subprocess.check_output(curl + [endpoint + "/" + new_key]) == avatar
-            post = chat + "/media?name=video.webm&nonce=retry-media"
-            message = owner.call(post, remote, code=201, mime="video/webm")
-            assert owner.call(post, remote, code=201, mime="video/webm") == message
-            with sqlite3.connect(env["BARE_DB"]) as db:
-                files = db.execute("SELECT id,object_key,storage,length(data) FROM files ORDER BY id").fetchall()
-            assert len(files) == 2 and all(row[2:] == (2, 0) for row in files)
-            for (file_id, blob, _, _), data in zip(files, (local, remote)):
-                assert subprocess.check_output(curl + [endpoint + "/" + blob]) == data
-                assert owner.call(f"/files/{file_id}", headers={"Range":"bytes=3-11"}, code=206) == data[3:12]
-                Client(base).call(f"/files/{file_id}", code=401)
-            with zipfile.ZipFile(io.BytesIO(owner.call(f"/w/{ws}/export"))) as export:
-                assert export.read(f"attachments/{files[0][0]}") == local
-                assert export.read(f"attachments/{files[1][0]}") == remote
-            owner.call(chat + "/messages/delete", {"id":message["id"]})
-            owner.call(f"/files/{files[1][0]}", code=404)
-            with sqlite3.connect(env["BARE_DB"]) as db:
-                assert db.execute("SELECT storage FROM blob_gc WHERE object_key=?", (files[1][1],)).fetchone() == (2,)
-                db.execute("UPDATE blob_gc SET ready=0")
-            for _ in range(8):
-                deleted = subprocess.run(curl + [endpoint + "/" + files[1][1]], capture_output=True)
-                if deleted.returncode == 22 and b"404" in deleted.stderr:
-                    break
-                time.sleep(1)
-            else:
-                raise RuntimeError("Deleted S3 object was never reclaimed")
-        print("S3 upload, retry deduplication, range playback, migration, export and deletion passed")
+        strict = dict(env, CHAT_S3_ONLY="1")
+        del strict["CHAT_BLOB_DIR"]
+        if subprocess.check_output(["stat","-f","-c","%T",app.parent],text=True).strip() != "tmpfs":
+            with TemporaryDirectory(prefix="ssc-disk-",dir=app.parent) as disk:
+                rejected = subprocess.run([app,"doctor"],env=dict(strict,CHAT_UPLOAD_DIR=disk),capture_output=True)
+                assert rejected.returncode != 0 and b"private tmpfs" in rejected.stderr, rejected.stderr
+        with TemporaryDirectory(prefix="ssc-s3-only-",dir="/dev/shm") as memory:
+            strict["CHAT_UPLOAD_DIR"] = memory
+            test_remote_storage(strict, endpoint, curl, ws, channel, chat, user, local, remote, avatar)
+            assert not list(Path(memory).iterdir())
+
+
+def test_remote_storage(env, endpoint, curl, ws, channel, chat, user, local, remote, avatar):
+    with running(env) as base:
+        owner = Client(base)
+        owner.call("/authenticate/login", {"email":"owner@example.test", "password":"chat-test-pwd"})
+        owner.session()
+        with sqlite3.connect(env["BARE_DB"]) as db:
+            key, backend = db.execute("SELECT avatar_key,avatar_storage FROM users WHERE id=?", (user,)).fetchone()
+        assert backend == 2 and subprocess.check_output(curl + [endpoint + "/" + key]) == avatar
+        assert owner.call(f"/avatars/{user}") == avatar
+        assert owner.call(f"/w/{ws}/icon") == avatar
+        with sqlite3.connect(env["BARE_DB"]) as db:
+            icon, backend = db.execute("SELECT icon_key,icon_storage FROM workspaces WHERE id=?", (ws,)).fetchone()
+        assert backend == 2 and subprocess.check_output(curl + [endpoint + "/" + icon]) == avatar
+        owner.call("/profile/avatar", avatar, mime="image/png")
+        with sqlite3.connect(env["BARE_DB"]) as db:
+            new_key, backend = db.execute("SELECT avatar_key,avatar_storage FROM users WHERE id=?", (user,)).fetchone()
+            assert db.execute("SELECT storage FROM blob_gc WHERE object_key=?", (key,)).fetchone() == (2,)
+        assert backend == 2 and new_key != key
+        assert subprocess.check_output(curl + [endpoint + "/" + new_key]) == avatar
+        post = chat + "/media?name=video.webm&nonce=retry-media"
+        message = owner.call(post, remote, code=201, mime="video/webm")
+        assert owner.call(post, remote, code=201, mime="video/webm") == message
+        with sqlite3.connect(env["BARE_DB"]) as db:
+            files = db.execute("SELECT id,object_key,storage,length(data) FROM files ORDER BY id").fetchall()
+        assert len(files) == 2 and all(row[2:] == (2, 0) for row in files)
+        for (file_id, blob, _, _), data in zip(files, (local, remote)):
+            assert subprocess.check_output(curl + [endpoint + "/" + blob]) == data
+            assert owner.call(f"/files/{file_id}", headers={"Range":"bytes=3-11"}, code=206) == data[3:12]
+            Client(base).call(f"/files/{file_id}", code=401)
+        with zipfile.ZipFile(io.BytesIO(owner.call(f"/w/{ws}/export"))) as export:
+            assert export.read(f"attachments/{files[0][0]}") == local
+            assert export.read(f"attachments/{files[1][0]}") == remote
+        owner.call(chat + "/messages/delete", {"id":message["id"]})
+        owner.call(f"/files/{files[1][0]}", code=404)
+        with sqlite3.connect(env["BARE_DB"]) as db:
+            assert db.execute("SELECT storage FROM blob_gc WHERE object_key=?", (files[1][1],)).fetchone() == (2,)
+            db.execute("UPDATE blob_gc SET ready=0")
+        for _ in range(8):
+            deleted = subprocess.run(curl + [endpoint + "/" + files[1][1]], capture_output=True)
+            if deleted.returncode == 22 and b"404" in deleted.stderr:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("Deleted S3 object was never reclaimed")
+    print("S3-only upload, retry deduplication, range playback, migration, export and deletion passed")
 
 
 if __name__ == "__main__":

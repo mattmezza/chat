@@ -1,0 +1,140 @@
+"""Exercise the workspace signup, invitations, and password reset with a TLS mail relay."""
+from email import policy
+from email.parser import BytesParser
+import os
+from pathlib import Path
+import re
+import socket
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+from http_flows import Client, app
+from notification_delivery import TLSFixture
+
+
+def exercise(directory):
+    certificate, tls_key = (directory / name for name in ("cert.pem", "smtp.pem"))
+    subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-out", certificate, "-keyout", tls_key], check=True, capture_output=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        address = f"127.0.0.1:{listener.getsockname()[1]}"
+    base = "http://" + address
+    with TLSFixture(certificate, tls_key) as smtp:
+        Thread(target=smtp.serve_forever, daemon=True).start()
+        env = dict(os.environ, BARE_DB=str(directory / "chat.db"), BARE_LISTEN=address, BARE_HOST=address,
+                   BARE_ORIGIN=base, BARE_STANDALONE="1", CHAT_UPLOAD_DIR=str(directory / "uploads"),
+                   CHAT_BLOB_DIR=str(directory / "objects"), CHAT_SMTP_URL=f"smtps://localhost:{smtp.server_address[1]}",
+                   CHAT_SMTP_CA_FILE=str(certificate), CHAT_MAIL_FROM="notifications@example.test",
+                   CHAT_SSO_ISSUER="https://accounts.google.com", CHAT_SSO_KEY="fixture-broker-key-with-adequate-length")
+        for opt in ("CHAT_DEMO", "CHAT_OPEN_SIGNUP", "SSC_DEMO", "SSC_OPEN_SIGNUP"):
+            env.pop(opt,None)
+        proc = subprocess.Popen([app,"start"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        try:
+            while line := proc.stdout.readline():
+                if b"listening" in line:
+                    break
+            else:
+                raise RuntimeError(proc.stderr.read().decode())
+            owner, member, visitor = Client(base), Client(base), Client(base)
+            assert b"Create account" in visitor.call("/login")
+            owner.register("owner@example.test","Owner")
+            workspace = owner.call("/state")["workspaces"][0]
+            ws, key = workspace["id"],workspace["url_key"]
+            settings = f"/w/{ws}/settings"
+            assert b"Continue with Google" in visitor.call("/login")
+            assert b"Forgot your password?" in visitor.call("/login")
+            assert b"Signup is closed" in visitor.call(f"/login?join={key}")
+            assert b"Paste the invitation" in visitor.call("/login?view=invite")
+            denied = {"email":"intruder@sub.example.test","join":key}
+            owner.settings(ws,"signup-policy",{"mode":"domain","domain":"@EXAMPLE.TEST"})
+            assert b"Send confirmation link" in visitor.call(f"/login?join={key}")
+            assert visitor.call("/authenticate/request-join",denied) == visitor.call(
+                "/authenticate/request-join",{"email":"new@example.test","join":key})
+            message = take_mail(smtp,"new@example.test","Confirm your email for My workspace")
+            verify = re.search(r"/login\?verify=([a-f0-9]{64})",message)[1]
+            assert b"Create account" in member.call(f"/login?verify={verify}")
+            member.call("/authenticate/register",{"name":"Someone else","email":"other@example.test",
+                    "password":"chat-test-pwd","verify":verify},code=422)
+            member.call("/authenticate/register",{"name":"New teammate","email":"new@example.test",
+                    "password":"chat-test-pwd","verify":verify})
+            member.session()
+            assert member.call("/state")["workspaces"][0]["id"] == ws
+            assert member.call(f"/w/{ws}/state")["channels"]
+            member.call(settings+"/signup-policy",{"mode":"invite"},code=403)
+
+            # A matching rule must still be active when the signup link is redeemed.
+            owner.settings(ws,"signup-policy",{"mode":"list","emails":" approved@other.test\n"})
+            visitor.call("/authenticate/request-join",{"email":"approved@other.test","join":key})
+            message = take_mail(smtp,"approved@other.test","Confirm your email for My workspace")
+            obsolete = re.search(r"/login\?verify=([a-f0-9]{64})",message)[1]
+            owner.settings(ws,"signup-policy",{"mode":"invite"})
+            visitor.call("/authenticate/register",{"name":"Obsolete","email":"approved@other.test",
+                "password":"chat-test-pwd","verify":obsolete},code=422)
+
+            invite = owner.settings(ws,"invite",{"email":"old@other.test","role":"member","send_mail":True})
+            assert invite["mail_status"] == "sent"
+            take_mail(smtp,"old@other.test","Owner invited you to My workspace")
+            with sqlite3.connect(directory / "chat.db") as db:
+                original_id = db.execute("SELECT invite_id FROM invitations WHERE email='old@other.test'").fetchone()[0]
+            permission_page = owner.call(f"/w/{ws}/members/invites?fragment=1")
+            assert original_id.encode() in permission_page and b"Emailed" in permission_page
+            edited = owner.settings(ws,"invite-edit",{"invite_id":original_id,"email":"edited@other.test","role":"member"})
+            assert b"was revoked" in visitor.call(invite["url"])
+            assert b"edited@other.test" in visitor.call(edited["url"])
+            with sqlite3.connect(directory / "chat.db") as db:
+                new_id = db.execute("SELECT invite_id FROM invitations WHERE email='edited@other.test'").fetchone()[0]
+            member.call(settings+"/invite-revoke",{"invite_id":new_id},code=403)
+            owner.settings(ws,"invite-revoke",{"invite_id":new_id})
+            assert b"was revoked" in visitor.call(edited["url"])
+
+            denied_google = {"X-Chat-Broker-Key":env["CHAT_SSO_KEY"],"X-Chat-SSO-Subject":"stable-subject",
+                "X-Chat-SSO-Email":"verified@other.test","X-Chat-SSO-Email-Verified":"true"}
+            visitor.call("/auth/sso",headers=denied_google,code=403)
+            google_email = "verified@example.test"
+            owner.settings(ws,"signup-policy",{"mode":"list","emails":google_email})
+            trusted = dict(denied_google, **{"X-Chat-SSO-Email":google_email,"X-Chat-SSO-Hosted-Domain":"example.test"})
+            visitor.call(f"/auth/sso?join={key}",headers=dict(trusted,**{"X-Chat-SSO-Email-Verified":"false"}),code=403)
+            visitor.call(f"/auth/sso?join={key}",headers=trusted)
+            assert visitor.call("/state")["workspaces"][0]["id"] == ws
+
+            resetter = Client(base)
+            assert resetter.call("/authenticate/request-reset", {"email":"missing@other.test"}) == resetter.call(
+                "/authenticate/request-reset", {"email":"new@example.test"})
+            message = take_mail(smtp,"new@example.test","Reset your Super Simple Chat password")
+            reset = re.search(r"/login\?reset=([a-f0-9]{64})",message)[1]
+            assert b"Set a new password" in resetter.call(f"/login?reset={reset}")
+            password = "another-test-password"
+            fields = {"reset":reset,"password":password,"confirm":password}
+            resetter.call("/authenticate/reset",fields)
+            resetter.call("/authenticate/reset",fields,code=422)
+            member.call("/state",code=401)
+            resetter.call("/authenticate/login",{"email":"new@example.test","password":"chat-test-pwd"},code=401)
+            resetter.call("/authenticate/login",{"email":"new@example.test","password":password})
+            resetter.session()
+            assert smtp.captured.empty()
+            print("Workspace signup rules, code verification, MIME invitations, trusted Google claims and password reset passed")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+            print(proc.stderr.read().decode(),end="")
+            smtp.shutdown()
+
+
+def take_mail(smtp, address, subject):
+    message = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=25))
+    assert message["To"] == address
+    assert message["Subject"] == subject
+    assert message.get_content_type() == "multipart/alternative"
+    html = message.get_body(preferencelist=("html",)).get_content()
+    plain = message.get_body(preferencelist=("plain",)).get_content()
+    assert "Super Simple Chat" in html and "Super Simple Chat" in plain
+    return plain
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="ssc-onboarding-") as directory:
+        exercise(Path(directory))

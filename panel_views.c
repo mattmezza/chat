@@ -317,7 +317,7 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
         buf(&b,"</ul>");
     } else {
         if (invites)
-            table_head(&b, (const char *[]){"Email", "Role", "Expires"}, 3);
+            table_head(&b, (const char *[]){"Email", "Role", "Expires", "Delivery", "Actions"}, 5);
         else if (storage)
             table_head(&b, (const char *[]){"Teammate", "Role", "Messages in history", "Files", "Message text", "Total"}, 6);
         else
@@ -334,10 +334,21 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
                 buf(&b,"</td>");
             }
             if (invites) {
-                td(&b, role);
+                buf(&b,"<td>");
+                escape(&b,role);
+                if (*str(p,"channel")) { buf(&b," · #"); escape(&b,str(p,"channel")); }
+                buf(&b,"</td>");
                 buf(&b, "<td>");
                 local_time(&b, val(p, "expires"), false);
                 buf(&b, "</td>");
+                const char *status=str(p,"mail_status"), *id=str(p,"invite_id");
+                td(&b,!strcmp(status,"sent") ? "Emailed" : !strcmp(status,"failed") ? "Email failed" : "Share link");
+                if (*id && (strcmp(role,"admin") || !strcmp(c->role,"owner"))) {
+                    buf(&b,"<td><div class=\"invite-row-actions\">"
+                        "<button type=\"button\" class=\"secondary\" data-setting=\"invite-edit\" data-invitation=\"%s\">Edit</button>"
+                        "<button type=\"button\" class=\"secondary\" data-setting=\"invite-revoke\" data-invitation=\"%s\">Revoke</button>"
+                        "</div></td>",id,id);
+                } else td(&b,"");
             } else if (storage) {
                 td(&b, role);
                 numeric(&b, val(p, "messages"));
@@ -629,6 +640,15 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
         box_body(b);
         view_browser(b, c, "permissions", 0, "Find a teammate");
         box_end(b);
+        box(b, "Workspace signup");
+        view_button(b, "data-setting", "signup-policy", "secondary", NULL, "Edit signup rules");
+        box_body(b);
+        Id enabled=number(c->db,"SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode<>'invite'","i",c->workspace);
+        caption(b,enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation.");
+        if (enabled)
+            buf(b,"<button type=\"button\" class=\"secondary\" data-setting=\"signup-link\" data-url=\"/login?join=%s\">Copy signup link</button>",
+                c->workspace_key);
+        box_end(b);
         box(b, "Pending invitations");
         box_body(b);
         view_browser(b, c, "invites", 0, "Search invitations");
@@ -685,6 +705,14 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
     } else {
         box(b, "Workspace appearance");
         box_body(b);
+        buf(b,"<div class=\"workspace-identity\">");
+        view_workspace_icon(b,c->workspace,val(config,"icon_version"),str(config,"name"));
+        buf(b,"<div><b>Workspace icon</b><p>PNG, JPEG or WebP up to 1 MiB.</p></div>"
+            "<label class=\"secondary photo-upload\">Upload icon<input type=\"file\" data-workspace-icon-upload "
+            "accept=\"image/png,image/jpeg,image/webp\"></label>");
+        if (val(config,"icon_version"))
+            buf(b,"<button type=\"button\" class=\"secondary\" data-setting=\"icon-remove\">Remove icon</button>");
+        buf(b,"</div>");
         buf(b, "<form id=\"workspace-appearance\" class=\"form-stack\">");
         field(b, "name", "Workspace name", str(config, "name"), "required maxlength=\"80\"");
         buf(b, "<label>Accent color<select name=\"color\">");
@@ -1020,21 +1048,51 @@ static void group_dialog(Buffer *b, const Context *c, Id group, const char *name
            "<div role=\"alert\" data-group-error></div></div></div>");
 }
 
-static void channel_options(Buffer *b, Context *c, bool optional)
+static void channel_options(Buffer *b, Context *c, bool optional, Id selected)
 {
-    Json *channels = rows(c->db, "SELECT c.id,c.name FROM channels c WHERE c.workspace_id=? AND c.kind<>'dm' "
+    Json *channels = rows(c->db, "SELECT c.id,c.name FROM channels c WHERE c.workspace_id=? AND c.kind<>'dm' AND c.archived IS NULL "
                          "AND (c.members_only=0 OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id "
                          "AND cm.user_id=?)) ORDER BY c.name,c.id", "ii", c->workspace, c->actor->id);
-    buf(b, "<label>%s<select name=\"channel\"%s>", optional ? "Channel for guest access" : "Channel", optional ? "" : " required");
-    if (optional) view_option(b, "0", "No channel", true);
+    buf(b, "<label>%s<select name=\"channel\"%s>", optional ? "Channel (required for guests)" : "Channel", optional ? "" : " required");
+    if (optional) view_option(b, "0", "No channel", !selected);
     for (size_t i = 0; i < view_count(channels); ++i) {
         Json *ch = view_row(channels, i);
-        buf(b, "<option value=\"%lld\">#", val(ch, "id"));
+        buf(b, "<option value=\"%lld\"%s>#", val(ch, "id"), selected==val(ch,"id") ? " selected" : "");
         escape(b, str(ch, "name"));
         buf(b, "</option>");
     }
     buf(b, "</select></label>");
     json_object_put(channels);
+}
+
+static void signup_policy_dialog(Buffer *b, Context *c)
+{
+    Json *settings=rows(c->db,"SELECT mode,domain FROM signup_rules WHERE workspace_id=?","i",c->workspace);
+    Json *setting=view_row(settings,0);
+    const char *mode=str(setting,"mode");
+    bool domain=!strcmp(mode,"domain"), list=!strcmp(mode,"list");
+    dialog_form(b,"Workspace signup");
+    caption(b,"Eligible addresses confirm their email and join as members.");
+    buf(b,"<label>Who can sign up<select name=\"mode\" data-focus>");
+    view_option(b,"invite","Invitation only",!domain && !list);
+    view_option(b,"domain","People with a matching email domain",domain);
+    view_option(b,"list","Specific email addresses",list);
+    buf(b,"</select></label><div data-signup-fields=\"domain\"%s>",domain ? "" : " hidden");
+    field(b,"domain","Email domain",str(setting,"domain"),"placeholder=\"@example.com\" maxlength=\"254\" autocomplete=\"off\"");
+    buf(b,"</div><div data-signup-fields=\"list\"%s><label>Approved email addresses"
+        "<textarea name=\"emails\" rows=\"6\" maxlength=\"120000\" placeholder=\"person@example.com\" "
+        "aria-describedby=\"signup-list-help\">",list ? "" : " hidden");
+    Json *addresses=rows(c->db,"SELECT email FROM signup_emails WHERE workspace_id=? ORDER BY email","i",c->workspace);
+    for (size_t i=0; i<view_count(addresses); ++i) {
+        if (i) buf(b,"\n");
+        escape(b,str(view_row(addresses,i),"email"));
+    }
+    buf(b,"</textarea></label><p class=\"caption\" id=\"signup-list-help\">Enter one email address per line.</p></div>");
+    if (!account_mail_ready(bare_request_app_context(c->req)))
+        caption(b,"Email confirmation requires a configured SMTP sender.");
+    dialog_submit(b,"Save signup rules");
+    json_object_put(addresses);
+    json_object_put(settings);
 }
 
 static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, Id channel, Json *section,
@@ -1097,7 +1155,7 @@ bare_response *view_dialog(bare_request *r)
     bool guest = !strcmp(c.role, "guest"), owner = !strcmp(c.role, "owner");
     bool channel_view = !strcmp(view, "edit-channel") || !strcmp(view, "channel-members") ||
                         !strcmp(view, "move-channel") || !strcmp(view, "convert-dm");
-    bool admin_view = !strcmp(view, "invite") || !strcmp(view, "integration") || !strcmp(view,"new-bot") ||
+    bool admin_view = !strcmp(view, "invite") || !strcmp(view,"signup-policy") || !strcmp(view, "integration") || !strcmp(view,"new-bot") ||
                       !strcmp(view, "group-form") || !strcmp(view, "group-members") || !strcmp(view,"group-channels");
     if ((admin_view && !admin(&c)) || (channel_view &&
         (!channel_access(c.db, channel, c.actor->id, &actual, NULL) || actual != c.workspace))) {
@@ -1130,17 +1188,34 @@ bare_response *view_dialog(bare_request *r)
         buf(&b, "</select></label><div data-outbox></div>");
         dialog_submit(&b, "Save preferences");
     } else if (!strcmp(view, "invite")) {
-        record = one(c.db, "SELECT name FROM workspaces WHERE id=?", c.workspace);
-        dialog_head(&b, str(record, "name"), "Invite to ");
-        buf(&b, "<form>");
-        field(&b, "email", "Email address", "", "type=\"email\" required data-focus maxlength=\"254\"");
-        buf(&b, "<label>Workspace role<select name=\"role\">");
-        if (owner) view_option(&b, "admin", "admin", false);
-        view_option(&b, "member", "member", true);
-        view_option(&b, "guest", "guest", false);
-        buf(&b, "</select></label>");
-        channel_options(&b, &c, true);
-        dialog_submit(&b, "Create invitation");
+        const char *id=query(r,"invitation");
+        Json *invites=rows(c.db,"SELECT email,role,channel_id FROM invitations WHERE invite_id=? AND workspace_id=? "
+            "AND accepted IS NULL AND expires>unixepoch()","si",id,c.workspace);
+        Json *invite=view_row(invites,0);
+        const char *role=str(invite,"role");
+        if (*id && (!invite || (!owner && !strcmp(role,"admin")))) {
+            status=404;
+        } else {
+            record=one(c.db,"SELECT name FROM workspaces WHERE id=?",c.workspace);
+            dialog_head(&b,*id ? "Edit invitation" : str(record,"name"),*id ? NULL : "Invite to ");
+            buf(&b,"<form>");
+            if (*id) caption(&b,"Saving creates a new seven-day link and revokes the previous link.");
+            field(&b,"email","Email address",str(invite,"email"),"type=\"email\" required data-focus maxlength=\"254\"");
+            buf(&b,"<label>Workspace role<select name=\"role\">");
+            if (owner) view_option(&b,"admin","Admin",!strcmp(role,"admin"));
+            view_option(&b,"member","Member",!*role || !strcmp(role,"member"));
+            view_option(&b,"guest","Guest",!strcmp(role,"guest"));
+            buf(&b,"</select></label>");
+            channel_options(&b,&c,true,val(invite,"channel_id"));
+            bool mail=account_mail_ready(app);
+            buf(&b,"<label class=\"checkbox\"><input name=\"send_mail\" type=\"checkbox\"%s>"
+                "<span>Email the invitation</span></label>",mail ? "" : " disabled");
+            if (!mail) caption(&b,"Email delivery requires an SMTP sender. You can still copy the invitation link.");
+            dialog_submit(&b,*id ? "Save and replace link" : "Create invitation");
+        }
+        json_object_put(invites);
+    } else if (!strcmp(view,"signup-policy")) {
+        signup_policy_dialog(&b,&c);
     } else if (!strcmp(view,"new-bot")) {
         dialog_form(&b,"Create bot");
         field(&b,"name","Bot name","","data-focus required maxlength=\"80\"");
@@ -1154,7 +1229,7 @@ bare_response *view_dialog(bare_request *r)
         view_option(&b, "slack-events", "Slack-compatible message events", false);
         view_option(&b, "slack-command", "Slack-compatible slash command", false);
         buf(&b, "</select></label>");
-        channel_options(&b, &c, false);
+        channel_options(&b, &c, false, 0);
         field(&b, "endpoint", "HTTPS endpoint for outbound webhooks", "", "type=\"url\" maxlength=\"1024\" placeholder=\"https://…\"");
         field(&b, "command", "Slash command (if applicable)", "", "maxlength=\"81\" placeholder=\"/example\"");
         dialog_submit(&b, "Create integration");

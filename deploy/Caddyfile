@@ -3,13 +3,15 @@
         request_header -X-Chat-Broker-Key
         request_header -X-Chat-SSO-Subject
         request_header -X-Chat-SSO-Email
+        request_header -X-Chat-SSO-Hosted-Domain
+        request_header -X-Chat-SSO-Email-Verified
         handle /oauth2/* {
             reverse_proxy {$CHAT_BROKER_UPSTREAM:127.0.0.1:4180}
         }
         handle /auth/sso {
             forward_auth {$CHAT_BROKER_UPSTREAM:127.0.0.1:4180} {
                 uri /oauth2/auth
-                copy_headers X-Auth-Request-User>X-Chat-SSO-Subject X-Auth-Request-Email>X-Chat-SSO-Email
+                copy_headers X-Auth-Request-User>X-Chat-SSO-Subject X-Auth-Request-Email>X-Chat-SSO-Email X-Auth-Request-Hosted-Domain>X-Chat-SSO-Hosted-Domain X-Auth-Request-Email-Verified>X-Chat-SSO-Email-Verified
             }
             reverse_proxy {$CHAT_WEB_UPSTREAM:127.0.0.1:8080} {
                 header_up X-Chat-Broker-Key {$CHAT_SSO_KEY}

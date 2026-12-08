@@ -1,5 +1,6 @@
 #include "chat.h"
 #include "bare_identity.h"
+#include "bare_mail.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -19,6 +20,10 @@ static const char *get(const char *name)
     return s ? s : "";
 }
 static bool enabled(const char *name) { return !strcmp(get(name), "1"); }
+static bool google_issuer(const char *issuer)
+{
+    return !strcmp(issuer,"https://accounts.google.com") || !strcmp(issuer,"accounts.google.com");
+}
 
 static bool local_demo(bare_request *r)
 {
@@ -102,6 +107,7 @@ static bare_response *session(bare_request *r, sqlite3 *db, Id user, const char 
         return problem(r, 500, "Session could not be created.");
     bool stored = run_sql(db, "INSERT INTO sessions VALUES(?,?,?,unixepoch()+2592000)", "sis", ticket.digest,
                           user, ticket.csrf);
+    if (stored && !sqlite3_get_autocommit(db)) stored = run_sql(db,"COMMIT","");
     bare_response *response =
         stored ? (redirect ? bare_redirect(r, redirect) : ok(r)) : problem(r, 500, "Session could not be created.");
     if (stored) {
@@ -110,6 +116,30 @@ static bare_response *session(bare_request *r, sqlite3 *db, Id user, const char 
     }
     bare_session_clear(&ticket);
     return response;
+}
+
+static bare_response *joined_session(bare_request *r, sqlite3 *db, Id user, Id workspace)
+{
+    bare_response *response = session(r,db,user,NULL);
+    if (workspace) {
+        char key[11], redirect[32];
+        workspace_url_key(db,workspace,key);
+        if (*key) {
+            snprintf(redirect,sizeof(redirect),"/app/%s",key);
+            bare_response_header(response,"X-Chat-Joined",redirect);
+        }
+    }
+    return response;
+}
+
+static bool join_key(const char *key)
+{
+    return strlen(key) == 10 && strspn(key,"0123456789abcdef") == 10;
+}
+
+static bool token_digest(const char *token, char digest[65])
+{
+    return bare_secret_digest((bare_str){token,strlen(token)},digest);
 }
 
 #ifdef APP_HTML
@@ -273,40 +303,176 @@ bare_response *home(bare_request *r)
 #endif
 }
 
+#ifdef APP_HTML
+static void login_field(Buffer *b, const char *label, const char *name, const char *value, const char *attributes)
+{
+    buf(b,"<label><span>%s</span><input name=\"%s\" value=\"",label,name);
+    escape(b,value);
+    buf(b,"\" %s></label>",attributes);
+}
+
+static void login_hidden(Buffer *b, const char *name, const char *value)
+{
+    buf(b,"<input type=\"hidden\" name=\"%s\" value=\"",name);
+    escape(b,value);
+    buf(b,"\">");
+}
+#endif
+
 bare_response *login_page(bare_request *r)
 {
 #ifdef APP_HTML
-    sqlite3 *db = chat_db(bare_request_app_context(r));
-    if (!db) return problem(r, 503, "Super Simple Chat is temporarily unavailable.");
-    bool first = !number(db, "SELECT count(*) FROM members", "");
-    bool member_preview = local_demo(r) && demo_member(db);
+    const app_state *app = bare_request_app_context(r);
+    sqlite3 *db = chat_db(app);
+    if (!db) return problem(r,503,"Super Simple Chat is temporarily unavailable.");
+    bool first = !app->dedicated_workspace && !number(db,"SELECT 1 FROM members LIMIT 1","");
+    bool demo = local_demo(r) && demo_member(db);
+    const char *view=query(r,"view"), *invite=query(r,"invite"), *join=query(r,"join"),
+               *verify=query(r,"verify"), *reset=query(r,"reset");
+    bool has_sso = strlen(get("CHAT_SSO_KEY"))>=32 && *get("CHAT_SSO_ISSUER");
+    bool mail = account_mail_ready(app), unavailable = false, join_existing = false;
+    const char *intent="login", *action="Sign in", *title="Welcome back.",
+        *summary="Pick up the conversation where you left off.", *notice="";
+    char digest[65], workspace[81]="", email[255]="", accepted_join[11]="";
+    sqlite3_stmt *record = NULL;
+    if (*reset) {
+        if (token_digest(reset,digest) && number(db,"SELECT 1 FROM account_tokens WHERE token=? AND kind='reset' "
+                "AND expires>unixepoch()","s",digest)) {
+            title="Set a new password."; summary="Choose a password with at least 10 characters.";
+            intent="reset"; action="Update password";
+        } else {
+            view="forgot";
+            notice="This link expired or was already used. Request a new one below.";
+        }
+    } else if (*invite || *verify) {
+        if (*invite && token_digest(invite,digest)) {
+            record = sql(db,"SELECT w.name,i.email,u.id,w.url_key FROM invitations i JOIN workspaces w ON w.id=i.workspace_id "
+                "LEFT JOIN users u ON u.email=i.email WHERE i.token=? AND i.accepted IS NULL AND i.expires>unixepoch() "
+                "AND (i.role<>'guest' OR i.channel_id IS NOT NULL)", "s",digest);
+        } else if (*verify && token_digest(verify,digest)) {
+            record = sql(db,"SELECT w.name,t.email,u.id,w.url_key FROM account_tokens t JOIN workspaces w ON w.id=t.workspace_id "
+                "LEFT JOIN users u ON u.email=t.email WHERE t.token=? AND t.kind='join' AND t.expires>unixepoch()",
+                "s",digest);
+        }
+        if (record && sqlite3_step(record)==SQLITE_ROW) {
+            snprintf(workspace,sizeof(workspace),"%s",col(record,0));
+            snprintf(email,sizeof(email),"%s",col(record,1));
+            if (*verify) snprintf(accepted_join,sizeof(accepted_join),"%s",col(record,3));
+            join_existing=sqlite3_column_int64(record,2)!=0;
+            title="Join your workspace.";
+            summary=join_existing ? "Sign in with your existing account to join." : "Create your account to accept and get started.";
+            action=join_existing ? "Sign in and join" : "Create account";
+            intent=join_existing ? "login" : "register";
+        } else {
+            notice="This link expired, was revoked, or was already used.";
+            summary="Ask a workspace admin for a fresh invitation or signup link.";
+            unavailable=true;
+        }
+    } else if (*join) {
+        if (join_key(join))
+            record=sql(db,"SELECT w.name FROM workspaces w JOIN signup_rules s ON s.workspace_id=w.id "
+                "WHERE w.url_key=? AND s.mode<>'invite'","s",join);
+        if (record && sqlite3_step(record)==SQLITE_ROW) {
+            snprintf(workspace,sizeof(workspace),"%s",col(record,0));
+            if (mail) {
+                title="Join your workspace."; summary="Enter your email address and we’ll send you a confirmation link.";
+                intent="request-join"; action="Send confirmation link";
+            } else if (has_sso) {
+                title="Join your workspace."; summary="Sign in with your identity provider to join.";
+                intent="sso-only";
+            } else {
+                notice="Email confirmation is unavailable. Ask a workspace admin for an invitation.";
+                unavailable=true;
+            }
+        } else {
+            notice="Signup is closed for this workspace. Ask a workspace admin for an invitation.";
+            unavailable=true;
+        }
+    } else if (first || (!app->dedicated_workspace && enabled("CHAT_OPEN_SIGNUP") && !strcmp(view,"register"))) {
+        title="Make yourself at home."; summary="Create an account to set up your first workspace.";
+        action="Create account"; intent="register";
+    }
+    sqlite3_finalize(record);
     sqlite3_close(db);
-    const char *invite = query(r, "invite");
-    const app_state *app=bare_request_app_context(r);
-    bool create = *invite || (!app->dedicated_workspace && (first || enabled("CHAT_OPEN_SIGNUP")));
-    const char *title = create ? "Make yourself at home." : "Welcome back.";
-    const char *setup = create ? "Create account" : "Sign in";
-    const char *mode = create ? "register" : "login";
-    const char *name =
-        create ? "<label>Full name<input name=\"name\" autocomplete=\"name\" required maxlength=\"80\"></label>"
-               : "";
-    const char *sso_html =
-        *get("CHAT_SSO_KEY")
-            ? "<a class=\"login-sso\" href=\"/oauth2/start?rd=%2Fauth%2Fsso\">Continue with SSO</a>"
-            : "";
-    bare_html_field fields[] = {{.name = "title", .value = {title, strlen(title)}},
-                                {.name = "action", .value = {setup, strlen(setup)}},
-                                {.name = "intent", .value = {mode, strlen(mode)}},
-                                {.name = "invite", .value = {invite, strlen(invite)}},
-                                {.name = "name_field", .value = {name, strlen(name)}, .trusted_html = true},
-                                {.name = "sso", .value = {sso_html, strlen(sso_html)}, .trusted_html = true},
-                                {.name = "demo_member", .value = member_preview ? BARE_STR("<button type=\"button\" class=\"login-sso\" "
-                                    "data-demo-member>Try the demo as a workspace member</button>") : BARE_STR(""), .trusted_html = true},
-                                social_preview(r),
-                                {.name = "reload", .trusted_html = true}};
-    return render_page(r, "login", fields, sizeof(fields) / sizeof(*fields));
+    if (!strcmp(view,"forgot")) {
+        title="Reset your password."; summary="Enter your account email and we’ll send you a reset link.";
+        intent="request-reset"; action="Send reset link";
+        if (!mail) {
+            notice="Password reset by email is unavailable. Contact your workspace administrator.";
+            unavailable=true;
+        }
+    } else if (!strcmp(view,"invite")) {
+        title="Use an invitation."; summary="Paste the invitation link or code shared by your workspace admin.";
+        intent="use-invite"; action="Open invitation";
+    } else if (!strcmp(query(r,"updated"),"1")) {
+        notice="Password updated. Sign in with your new password.";
+    }
+    bool registering=!strcmp(intent,"register"), resetting=!strcmp(intent,"reset"), signing_in=!strcmp(intent,"login");
+    bool request_mail=!strncmp(intent,"request-",8), use_invite=!strcmp(intent,"use-invite");
+    Buffer body={0}, alternatives={0};
+    bool has_form=!unavailable && strcmp(intent,"sso-only");
+    if (has_form) {
+        buf(&body,"<form class=\"auth-form\" id=\"login-form\" data-intent=\"%s\">",intent);
+        if (*invite) login_hidden(&body,"invite",invite);
+        if (*verify) login_hidden(&body,"verify",verify);
+        if (*reset && resetting) login_hidden(&body,"reset",reset);
+        if (*join && request_mail) login_hidden(&body,"join",join);
+        if (use_invite)
+            login_field(&body,"Invitation link or code","code","","required autocomplete=\"off\" maxlength=\"600\" spellcheck=\"false\"");
+        else {
+            if (registering)
+                login_field(&body,"Full name","name","","required autocomplete=\"name\" maxlength=\"80\"");
+            if (!resetting)
+                login_field(&body,"Email address","email",email,*email ?
+                    "type=\"email\" required readonly autocomplete=\"username\"" :
+                    "type=\"email\" required autocomplete=\"username\" inputmode=\"email\" maxlength=\"254\"");
+            if (!request_mail) {
+                login_field(&body,resetting?"New password":"Password","password","",signing_in ?
+                    "type=\"password\" required autocomplete=\"current-password\" maxlength=\"256\"" :
+                    "type=\"password\" required autocomplete=\"new-password\" minlength=\"10\" maxlength=\"256\"");
+                if (resetting) login_field(&body,"Confirm new password","confirm","",
+                    "type=\"password\" required autocomplete=\"new-password\" minlength=\"10\" maxlength=\"256\"");
+            }
+        }
+        if (signing_in && mail)
+            buf(&body,"<div class=\"auth-form-meta\"><a href=\"/login?view=forgot\">Forgot your password?</a></div>");
+        buf(&body,"<p id=\"login-error\" class=\"form-error\" role=\"alert\" hidden></p>"
+            "<button type=\"submit\" class=\"primary auth-submit\"><span>%s</span><span class=\"auth-spinner\" aria-hidden=\"true\"></span></button>"
+            "</form><p id=\"login-confirmation\" class=\"auth-confirmation\" role=\"status\" hidden></p>",action);
+    }
+
+    if (has_sso && !unavailable && !resetting && !use_invite && strcmp(intent,"request-reset")) {
+        const char *issuer=get("CHAT_SSO_ISSUER");
+        const char *google=google_issuer(issuer) ? "Continue with Google" : "Continue with SSO";
+        const char *suffix=*accepted_join ? accepted_join : join_key(join) ? join : "";
+        if (has_form) buf(&alternatives,"<div class=\"auth-divider\"><span>or</span></div>");
+        buf(&alternatives,"<a class=\"login-sso\" href=\"/oauth2/start?rd=%%2Fauth%%2Fsso%s%s\">%s</a>",
+            *suffix?"%3Fjoin%3D":"",suffix,google);
+    }
+    if (demo)
+        buf(&alternatives,"<button type=\"button\" class=\"login-sso\" data-demo-member>Try the demo as a workspace member</button>");
+    buf(&alternatives,"<div class=\"auth-links\">");
+    if (signing_in && !join_existing && !unavailable) {
+        buf(&alternatives,"<a href=\"/login?view=invite\">Use an invitation</a>");
+        if (!app->dedicated_workspace && enabled("CHAT_OPEN_SIGNUP"))
+            buf(&alternatives,"<a href=\"/login?view=register\">Create an account</a>");
+    } else buf(&alternatives,"<a href=\"/login\">Back to sign in</a>");
+    buf(&alternatives,"</div>");
+
+    const char *label=*workspace ? workspace : "Your workspace";
+    bare_html_field fields[] = {{.name="title",.value={title,strlen(title)}},
+        {.name="subtitle",.value={summary,strlen(summary)}},{.name="workspace",.value={label,strlen(label)}},
+        {.name="notice",.value={notice,strlen(notice)}},
+        {.name="form",.value={body.data,body.len},.trusted_html=true},
+        {.name="alternatives",.value={alternatives.data,alternatives.len},.trusted_html=true},
+        social_preview(r),{.name="reload",.trusted_html=true}};
+    bare_response *response = !body.failed && !alternatives.failed ?
+        render_page(r,"login",fields,sizeof(fields)/sizeof(*fields)) : problem(r,503,"Sign-in is temporarily unavailable.");
+    clear(&body);
+    clear(&alternatives);
+    return response;
 #else
-    return problem(r, 404, "The browser build serves the sign-in page.");
+    return problem(r,404,"The browser build serves the sign-in page.");
 #endif
 }
 
@@ -333,39 +499,39 @@ static void initials_of(const char *name, char out[3])
     out[2] = 0;
 }
 
-static bool email_ok(const char *email)
-{
-    const char *at = strchr(email, '@');
-    return name_ok(email, 254) && at && at > email && at[1] && !strchr(at + 1, '@') && !strpbrk(email, " \t");
-}
-
-static bool accept_invite(sqlite3 *db, Id user, const char *email, const char *token)
+static Id accept_invite(sqlite3 *db, Id user, const char *email, const char *token)
 {
     char digest[65];
-    if (!bare_secret_digest((bare_str){token, strlen(token)}, digest))
-        return false;
-    sqlite3_stmt *s = sql(db,
-                          "SELECT workspace_id,role,coalesce(channel_id,0) FROM invitations "
-                          "WHERE token=? AND email=? AND expires>unixepoch() AND accepted IS NULL",
-                          "ss", digest, email);
-    bool found = s && sqlite3_step(s) == SQLITE_ROW;
-    if (!found) {
-        sqlite3_finalize(s);
-        return false;
-    }
-    Id ws = sqlite3_column_int64(s, 0), channel = sqlite3_column_int64(s, 2);
+    if (!token_digest(token,digest)) return 0;
+    sqlite3_stmt *s = sql(db,"SELECT workspace_id,role,coalesce(channel_id,0) FROM invitations "
+        "WHERE token=? AND email=? AND expires>unixepoch() AND accepted IS NULL "
+        "AND (role<>'guest' OR channel_id IS NOT NULL)", "ss",digest,email);
+    bool found = s && sqlite3_step(s)==SQLITE_ROW;
+    if (!found) { sqlite3_finalize(s); return 0; }
+    Id ws = sqlite3_column_int64(s,0), channel = sqlite3_column_int64(s,2);
     char role[16];
-    snprintf(role, sizeof(role), "%s", col(s, 1));
+    snprintf(role,sizeof(role),"%s",col(s,1));
     sqlite3_finalize(s);
-    bool result =
-        run_sql(db, "INSERT OR IGNORE INTO members(workspace_id,user_id,role) VALUES(?,?,?)", "iis", ws, user,
-                role) &&
-        (!channel || run_sql(db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)", "ii",
-                             channel, user)) &&
-        run_sql(db, "UPDATE invitations SET accepted=unixepoch() WHERE token=?", "s", digest);
-    if (result)
-        audit(db, ws, user, "member.joined", email);
-    return result;
+    bool result=run_sql(db,"INSERT OR IGNORE INTO members(workspace_id,user_id,role) VALUES(?,?,?)","iis",ws,user,role) &&
+        (!channel || run_sql(db,"INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)","ii",channel,user)) &&
+        run_sql(db,"UPDATE invitations SET accepted=unixepoch() WHERE token=?","s",digest);
+    if (result) audit(db,ws,user,"member.joined",email);
+    return result ? ws : 0;
+}
+
+static Id accept_signup(sqlite3 *db, Id user, const char *email, const char *token)
+{
+    char digest[65];
+    if (!token_digest(token,digest)) return 0;
+    Id workspace=number(db,"SELECT workspace_id FROM account_tokens WHERE token=? AND kind='join' "
+        "AND email=? AND expires>unixepoch()","ss",digest,email);
+    if (!signup_allowed(db,workspace,email) || !run_sql(db,
+            "INSERT OR IGNORE INTO members(workspace_id,user_id,role) VALUES(?,?,'member')","ii",workspace,user) ||
+        !run_sql(db,"DELETE FROM account_tokens WHERE kind='join' AND email=? AND workspace_id=?","si",email,workspace) ||
+        !run_sql(db,"DELETE FROM account_mail_requests WHERE kind='join' AND email=? AND workspace_id=?","si",email,workspace))
+        return 0;
+    audit(db,workspace,user,"member.joined_signup",email);
+    return workspace;
 }
 
 static bool onboarding(sqlite3 *db, Id user, const char *name)
@@ -391,128 +557,164 @@ static bool onboarding(sqlite3 *db, Id user, const char *name)
     return result;
 }
 
-static bool count_attempt(sqlite3 *db, bare_request *r, const char *email)
+static bool count_attempt(sqlite3 *db, bare_request *r, const char *email, const char *scope)
 {
-    char normalized[255], account[65], network[65];
-    size_t len = strlen(email);
-    for (size_t i = 0; i < len; i++)
-        normalized[i] = (char)tolower((unsigned char)email[i]);
-    normalized[len] = 0;
-    sha(normalized, account);
-    sha(request_string(r, bare_request_peer(r)), network);
-    if (!run_sql(db, "BEGIN IMMEDIATE", ""))
-        return false;
-    bool allowed = number(db, "SELECT attempts FROM sign_in_limits WHERE key=? AND bucket=unixepoch()/300", "s",
-                          account) < 14 &&
-                   number(db, "SELECT attempts FROM sign_in_limits WHERE key=? AND bucket=unixepoch()/300", "s",
-                          network) < 250;
+    char normalized[290], account[65], network[65];
+    snprintf(normalized,sizeof(normalized),"%s:%s",scope,email);
+    for (char *cursor=normalized; *cursor; ++cursor) *cursor=(char)tolower((unsigned char)*cursor);
+    sha(normalized,account);
+    snprintf(normalized,sizeof(normalized),"%s:network:%s",scope,request_string(r,bare_request_peer(r)));
+    sha(normalized,network);
+    if (!run_sql(db,"BEGIN IMMEDIATE","")) return false;
+    bool mail=!strcmp(scope,"mail");
+    bool allowed=number(db,"SELECT attempts FROM sign_in_limits WHERE key=? AND bucket=unixepoch()/300","s",account) <
+            (mail ? 3 : 14) &&
+        number(db,"SELECT attempts FROM sign_in_limits WHERE key=? AND bucket=unixepoch()/300","s",network) <
+            250;
     if (allowed)
-        allowed =
-            run_sql(db,
-                    "INSERT INTO sign_in_limits(key,bucket) VALUES(?,unixepoch()/300),(?,unixepoch()/300) "
-                    "ON CONFLICT(key,bucket) DO UPDATE SET attempts=attempts+1",
-                    "ss", account, network) &&
-            run_sql(db, "COMMIT", "");
-    if (!allowed)
-        run_sql(db, "ROLLBACK", "");
+        allowed=run_sql(db,"INSERT INTO sign_in_limits(key,bucket) VALUES(?,unixepoch()/300),(?,unixepoch()/300) "
+            "ON CONFLICT(key,bucket) DO UPDATE SET attempts=attempts+1","ss",account,network) &&
+            run_sql(db,"COMMIT","");
+    if (!allowed) run_sql(db,"ROLLBACK","");
     return allowed;
+}
+
+static bare_response *ask_for_account_mail(bare_request *r, Json *j, bool join)
+{
+    const app_state *app=bare_request_app_context(r);
+    const char *email=str(j,"email"), *key=str(j,"join");
+    if (!account_email(email) || !bare_mail_address((bare_str){email,strlen(email)}) || (join && !join_key(key)))
+        return problem(r,422,"Enter a valid email address.");
+    if (!account_mail_ready(app)) return problem(r,503,"Email delivery is unavailable. Contact your workspace administrator.");
+    sqlite3 *db=chat_db(app);
+    if (!db) return problem(r,503,"Sign-in is temporarily unavailable.");
+    bool allowed=count_attempt(db,r,email,"mail");
+    Id workspace=join ? number(db,"SELECT id FROM workspaces WHERE url_key=?","s",key) : 0;
+    sqlite3_close(db);
+    if (!allowed) return problem(r,429,"Too many requests. Try again in a few minutes.");
+    if ((!join || workspace) && !account_mail_enqueue(app,r,join?"join":"reset",email,workspace))
+        return problem(r,503,"Email delivery is temporarily unavailable. Try again shortly.");
+    return ok(r);
+}
+
+static bool new_password(const char *password, char stored[98])
+{
+    char salt[33], hash[65];
+    if (!random_hex(salt,16) || !password_hash(password,salt,hash)) return false;
+    snprintf(stored,98,"%s:%s",salt,hash);
+    OPENSSL_cleanse(hash,sizeof(hash));
+    return true;
+}
+
+static bare_response *reset_password(bare_request *r, Json *j)
+{
+    const char *password=str(j,"password"), *token=str(j,"reset");
+    if (strlen(password)<10 || strlen(password)>256 || strcmp(password,str(j,"confirm")))
+        return problem(r,422,"Enter matching passwords with at least 10 characters.");
+    char digest[65], stored[98];
+    if (!token_digest(token,digest)) return problem(r,422,"This password reset link is unavailable.");
+    sqlite3 *db=chat_db(bare_request_app_context(r));
+    if (!db) return problem(r,503,"Sign-in is temporarily unavailable.");
+    bool allowed=count_attempt(db,r,token,"reset");
+    Id user=allowed ? number(db,"SELECT u.id FROM users u JOIN account_tokens t ON t.email=u.email "
+        "WHERE t.token=? AND t.kind='reset' AND t.expires>unixepoch() AND u.password IS NOT NULL","s",digest) : 0;
+    bool changed=user && new_password(password,stored) && run_sql(db,"BEGIN IMMEDIATE","") &&
+        run_sql(db,"UPDATE users SET password=? WHERE id=? AND password IS NOT NULL AND "
+            "EXISTS(SELECT 1 FROM account_tokens t WHERE t.token=? AND t.kind='reset' "
+            "AND t.email=users.email AND t.expires>unixepoch())","sis",stored,user,digest) &&
+        sqlite3_changes(db) == 1 &&
+        run_sql(db,"DELETE FROM account_tokens WHERE kind='reset' AND email=(SELECT email FROM users WHERE id=?)","i",user) &&
+        run_sql(db,"DELETE FROM account_mail_requests WHERE kind='reset' AND email=(SELECT email FROM users WHERE id=?)","i",user) &&
+        run_sql(db,"DELETE FROM sessions WHERE user_id=?","i",user) && run_sql(db,"COMMIT","");
+    OPENSSL_cleanse(stored,sizeof(stored));
+    sqlite3_close(db);
+    return changed ? ok(r) : problem(r,allowed ? 422 : 429,allowed ?
+        "This password reset link expired or was already used." : "Too many requests. Try again in a few minutes.");
+}
+
+static bare_response *login_or_register(bare_request *r, Json *j, bool signup)
+{
+    const char *email=str(j,"email"), *password=str(j,"password"), *name=str(j,"name"),
+               *invite=str(j,"invite"), *verify=str(j,"verify");
+    if (!account_email(email) || strlen(password)>256 || strlen(password)<(signup?10u:1u) ||
+        (signup && !name_ok(name,80)) || (*invite && *verify))
+        return problem(r,422,"Enter a valid email and password. New passwords need at least 10 characters.");
+    const app_state *app=bare_request_app_context(r);
+    if (signup && app->dedicated_workspace && !*invite && !*verify)
+        return problem(r,422,"Use an invitation or a workspace signup link.");
+    sqlite3 *db=chat_db(app);
+    if (!db) return problem(r,503,"Sign-in is temporarily unavailable.");
+    if (!count_attempt(db,r,email,"password")) {
+        sqlite3_close(db);
+        return problem(r,429,"Too many sign-in attempts. Try again in a few minutes.");
+    }
+    Id user=0, workspace=0;
+    char salt[33]="00000000000000000000000000000000", hash[65], stored[98]={0}, known[98]={0};
+    bare_response *result=NULL;
+    if (signup && new_password(password,stored) && run_sql(db,"BEGIN IMMEDIATE","")) {
+        bool first=!number(db,"SELECT 1 FROM members LIMIT 1","");
+        char initials[3];
+        initials_of(name,initials);
+        if ((first || *invite || *verify || enabled("CHAT_OPEN_SIGNUP")) &&
+            run_sql(db,"INSERT INTO users(email,name,initials,password) VALUES(?,?,?,?)","ssss",email,name,initials,stored)) {
+            user=sqlite3_last_insert_rowid(db);
+            if (*invite) workspace=accept_invite(db,user,email,invite);
+            else if (*verify) workspace=accept_signup(db,user,email,verify);
+            if ((*invite || *verify) ? workspace!=0 : onboarding(db,user,"My workspace"))
+                result=joined_session(r,db,user,workspace);
+        }
+    } else if (!signup) {
+        sqlite3_stmt *s=sql(db,"SELECT id,password FROM users WHERE email=?","s",email);
+        if (s && sqlite3_step(s)==SQLITE_ROW) {
+            user=sqlite3_column_int64(s,0);
+            snprintf(known,sizeof(known),"%s",col(s,1));
+            if (strlen(known)==97) memcpy(salt,known,32);
+        }
+        sqlite3_finalize(s);
+        if (password_hash(password,salt,hash)) {
+            snprintf(stored,sizeof(stored),"%s:%s",salt,hash);
+            if (user && CRYPTO_memcmp(stored,known,97)==0 && run_sql(db,"BEGIN IMMEDIATE","") &&
+                number(db,"SELECT 1 FROM users WHERE id=? AND password=?","is",user,known)) {
+                if (*invite) workspace=accept_invite(db,user,email,invite);
+                else if (*verify) workspace=accept_signup(db,user,email,verify);
+                if ((!*invite && !*verify) || workspace) result=joined_session(r,db,user,workspace);
+            }
+        }
+    }
+    OPENSSL_cleanse(hash,sizeof(hash));
+    OPENSSL_cleanse(stored,sizeof(stored));
+    OPENSSL_cleanse(known,sizeof(known));
+    sqlite3_close(db);
+    return result ? result : problem(r,signup ? 422 : 401,signup ?
+        "Check your invitation or signup link and email. Sign in if you already have an account." :
+        "The email, password or link could not be verified.");
 }
 
 bare_response *auth_write(bare_request *r)
 {
-    if (!strcmp(param(r,"intent"),"demo-member")) {
-        if (!local_demo(r) || !bare_request_header(r,"Origin").len)
-            return problem(r,404,"This sign-in action is unavailable.");
+    const char *intent=param(r,"intent");
+    if (!bare_request_header(r,"Origin").len)
+        return problem(r,403,"An origin header is required for this sign-in action.");
+    if (!strcmp(intent,"demo-member")) {
+        if (!local_demo(r)) return problem(r,404,"This sign-in action is unavailable.");
         sqlite3 *db=chat_db(bare_request_app_context(r));
-        Id id=demo_member(db);
-        bare_response *out=id ? session(r,db,id,NULL) : problem(r,404,"The demo member is unavailable.");
+        Id user=demo_member(db);
+        bare_response *result=user ? session(r,db,user,NULL) : problem(r,404,"The demo member is unavailable.");
         sqlite3_close(db);
-        return out;
+        return result;
     }
-    Json *j = read_json(bare_request_body(r));
-    const char *email = str(j, "email"), *password = str(j, "password"), *name = str(j, "name"),
-               *invite = str(j, "invite");
-    const char *intent = param(r, "intent");
-    bool signup = !strcmp(intent, "register");
-    if (!signup && strcmp(intent, "login")) {
-        json_object_put(j);
-        return problem(r, 404, "This sign-in action is unavailable.");
-    }
-    bool valid = email_ok(email) && strlen(password) <= 256 && strlen(password) >= (signup ? 10u : 1u) &&
-                 (!signup || name_ok(name, 80));
-    if (!valid) {
-        json_object_put(j);
-        return problem(r, 422, "Enter a valid email and password. New passwords need at least 10 characters.");
-    }
-    const app_state *app=bare_request_app_context(r);
-    if (signup && app->dedicated_workspace && !*invite) {
-        json_object_put(j);
-        return problem(r,422,"An invitation is required to join this workspace.");
-    }
-    sqlite3 *db = chat_db(app);
-    if (!db) {
-        json_object_put(j);
-        return problem(r, 503, "Sign-in is temporarily unavailable.");
-    }
-    if (!count_attempt(db, r, email)) {
-        sqlite3_close(db);
-        json_object_put(j);
-        return problem(r, 429, "Too many sign-in attempts. Try again in a few minutes.");
-    }
-    char salt[33] = "00000000000000000000000000000000", hash[65], stored[98] = {0}, known[98] = {0};
-    Id id = 0;
-    if (!signup) {
-        sqlite3_stmt *s = sql(db, "SELECT id,password FROM users WHERE email=?", "s", email);
-        if (s && sqlite3_step(s) == SQLITE_ROW) {
-            id = sqlite3_column_int64(s, 0);
-            snprintf(known, sizeof(known), "%s", col(s, 1));
-            if (strlen(known) == 97)
-                memcpy(salt, known, 32);
-        }
-        sqlite3_finalize(s);
-    } else if (!random_hex(salt, 16))
-        valid = false;
-    valid = valid && password_hash(password, salt, hash);
-    if (valid)
-        snprintf(stored, sizeof(stored), "%s:%s", salt, hash);
-    if (signup && valid) {
-        bool started = run_sql(db, "BEGIN IMMEDIATE", "");
-        bool first = !number(db, "SELECT count(*) FROM members", "");
-        char initials[3];
-        initials_of(name, initials);
-        if (started && (first || *invite || enabled("CHAT_OPEN_SIGNUP")) &&
-            run_sql(db, "INSERT INTO users(email,name,initials,password) VALUES(?,?,?,?)", "ssss", email, name,
-                    initials, stored)) {
-            id = sqlite3_last_insert_rowid(db);
-            if ((*invite ? accept_invite(db, id, email, invite) : onboarding(db, id, "My workspace")) &&
-                run_sql(db, "COMMIT", "")) {
-                bare_response *out = session(r, db, id, NULL);
-                sqlite3_close(db);
-                json_object_put(j);
-                return out;
-            }
-        }
-        if (started)
-            run_sql(db, "ROLLBACK", "");
-    } else if (valid && id && CRYPTO_memcmp(stored, known, 97) == 0) {
-        bool accepted = !*invite;
-        if (*invite && run_sql(db, "BEGIN IMMEDIATE", "")) {
-            accepted = accept_invite(db, id, email, invite) && run_sql(db, "COMMIT", "");
-            if (!accepted)
-                run_sql(db, "ROLLBACK", "");
-        }
-        if (accepted) {
-            bare_response *out = session(r, db, id, NULL);
-            sqlite3_close(db);
-            json_object_put(j);
-            return out;
-        }
-    }
-    sqlite3_close(db);
+    bare_str type=bare_request_header(r,"Content-Type");
+    if (type.len<16 || strncasecmp(type.data,"application/json",16) || (type.len>16 && type.data[16]!=';'))
+        return problem(r,415,"Use a JSON request for this sign-in action.");
+    Json *j=read_json(bare_request_body(r));
+    bare_response *out;
+    if (!strcmp(intent,"request-reset")) out=ask_for_account_mail(r,j,false);
+    else if (!strcmp(intent,"request-join")) out=ask_for_account_mail(r,j,true);
+    else if (!strcmp(intent,"reset")) out=reset_password(r,j);
+    else if (!strcmp(intent,"login") || !strcmp(intent,"register")) out=login_or_register(r,j,!strcmp(intent,"register"));
+    else out=problem(r,404,"This sign-in action is unavailable.");
     json_object_put(j);
-    return problem(r, signup ? 422 : 401,
-                   signup ? "Check your invitation and email. You can sign in if you already have an account."
-                          : "The email, password or invitation could not be verified.");
+    return out;
 }
 
 static bare_status proxy_identity(void *unused, bare_request *r, bare_verified_identity *id)
@@ -536,9 +738,15 @@ bare_response *sso(bare_request *r)
         return problem(r, 401, "The identity broker did not verify this request.");
     const char *issuer = request_string(r, verified.issuer), *subject = request_string(r, verified.subject),
                *email = request_string(r, verified.email);
-    const char *domain = strrchr(email,'@');
-    if (!email_ok(email) || (domain && !strcasecmp(domain,"@chat.invalid")))
+    if (!account_email(email))
         return problem(r, 422, "Your identity provider must share a verified email.");
+    if (google_issuer(issuer)) {
+        const char *domain=strrchr(email,'@')+1;
+        const char *hosted=request_string(r,bare_request_header(r,"X-Chat-SSO-Hosted-Domain"));
+        bool confirmed=matching(bare_request_header(r,"X-Chat-SSO-Email-Verified"),"true");
+        if (!confirmed || (strcasecmp(domain,"gmail.com") && (!*hosted || strcasecmp(domain,hosted))))
+            return problem(r,403,"Use an account hosted by Gmail or Google Workspace, or sign in with email.");
+    }
     sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
         sqlite3_close(db);
@@ -550,12 +758,16 @@ bare_response *sso(bare_request *r)
                 subject, email);
         id = number(db, "SELECT id FROM users WHERE issuer=? AND subject=?", "ss", issuer, subject);
     }
+    const char *key=query(r,"join");
+    Id workspace=join_key(key) ? number(db,"SELECT id FROM workspaces WHERE url_key=?","s",key) : 0;
+    bool may_join=signup_allowed(db,workspace,email);
     Json *invites = rows(db,
                          "SELECT token,role,workspace_id,coalesce(channel_id,0) channel FROM invitations "
-                         "WHERE email=? AND accepted IS NULL AND expires>unixepoch() ORDER BY expires",
+                         "WHERE email=? AND accepted IS NULL AND expires>unixepoch() "
+                         "AND (role<>'guest' OR channel_id IS NOT NULL) ORDER BY expires",
                          "s", email);
     size_t count = json_object_array_length(invites);
-    if (!id && count) {
+    if (!id && (count || may_join)) {
         char initials[3], name[81];
         initials_of(email, initials);
         const char *at = strchr(email, '@');
@@ -565,6 +777,10 @@ bare_response *sso(bare_request *r)
             id = sqlite3_last_insert_rowid(db);
     }
     bool accepted = id > 0;
+    if (accepted && may_join) {
+        accepted=run_sql(db,"INSERT OR IGNORE INTO members(workspace_id,user_id,role) VALUES(?,?,'member')","ii",workspace,id);
+        if (accepted && sqlite3_changes(db)) audit(db,workspace,id,"member.joined_sso",email);
+    }
     for (size_t i = 0; accepted && i < count; i++) {
         Json *invite = json_object_array_get_idx(invites, i);
         Id ws = val(invite, "workspace_id"), channel = val(invite, "channel");
@@ -578,9 +794,10 @@ bare_response *sso(bare_request *r)
             audit(db, ws, id, "member.joined_sso", email);
     }
     json_object_put(invites);
-    bare_response *out = accepted && run_sql(db, "COMMIT", "")
-                             ? session(r, db, id, "/")
-                             : problem(r, 403, "Ask your workspace admin for an invitation.");
+    char redirect[32]="/";
+    if (may_join) snprintf(redirect,sizeof(redirect),"/app/%s",key);
+    bare_response *out = accepted ? session(r,db,id,redirect) :
+        problem(r,403,"Ask your workspace admin for an invitation or signup link.");
     sqlite3_close(db);
     return out;
 }

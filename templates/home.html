@@ -16,15 +16,14 @@
 <link rel="stylesheet" href="/assets/app.css">
 <script defer src="/assets/chat/theme.js"></script>
 <script defer src="/assets/alpine.js"></script>
-<script type="module" src="/assets/chat/app.js?v=17"></script>
+<script type="module" src="/assets/chat/app.js?v=18"></script>
 {{{reload}}}
 </head>
 <body>
 <div id="shell" class="shell" x-data="{ profile: false, workspace: false }" @chat-close-profile.window="profile=false" @chat-close-workspace.window="workspace=false">
 <header class="top">
     <div class="top-left">
-    <a class="brand" href="/" aria-label="Super Simple Chat home"><span class="brand-mark" aria-hidden="true"></span><strong>Super Simple Chat</strong></a>
-    <button id="mobile-sidebar" type="button" data-do="sidebar" aria-controls="workspace-sidebar" aria-expanded="false"><i class="icon i-menu" aria-hidden="true"></i><span class="brand-mark mobile-brand" aria-hidden="true"></span><span id="mobile-workspace-name">Workspace</span><span class="sr-only"> navigation</span></button>
+    <button id="mobile-sidebar" type="button" data-do="sidebar" aria-controls="workspace-sidebar" aria-expanded="false"><i class="icon i-menu" aria-hidden="true"></i><span id="mobile-workspace-icon" aria-hidden="true"></span><span id="mobile-workspace-name">Workspace</span><span class="sr-only"> navigation</span></button>
     <div class="top-nav">
         <button class="icon-button top-button" type="button" data-do="back" title="Go back" aria-label="Go back"><i class="icon i-arrow-left" aria-hidden="true"></i></button>
         <button class="icon-button top-button" type="button" data-do="forward" title="Go forward" aria-label="Go forward"><i class="icon i-arrow-right" aria-hidden="true"></i></button>
@@ -86,7 +85,10 @@
                 <button data-do="channels"><i class="icon i-hash" aria-hidden="true"></i> Channels</button>
                 <button data-do="files"><i class="icon i-files" aria-hidden="true"></i> Files</button>
             </div>
-            <div class="sidebar-groups" id="sidebar-groups"><span class="loading-label">Loading conversations…</span></div>
+            <div class="sidebar-groups" id="sidebar-groups" aria-busy="true">
+                <div class="loading-skeleton sidebar-skeleton" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+                <span class="sr-only" role="status">Loading conversations…</span>
+            </div>
         </div>
     </aside>
     <section class="content" id="content">
@@ -114,7 +116,11 @@
                     <button class="icon-button" type="button" data-do="dismiss-command" aria-label="Dismiss command reply"><i class="icon i-x" aria-hidden="true"></i></button>
                 </div>
                 <form id="composer" class="composer">
-                    <div id="composer-context" class="composer-context" hidden><span></span><button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel"><i class="icon i-x" aria-hidden="true"></i></button></div>
+                    <div id="composer-context" class="composer-context" hidden>
+                        <i class="icon" data-compose-context-icon aria-hidden="true"></i>
+                        <div><strong data-compose-context-title></strong><p data-compose-context-preview hidden></p></div>
+                        <button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel"><i class="icon i-x" aria-hidden="true"></i></button>
+                    </div>
                     {{>composer_format}}
                     <div class="composer-input"><textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea></div>
                     <div class="composer-actions">
@@ -133,17 +139,86 @@
             </div>
         </section>
         <section class="panel-page" id="panel-page" hidden></section>
+        <div class="page-progress" id="page-progress" role="status" hidden><div class="loading-status"><span class="loading-spinner" aria-hidden="true"></span><span>Loading…</span></div></div>
     </section>
     <aside class="drawer" id="drawer" aria-label="Channel details">
         <div class="panel-resizer" data-resize="drawer" role="separator" tabindex="0" aria-label="Resize details panel" aria-orientation="vertical" aria-controls="drawer"></div>
         <div class="drawer-head"><h2 id="drawer-title">Channel details</h2><button type="button" class="icon-button" data-do="close-drawer" aria-label="Close details"><i class="icon i-x" aria-hidden="true"></i></button></div>
-        <div class="drawer-scroll" id="drawer-body"><div class="drawer-loading">Loading channel details…</div></div>
+        <div class="drawer-scroll" id="drawer-body"></div>
     </aside>
 </main>
 </div>
 <dialog id="dialog" class="dialog"><div id="dialog-body"></div></dialog>
-<dialog id="meeting" class="meeting"><div id="meeting-body"></div></dialog>
+<dialog id="meeting" class="meeting" aria-labelledby="meeting-title"><div id="meeting-body"></div></dialog>
+<section class="meeting-mini" id="meeting-mini" aria-label="Active call" hidden>
+    <span class="meeting-mini-signal"><i class="icon i-video" aria-hidden="true"></i></span>
+    <button type="button" class="meeting-mini-title" data-call="restore"><span data-mini-title></span><small>Return to call</small></button>
+    <button type="button" class="icon-button" data-call="mic" aria-label="Mute microphone"><i class="icon i-mic" aria-hidden="true"></i></button>
+    <button type="button" class="icon-button meeting-mini-leave" data-call="leave" aria-label="Leave call"><i class="icon i-phone-off" aria-hidden="true"></i></button>
+</section>
 <div id="toast" class="toast" role="status" hidden></div>
+<template id="template-meeting">
+    <header class="meeting-head">
+        <div class="meeting-head-icon"><i class="icon i-video" aria-hidden="true"></i></div>
+        <div class="meeting-heading">
+            <h2 tabindex="-1" id="meeting-title"></h2>
+            <span class="meeting-status" id="meeting-status" role="status">Connecting…</span>
+        </div>
+        <span class="meeting-status recording" id="recording-status" role="status" hidden></span>
+        <button type="button" class="icon-button" data-call="minimize" aria-label="Minimize call" title="Minimize call"><i class="icon i-minimize" aria-hidden="true"></i></button>
+    </header>
+    <div class="meeting-workspace">
+        <main class="meeting-stage" aria-label="Call participants and screen share">
+            <div class="meeting-waiting" role="status"><span class="loading-spinner" aria-hidden="true"></span><span>Starting the call…</span></div>
+            <div class="screen-stage"><video id="screen-video" autoplay playsinline muted></video><canvas id="screen-canvas"></canvas></div>
+            <div class="video-grid" id="video-grid"></div>
+        </main>
+        <aside class="meeting-chat" aria-labelledby="meeting-chat-title" hidden>
+            <div class="meeting-sidebar-head"><h3 id="meeting-chat-title">Call chat</h3><button type="button" class="icon-button" data-call="chat" aria-label="Close call chat"><i class="icon i-x" aria-hidden="true"></i></button></div>
+            <div class="meeting-chat-messages">
+                <p class="meeting-chat-empty" role="status">Loading call chat…</p>
+                <div class="meeting-chat-feed"></div>
+            </div>
+            <form class="meeting-chat-form">
+                <label class="sr-only" for="meeting-chat-input">Message to call</label>
+                <textarea id="meeting-chat-input" rows="2" name="body" placeholder="Message to call…" maxlength="8000" required></textarea>
+                <button type="submit" class="primary" aria-label="Send to call chat" title="Send to call chat"><i class="icon i-send" aria-hidden="true"></i></button>
+            </form>
+            <button type="button" class="meeting-thread-link" data-call="thread"><span>Open conversation thread</span><i class="icon i-arrow-up-right" aria-hidden="true"></i></button>
+        </aside>
+        <aside class="meeting-devices" aria-labelledby="meeting-devices-title" hidden>
+            <div class="meeting-sidebar-head"><h3 id="meeting-devices-title">Audio &amp; video</h3><button type="button" class="icon-button" data-call="devices" aria-label="Close device settings"><i class="icon i-x" aria-hidden="true"></i></button></div>
+            <div class="meeting-devices-body">
+                <label><span id="meeting-device-mic">Microphone</span><select aria-labelledby="meeting-device-mic" data-device="audioinput"><option value="">System default</option></select></label>
+                <label><span id="meeting-device-camera">Camera</span><select aria-labelledby="meeting-device-camera" data-device="videoinput"><option value="">System default</option></select></label>
+                <label><span id="meeting-device-output">Speakers</span><select aria-labelledby="meeting-device-output" data-device="audiooutput"><option value="">System default</option></select></label>
+                <button type="button" class="secondary" data-call="pick-output" hidden><span>Choose speaker…</span></button>
+                <small class="meeting-output-note" hidden>Your browser uses your system’s speaker settings.</small>
+                <p>Tap <kbd>Space</kbd> to mute or unmute. Hold it to temporarily switch your microphone.</p>
+            </div>
+        </aside>
+    </div>
+    <p class="meeting-notice" role="status" hidden></p>
+    <footer class="meeting-actions" aria-label="Call controls">
+        <div class="meeting-tools">
+            <button type="button" class="meeting-control" data-call="mic"><i class="icon i-mic" aria-hidden="true"></i><span>Mute</span></button>
+            <button type="button" class="meeting-control" data-call="camera"><i class="icon i-video" aria-hidden="true"></i><span>Camera</span></button>
+            <button type="button" class="meeting-control" data-call="screen"><i class="icon i-monitor-up" aria-hidden="true"></i><span>Share screen</span></button>
+            <button type="button" class="meeting-control" data-call="chat" aria-expanded="false"><i class="icon i-chat" aria-hidden="true"></i><span>Chat</span></button>
+            <button type="button" class="meeting-control" data-call="devices" aria-expanded="false"><i class="icon i-settings" aria-hidden="true"></i><span>Devices</span></button>
+        </div>
+        <div class="meeting-tools meeting-extra-tools">
+            <button type="button" class="meeting-control" data-call="play" hidden><i class="icon i-headset" aria-hidden="true"></i><span>Enable call audio</span></button>
+            <button type="button" class="meeting-control" data-call="draw" hidden><i class="icon i-pen-line" aria-hidden="true"></i><span>Annotate</span></button>
+            <button type="button" class="meeting-control" data-call="clear" hidden><i class="icon i-eraser" aria-hidden="true"></i><span>Clear marks</span></button>
+            <button type="button" class="meeting-control" data-call="record" hidden><i class="icon i-circle-dot" aria-hidden="true"></i><span>Record</span></button>
+        </div>
+        <div class="meeting-tools meeting-exit-tools">
+            <button type="button" class="meeting-control" data-call="end" hidden><span>End for everyone</span></button>
+            <button type="button" class="meeting-control meeting-leave" data-call="leave"><i class="icon i-phone-off" aria-hidden="true"></i><span>Leave</span></button>
+        </div>
+    </footer>
+</template>
 <template id="template-dialog">
     <div class="dialog-head"><h2></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close"><i class="icon i-x" aria-hidden="true"></i></button></div>
     <div class="dialog-content"></div>
@@ -194,8 +269,31 @@
     </div>
 </template>
 <template id="template-record">
-    <div class="record-preview"><video playsinline muted autoplay></video></div><p data-record-status>Allow access to begin.</p>
-    <div class="dialog-buttons"><button type="button" class="secondary" data-close-dialog>Cancel</button><button class="primary" type="button" data-stop disabled>Stop</button></div>
+    <div class="clip-recorder" data-phase="setup">
+        <div class="clip-stage">
+            <video data-clip-camera playsinline muted autoplay hidden></video>
+            <div class="clip-audio" data-clip-audio>
+                <span class="clip-symbol"><i class="icon i-mic" aria-hidden="true"></i></span>
+                <div class="clip-level" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+            </div>
+            <span class="clip-timer" data-clip-timer aria-hidden="true"><span></span><time>0:00</time></span>
+        </div>
+        <div data-clip-playback hidden></div>
+        <div class="clip-readout">
+            <p data-clip-status role="status">Preparing your microphone…</p>
+            <label class="clip-meter" data-clip-meter><span>Mic level</span><meter min="0" max="1" value="0" aria-label="Microphone input level"></meter></label>
+        </div>
+        <div class="clip-devices">
+            <label><span>Microphone</span><select data-clip-mic aria-label="Microphone" disabled><option value="">System default</option></select></label>
+            <label data-clip-camera-picker hidden><span>Camera</span><select data-clip-video aria-label="Camera" disabled><option value="">System default</option></select></label>
+        </div>
+        <p data-clip-error class="form-error" role="alert" hidden></p>
+        <div class="dialog-buttons">
+            <button type="button" class="secondary" data-close-dialog>Cancel</button>
+            <button type="button" class="secondary" data-clip-retry hidden>Retake</button>
+            <button type="button" class="primary clip-main" data-clip-main disabled><i class="icon i-circle-dot" aria-hidden="true"></i><span>Start recording</span></button>
+        </div>
+    </div>
 </template>
 <template id="template-help">
     <p><strong>⌘ / Ctrl + K</strong> searches your workspace. <strong>Enter</strong> sends a message and <strong>Shift + Enter</strong> adds a line.</p>
@@ -232,7 +330,17 @@
         </div>
     </form>
 </template>
-<template id="template-drawer-loading"><div class="drawer-loading">Loading channel details…</div></template>
+<template id="template-loading">
+    <div class="loading-status" data-pending-placeholder role="status"><span class="loading-spinner" aria-hidden="true"></span><span data-loading-label>Loading…</span></div>
+</template>
+<template id="template-timeline-loading">
+    <div data-pending-placeholder>
+        <div class="loading-skeleton timeline-skeleton" aria-hidden="true">
+            <div><span></span><span></span><span></span></div><div><span></span><span></span><span></span></div><div><span></span><span></span><span></span></div>
+        </div>
+        <span class="sr-only" role="status">Loading messages…</span>
+    </div>
+</template>
 <template id="template-outbox"><div class="data-box"><h3>Queued messages</h3></div></template>
 <template id="template-offline-preferences">
     <p>Reconnect to update your profile.</p><div data-outbox></div>
@@ -243,7 +351,7 @@
 <template id="template-secret">
     <p></p><label><span></span><input readonly data-focus></label>
     <p class="form-error" role="alert" hidden></p>
-    <div class="dialog-buttons"><button type="button" class="primary" data-copy-secret><i class="icon i-link" aria-hidden="true"></i><span aria-live="polite">Copy</span></button></div>
+    <div class="dialog-buttons"><button type="button" class="secondary" data-copy-secret-link hidden>Copy link</button><button type="button" class="primary" data-copy-secret><i class="icon i-link" aria-hidden="true"></i><span aria-live="polite">Copy</span></button></div>
 </template>
 <script type="module" src="/assets/chat/register.js"></script>
 </body>

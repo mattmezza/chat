@@ -91,7 +91,7 @@ static void headers(bare_request *r, bare_response *response, void *unused)
     bare_response_header(response, "Referrer-Policy", "same-origin");
     bare_response_header(response, "X-Frame-Options", "DENY");
     bare_response_header(response, "Permissions-Policy",
-                         "camera=(self), microphone=(self), display-capture=(self)");
+                         "camera=(self), microphone=(self), display-capture=(self), speaker-selection=(self)");
     const char *policy=
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; "
@@ -148,6 +148,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/manifest.webmanifest", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/offline", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/preferences/{tab}", BARE_SESSION, preferences_view),
+    ROUTE(BARE_GET, "/w/{workspace}/preferences/{tab}", BARE_SESSION, preferences_view),
     ROUTE(BARE_GET, "/recent-chats", BARE_SESSION, view_recent_chats),
     ROUTE(BARE_GET, "/w/{workspace}/profiles/{user}", BARE_SESSION, contact_profile),
     ROUTE(BARE_GET, "/w/{workspace}/scheduled/{scheduled}", BARE_SESSION, scheduled_edit_fields),
@@ -165,6 +166,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_POST, "/auth/signout", BARE_SESSION, signout),
     ROUTE(BARE_POST, "/authenticate/{intent}", BARE_PUBLIC, auth_write),
     ROUTE(BARE_POST, "/account/{tab}", BARE_SESSION, account_write),
+    ROUTE(BARE_POST, "/w/{workspace}/account/{tab}", BARE_SESSION, account_write),
     FILE_UPLOAD("/profile/avatar", avatar_upload),
     ROUTE(BARE_GET, "/avatars/{user}", BARE_SESSION, avatar_read),
     ROUTE(BARE_GET, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
@@ -181,6 +183,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/notifications/push", BARE_SESSION, push_settings),
     ROUTE(BARE_POST, "/notifications/push", BARE_SESSION, push_settings),
     ROUTE(BARE_GET, "/activity", BARE_SESSION, activity_feed),
+    ROUTE(BARE_GET, "/w/{workspace}/activity", BARE_SESSION, activity_feed),
     ROUTE(BARE_POST, "/activity", BARE_SESSION, activity_write),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/mentions", BARE_SESSION, mention_picker),
     ROUTE(BARE_GET, "/state", BARE_SESSION, state_view),
@@ -209,6 +212,8 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/settings/{action}", BARE_SESSION, workspace_action),
+    FILE_UPLOAD("/w/{workspace}/icon", workspace_icon_upload),
+    ROUTE(BARE_GET, "/w/{workspace}/icon", BARE_SESSION, workspace_icon_read),
     ROUTE(BARE_GET, "/w/{workspace}/members/{view}", BARE_SESSION, member_list),
     ROUTE(BARE_GET, "/w/{workspace}/insights/{view}", BARE_SESSION, insights),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/insights/{view}", BARE_SESSION, insights),

@@ -266,6 +266,8 @@ void chat_jobs(const app_state *app)
             sqlite3_close(db);
         } else if (!strcmp(job.kind,"notification_delivery")) {
             completed=dispatch_notifications(app);
+        } else if (!strcmp(job.kind,"account_mail")) {
+            completed=account_mail_deliver(app,job.payload);
         }
         if (completed) bare_job_ack(app->db, time(NULL), &job);
         else {

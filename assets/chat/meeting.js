@@ -1,14 +1,14 @@
 import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-v0.1.0.js";
 
 export function createMeeting(ui) {
-  const { api, path, upload, toast, icon, esc, avatar, getState, refresh } = ui;
+  const { api, path, upload, toast, esc, avatar, getState, refresh, template,
+    fragment, prepareTimeline, openThread, nonce } = ui;
   const modal = document.querySelector("#meeting");
   const root = document.querySelector("#meeting-body");
+  const mini = document.querySelector("#meeting-mini");
   const $ = (name) => root.querySelector(name);
   let call = null;
 
-  const action = (name, label, i, kind = "secondary") =>
-    `<button class="${kind}" type="button" data-call="${name}">${icon(i)} <span>${label}</span></button>`;
   function label(name, text, i, active) {
     const element = $(`[data-call="${name}"]`);
     if (!element) return;
@@ -21,6 +21,13 @@ export function createMeeting(ui) {
     const element = $("#meeting-status");
     if (element) element.textContent = text;
   }
+  function notice(text) {
+    const element = $(".meeting-notice");
+    if (element && modal.open) {
+      element.hidden = !text;
+      element.textContent = text;
+    } else if (text) toast(text);
+  }
   function recordingStatus(call) {
     const who = [...call.recorders].map((peer) =>
       peer === call.peer
@@ -32,25 +39,111 @@ export function createMeeting(ui) {
       output.hidden = !who.length;
       output.textContent = who.length ? `● Recording · ${who.join(", ")}` : "";
     }
+    const control = $("[data-call=record]");
+    if (control && call.recordings) {
+      const reserved = !call.rec && !!who.length && !call.recorders.has(call.peer);
+      control.disabled = reserved || call.rec?.recorder.state === "inactive";
+      control.title = reserved ? "Another participant is recording" : "";
+    }
   }
   function markup(current) {
-    const state = getState();
-    const channel = state.data.channels.find((c) => c.id === current.channel);
-    root.innerHTML = `<header class="dialog-head"><div><h2>${esc(channel?.name || "Super Simple Chat call")}</h2>
-            <span class="meeting-status" id="meeting-status">${current.mode === "voice" ? "Voice meeting" : "Video meeting"}</span>
-            <span class="meeting-status recording" id="recording-status" role="status" hidden></span></div></header>
-            <div class="meeting-stage"><div class="screen-stage"><video id="screen-video" autoplay playsinline muted></video><canvas id="screen-canvas"></canvas></div>
-            <div class="video-grid" id="video-grid"></div></div><footer class="meeting-actions">
-            ${action("mic", "Mute", "mic")}${action("camera", "Camera", "video")}${action("screen", "Share screen", "monitor-up")}
-            ${action("play", "Enable call audio", "mic")}
-            ${action("draw", "Annotate", "pen-line")}${action("clear", "Clear marks", "eraser")}${action("record", "Record", "circle-dot")}
-            ${action("leave", "Leave", "phone-off", "danger-button")}
-            ${current.canEnd ? action("end", "End for everyone", "phone-off", "danger-button") : ""}</footer>`;
-    $("[data-call=play]").hidden = true;
-    $("[data-call=draw]").hidden = true;
-    $("[data-call=clear]").hidden = true;
-    modal.showModal();
+    root.replaceChildren(template("meeting"));
+    $("#meeting-title").textContent = current.title;
+    mini.querySelector("[data-mini-title]").textContent = current.title;
+    for (const control of root.querySelectorAll(".meeting-actions button:not([data-call=leave])"))
+      control.disabled = true;
+    restore(current);
     installDrawing(current);
+    installChat(current);
+    installKeys(current);
+  }
+  function minimize(current) {
+    if (!modal.open) return;
+    releaseSpace(current, true);
+    current.minimized = true;
+    modal.close();
+    mini.hidden = false;
+    mini.querySelector("[data-call=restore]").focus();
+    reportTiles(current);
+  }
+  function restore(current) {
+    current.minimized = false;
+    mini.hidden = true;
+    if (!modal.open) modal.showModal();
+    $("#meeting-title")?.focus();
+    reportTiles(current);
+    if (current.sidebar === "chat") loadChat(current);
+  }
+  function renderSidebar(current, panel) {
+    current.sidebar = current.sidebar === panel ? "" : panel;
+    for (const type of ["chat", "devices"]) {
+      const visible = type === current.sidebar;
+      $(`.meeting-${type}`).hidden = !visible;
+      $(`.meeting-actions [data-call=${type}]`).setAttribute("aria-expanded", String(visible));
+    }
+    if (current.sidebar === "chat") loadChat(current);
+    if (current.sidebar === "devices") devices(current).catch((error) => notice(error.message));
+    reportTiles(current);
+  }
+  async function loadChat(current, force = false) {
+    if (!current.thread || current.minimized || current.sidebar !== "chat" || current.abort.signal.aborted) return;
+    if (current.chatRequest) {
+      current.reloadChat ||= force || current.chatRevision !== current.revision;
+      return;
+    }
+    if (!force && current.chatRevision !== undefined && current.chatRevision === current.revision) return;
+    current.chatRequest = true;
+    const list = $(".meeting-chat-messages"), live = !list.querySelector("article") ||
+      list.scrollHeight - list.scrollTop - list.clientHeight < 75;
+    const requestedRevision = current.revision;
+    try {
+      const found = await fragment(path(current.channel, current.ws) + "/timeline?" +
+        new URLSearchParams({ thread: current.thread, read: "0" }), current.abort.signal);
+      if (current.abort.signal.aborted) return;
+      const replies = [...found.querySelectorAll("article[data-message]")].filter(
+        (message) => +message.dataset.message !== current.thread,
+      );
+      for (const reply of replies) reply.removeAttribute("id");
+      $(".meeting-chat-empty").textContent = "Messages here stay in the conversation’s call thread.";
+      $(".meeting-chat-empty").hidden = !!replies.length;
+      const feed = $(".meeting-chat-feed");
+      feed.replaceChildren(...replies);
+      prepareTimeline(feed);
+      current.chatRevision = requestedRevision ?? -1;
+      if (live || force) list.scrollTop = list.scrollHeight;
+    } catch (reason) {
+      if (!current.abort.signal.aborted) notice(reason.message);
+    } finally {
+      current.chatRequest = false;
+      if (current.reloadChat) {
+        current.reloadChat = false;
+        loadChat(current, true);
+      }
+    }
+  }
+  function installChat(current) {
+    const form = $(".meeting-chat-form"), input = form.elements.body;
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = input.value.trim(), send = form.querySelector("button");
+      if (!body || send.disabled || !current.thread) return;
+      send.disabled = true;
+      try {
+        await api(path(current.channel, current.ws) + "/messages/send", { body, thread: current.thread, nonce: nonce() });
+        if (input.value.trim() === body) input.value = "";
+        loadChat(current, true);
+      } catch (error) {
+        notice(error.message);
+      } finally {
+        send.disabled = false;
+      }
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && getState().data.me.send_enter !== 0) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
   }
   function tile(peer, user, isMe) {
     const node = document.createElement("div");
@@ -62,6 +155,8 @@ export function createMeeting(ui) {
   }
   function playable(element, stream) {
     if (element.srcObject !== stream) element.srcObject = stream;
+    if (!element.muted && call?.speaker !== undefined && element.setSinkId && element.sinkId !== call.speaker)
+      element.setSinkId(call.speaker).catch(() => {});
     element.play().catch(error => {
       const prompt = $("[data-call=play]");
       if (prompt && error.name === "NotAllowedError" && element.isConnected && !element.muted)
@@ -70,18 +165,21 @@ export function createMeeting(ui) {
   }
   async function connect(intent, mode, roomId) {
     if (call) {
-      toast("Leave the current meeting first.");
+      if (roomId === call.room || call.channel === getState().channel && call.ws === getState().workspace) restore(call);
+      else toast("You’re already in a call. Leave it before joining another.");
       return;
     }
     if (!preflight().webrtc) throw Error("This browser does not support WebRTC calls.");
     const state = getState();
     const channel = state.channel, ws = state.workspace;
+    const conversation = state.data.channels.find((entry) => entry.id === channel);
     const current = {
       room: roomId,
       channel,
       ws,
       origin: path(channel, ws) + "/meeting/",
       mode,
+      title: conversation ? (conversation.kind === "dm" ? "" : "#") + conversation.name : "Call",
       uploadLimit: getState().data.upload_max || 32 * 1024 * 1024,
       canEnd: false,
       abort: new AbortController(),
@@ -94,6 +192,7 @@ export function createMeeting(ui) {
     call = current;
     const signal = current.abort.signal;
     try {
+      markup(current);
       if (intent === "start") {
         const created = await api(current.origin + "start", { mode }, { signal });
         current.room = created.room;
@@ -106,10 +205,12 @@ export function createMeeting(ui) {
       current.mode = info.mode;
       current.peer = "u" + state.data.me.id;
       current.canEnd = info.can_end;
-      markup(current);
+      current.thread = info.thread;
+      current.recordings = info.recordings;
+      $(".meeting-waiting").hidden = true;
       current.self = tile(current.peer, state.data.me, true);
       status("Connecting…");
-      let notice;
+      let mediaNotice;
       try {
         current.capture = await preview({ microphone: true, camera: current.mode === "video" });
       } catch {
@@ -117,11 +218,11 @@ export function createMeeting(ui) {
         if (current.mode === "video") {
           try {
             current.capture = await preview({ microphone: true, camera: false });
-            notice = "Camera unavailable. You can still use voice.";
+            mediaNotice = "Camera unavailable. You can still use voice.";
           } catch {}
         }
         current.capture ??= new MediaStream();
-        notice ??= "Media access is off. You can listen or enable devices below.";
+        mediaNotice ??= "Media access is off. You can listen or enable devices below.";
       }
       if (signal.aborted) {
         current.capture.getTracks().forEach(track => track.stop());
@@ -134,6 +235,10 @@ export function createMeeting(ui) {
         return;
       }
       current.local = current.sdk.localStream;
+      for (const control of root.querySelectorAll(".meeting-actions button")) control.disabled = false;
+      $(".meeting-actions [data-call=chat]").disabled = !current.thread;
+      $("[data-call=end]").hidden = !current.canEnd;
+      $("[data-call=record]").hidden = !current.recordings;
       const listen = { signal };
       current.sdk.addEventListener("participants", () => {
         syncMedia(current);
@@ -153,10 +258,13 @@ export function createMeeting(ui) {
       }, listen);
       document.addEventListener("visibilitychange", () => reportTiles(current), listen);
       window.addEventListener("resize", () => reportTiles(current), listen);
+      navigator.mediaDevices?.addEventListener("devicechange", () => {
+        if (current.sidebar === "devices") devices(current).catch(() => {});
+      }, listen);
       syncMedia(current);
       eventSocket(current);
       fetchEvents(current);
-      if (notice) status(notice);
+      if (mediaNotice) notice(mediaNotice);
     } catch (reason) {
       if (signal.aborted) return;
       await finish(current, false);
@@ -189,7 +297,13 @@ export function createMeeting(ui) {
       if (message.ended) {
         toast("The call has ended or your access has changed.");
         finish(current, false);
-      } else if (message.events > current.cursor) fetchEvents(current);
+      } else {
+        if (message.events > current.cursor) fetchEvents(current);
+        if (Number.isInteger(message.revision) && current.revision !== message.revision) {
+          current.revision = message.revision;
+          loadChat(current);
+        }
+      }
     });
     socket.addEventListener("close", () => {
       clearTimeout(waiting);
@@ -240,8 +354,8 @@ export function createMeeting(ui) {
   }
 
   function reportTiles(current) {
-    current.sdk.setVisibleTiles([...current.links].map(([participantId, link]) =>
-      ({ participantId, height: link.node.clientHeight || 200 })), { hidden: document.hidden });
+    current.sdk?.setVisibleTiles([...current.links].map(([participantId, link]) =>
+      ({ participantId, height: link.node.clientHeight || 200 })), { hidden: !current.rec && (document.hidden || current.minimized) });
   }
 
   function syncMedia(current) {
@@ -254,6 +368,9 @@ export function createMeeting(ui) {
     const camera = current.local.getVideoTracks().some(track => track.enabled && track.readyState === "live");
     label("mic", mic ? "Mute" : "Unmute", mic ? "mic" : "mic-off", mic);
     label("camera", camera ? "Camera off" : "Camera on", camera ? "video" : "video-off", camera);
+    const miniMic = mini.querySelector("[data-call=mic]");
+    miniMic.setAttribute("aria-label", mic ? "Mute microphone" : "Unmute microphone");
+    miniMic.querySelector(".icon").className = `icon i-${mic ? "mic" : "mic-off"}`;
     const self = current.self.querySelector("video");
     self.hidden = !camera;
     if (camera) playable(self, current.local);
@@ -311,6 +428,7 @@ export function createMeeting(ui) {
       tilesChanged = true;
     }
     if (tilesChanged) reportTiles(current);
+    $("#video-grid").dataset.tiles = current.links.size + 1;
     const video = $("#screen-video");
     if (screen?.track !== current.screenTrack) {
       current.screenTrack = screen?.track;
@@ -357,6 +475,104 @@ export function createMeeting(ui) {
     current.strokes.set(screen, list);
     redraw(current);
   }
+  const micEnabled = (current) => current.local?.getAudioTracks().some((track) => track.enabled && track.readyState === "live");
+  function setMicrophone(current, enabled) {
+    const change = (current.micQueue || Promise.resolve()).then(async () => {
+      if (current.abort.signal.aborted) return;
+      const device = enabled && (current.micSwitch || !current.local.getAudioTracks().length)
+        ? current.microphone || undefined : undefined;
+      await current.sdk?.setMicrophone(enabled, device);
+      if (enabled) current.micSwitch = false;
+    });
+    current.micQueue = change.catch((error) => notice(error.message));
+    return current.micQueue;
+  }
+  function releaseSpace(current, interrupted = false) {
+    const press = current.space;
+    if (!press) return;
+    clearTimeout(press.timer);
+    current.space = null;
+    if (press.held || !interrupted) setMicrophone(current, press.held ? press.before : !press.before);
+  }
+  function installKeys(current) {
+    const listen = { signal: current.abort.signal };
+    window.addEventListener("keydown", (event) => {
+      if (event.code !== "Space" || !modal.open || !current.local || event.altKey || event.ctrlKey ||
+          event.metaKey || event.shiftKey || event.defaultPrevented ||
+          event.target.closest?.("input,textarea,select,button,a,[contenteditable=true],[role=button]")) return;
+      event.preventDefault();
+      if (event.repeat || current.space) return;
+      const press = { before: !!micEnabled(current), held: false };
+      current.space = press;
+      press.timer = setTimeout(() => {
+        press.held = true;
+        setMicrophone(current, !press.before);
+      }, 240);
+    }, listen);
+    window.addEventListener("keyup", (event) => {
+      if (event.code !== "Space" || !current.space) return;
+      event.preventDefault();
+      releaseSpace(current);
+    }, listen);
+    window.addEventListener("blur", () => releaseSpace(current, true), listen);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) releaseSpace(current, true);
+    }, listen);
+  }
+  async function devices(current) {
+    const found = await navigator.mediaDevices?.enumerateDevices() || [];
+    if (current.abort.signal.aborted) return;
+    const choices = [
+      ["audioinput", "Microphone", current.microphone ?? current.local.getAudioTracks()[0]?.getSettings().deviceId],
+      ["videoinput", "Camera", current.camera ?? current.local.getVideoTracks()[0]?.getSettings().deviceId],
+      ["audiooutput", "Speaker", current.speaker],
+    ];
+    for (const [kind, label, selection] of choices) {
+      const input = $(`[data-device=${kind}]`);
+      const options = [new Option("System default", "")];
+      for (const device of found.filter((candidate) => candidate.kind === kind && candidate.deviceId && candidate.deviceId !== "default"))
+        options.push(new Option(device.label || `${label} ${options.length}`, device.deviceId));
+      input.replaceChildren(...options);
+      input.value = options.some((option) => option.value === selection) ? selection : "";
+    }
+    const supportsOutput = typeof HTMLMediaElement.prototype.setSinkId === "function";
+    $("[data-device=audiooutput]").disabled = !supportsOutput;
+    $(".meeting-output-note").hidden = supportsOutput;
+    $("[data-call=pick-output]").hidden = !supportsOutput || !navigator.mediaDevices?.selectAudioOutput;
+  }
+  async function chooseSpeaker(current, value) {
+    const outputs = [...root.querySelectorAll(".meeting-tile video:not([muted])")];
+    await Promise.all(outputs.map((element) => element.setSinkId(value)));
+    current.speaker = value;
+  }
+  root.addEventListener("change", async (event) => {
+    const { device } = event.target.dataset;
+    const current = call;
+    if (!device || !current?.sdk) return;
+    const value = event.target.value;
+    const control = device === "audioinput" ? $("[data-call=mic]") : device === "videoinput" ? $("[data-call=camera]") : null;
+    event.target.disabled = true;
+    if (control) control.disabled = true;
+    try {
+      const selection = value || (device === "audiooutput" ? "" : (await navigator.mediaDevices.enumerateDevices()).find(
+        (item) => item.kind === device && item.deviceId && item.deviceId !== "default",
+      )?.deviceId);
+      if (device === "audioinput") {
+        if (micEnabled(current)) await current.sdk.setMicrophone(true, selection);
+        else current.micSwitch = true;
+        current.microphone = selection;
+      } else if (device === "videoinput") {
+        if (current.local.getVideoTracks().length) await current.sdk.setCamera(true, selection);
+        current.camera = selection;
+      } else await chooseSpeaker(current, value);
+    } catch (reason) {
+      notice(reason.message);
+      devices(current).catch(() => {});
+    } finally {
+      event.target.disabled = false;
+      if (control) control.disabled = false;
+    }
+  });
   function installDrawing(current) {
     const canvas = $("#screen-canvas"),
       video = $("#screen-video");
@@ -414,147 +630,155 @@ export function createMeeting(ui) {
     rec.sources.set(peer, source);
   }
   function drawRecording(current, ctx) {
+    if (current !== call) return;
     const { width, height } = ctx.canvas;
-    ctx.fillStyle = "#21192a";
+    ctx.fillStyle = "#111b22";
     ctx.fillRect(0, 0, width, height);
-    const screen = $("#screen-video"),
-      canvas = $("#screen-canvas");
+    const screen = $("#screen-video"), canvas = $("#screen-canvas");
     const fit = (video, x, y, w, h) => {
       const ratio = Math.min(w / video.videoWidth, h / video.videoHeight);
-      const vw = video.videoWidth * ratio,
-        vh = video.videoHeight * ratio;
-      ctx.drawImage(video, x + (w - vw) / 2, y + (h - vh) / 2, vw, vh);
-      return [x + (w - vw) / 2, y + (h - vh) / 2, vw, vh];
+      const vw = video.videoWidth * ratio, vh = video.videoHeight * ratio;
+      const region = [x + (w - vw) / 2, y + (h - vh) / 2, vw, vh];
+      ctx.drawImage(video, ...region);
+      return region;
     };
-    if (current.activeScreen && screen.readyState >= 2 && screen.videoWidth) {
-      const coordinates = fit(screen, 0, 0, width, height);
-      ctx.drawImage(canvas, ...coordinates);
-      return;
-    }
+    const sharing = current.activeScreen && screen.readyState >= 2 && screen.videoWidth;
+    const split = sharing ? Math.round(width * 0.73) : 0;
+    if (sharing) ctx.drawImage(canvas, ...fit(screen, 0, 0, split, height));
     const tiles = [...root.querySelectorAll(".meeting-tile")];
-    const columns = Math.ceil(Math.sqrt(tiles.length)),
-      rows = Math.ceil(tiles.length / columns);
-    const w = width / columns,
-      h = height / rows;
+    const columns = sharing ? Math.max(1, Math.ceil(tiles.length / 6)) : Math.ceil(Math.sqrt(tiles.length));
+    const rows = Math.ceil(tiles.length / columns);
+    const w = (width - split) / columns, h = height / rows;
     for (const [index, tile] of tiles.entries()) {
-      const video = tile.querySelector("video"),
-        x = (index % columns) * w,
-        y = Math.floor(index / columns) * h;
-      if (!video.hidden && video.readyState >= 2 && video.videoWidth)
-        fit(video, x, y, w, h);
+      const video = tile.querySelector("video"), x = split + (index % columns) * w, y = Math.floor(index / columns) * h;
+      if (!video.hidden && video.readyState >= 2 && video.videoWidth) fit(video, x, y, w, h);
       else {
-        ctx.fillStyle = "#342644";
-        ctx.fillRect(x + 5, y + 5, w - 10, h - 10);
-        ctx.fillStyle = "#e8d7fa";
-        ctx.font = "bold 25px sans-serif";
+        ctx.fillStyle = "#2c444d";
+        ctx.fillRect(x + 4, y + 4, w - 8, h - 8);
+        ctx.fillStyle = "#e2f5f2";
+        ctx.font = "bold 18px sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText(
-          tile.querySelector(".label").textContent,
-          x + w / 2,
-          y + h / 2,
-          w - 15,
-        );
+        ctx.fillText(tile.querySelector(".label").textContent, x + w / 2, y + h / 2, w - 16);
       }
     }
   }
-  function record(current) {
+  async function releaseRecording(current, ticket) {
+    await api(current.origin + "record-release", { room: current.room, ticket }).catch(() => {});
+  }
+  async function record(current) {
     if (current.rec) {
-      if (current.rec.recorder.state === "recording")
-        current.rec.recorder.stop();
+      if (current.rec.recorder.state === "recording") current.rec.recorder.stop();
       return current.rec.finished;
     }
-    if (!window.MediaRecorder || !window.AudioContext)
-      throw Error("Recording is unavailable in this browser.");
-    if (
-      !window.confirm(
-        "Start recording this meeting? A recording indicator will be shown to participants and the file will be shared in this conversation.",
-      )
-    )
-      return;
+    if (!current.recordings || current.claiming) return;
     const canvas = document.createElement("canvas");
-    canvas.width = 960;
-    canvas.height = 540;
-    const ctx = canvas.getContext("2d"),
-      mix = new AudioContext(),
-      destination = mix.createMediaStreamDestination();
-    mix.resume().catch(() => {});
-    current.audio = { context: mix, destination, sources: new Map() };
-    addRecordingAudio(current, current.peer, current.local);
-    for (const [id, link] of current.links)
-      addRecordingAudio(current, id, link.stream);
-    const capture = canvas.captureStream(12);
-    capture.addTrack(destination.stream.getAudioTracks()[0]);
-    const mime = ["video/webm;codecs=vp8,opus", "video/mp4"].find((type) =>
-      MediaRecorder.isTypeSupported(type),
-    );
-    const recorder = new MediaRecorder(capture, {
-      ...(mime ? { mimeType: mime } : {}),
-      videoBitsPerSecond: 650000,
-      audioBitsPerSecond: 48000,
-    });
-    const buffers = [];
-    let bytes = 0;
-    drawRecording(current, ctx);
-    const frame = setInterval(() => drawRecording(current, ctx), 85);
-    const finished = new Promise((resolve) => {
-      recorder.ondataavailable = ({ data }) => {
-        if (data.size) {
-          buffers.push(data);
-          bytes += data.size;
-        }
-        if (bytes >= Math.max(1, current.uploadLimit - 256 * 1024) && recorder.state === "recording")
-          recorder.stop();
-      };
-      recorder.onstop = async () => {
+    if (!window.MediaRecorder || !window.AudioContext || !canvas.captureStream)
+      throw Error("Recording is unavailable in this browser.");
+    if (!window.confirm("Start recording? Everyone in the call will see an indicator. The recording will be posted to the call thread.")) return;
+    current.claiming = true;
+    let ticket, capture, mix, frame, limit;
+    try {
+      ({ ticket } = await api(current.origin + "record", { room: current.room }));
+      if (current.abort.signal.aborted) {
+        await releaseRecording(current, ticket);
+        return;
+      }
+      canvas.width = 960;
+      canvas.height = 540;
+      const ctx = canvas.getContext("2d");
+      mix = new AudioContext();
+      const destination = mix.createMediaStreamDestination();
+      mix.resume().catch(() => {});
+      current.audio = { context: mix, destination, sources: new Map() };
+      addRecordingAudio(current, current.peer, current.local);
+      for (const [id, link] of current.links) addRecordingAudio(current, id, link.stream);
+      capture = canvas.captureStream(12);
+      capture.addTrack(destination.stream.getAudioTracks()[0]);
+      const mime = ["video/webm;codecs=vp8,opus", "video/mp4"].find((kind) => MediaRecorder.isTypeSupported(kind));
+      const recorder = new MediaRecorder(capture, {
+        ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 650000, audioBitsPerSecond: 48000,
+      });
+      const buffers = [], uploadNonce = nonce();
+      let bytes = 0;
+      drawRecording(current, ctx);
+      function cleanUp() {
         clearInterval(frame);
+        clearTimeout(limit);
         capture.getTracks().forEach((track) => track.stop());
         mix.close().catch(() => {});
         current.audio = null;
-        current.recorders.delete(current.peer);
-        if (current === call) {
-          label("record", "Record", "circle-dot", false);
-          recordingStatus(current);
-          sendEvent(current, "recording", { active: false }).catch(() => {});
-        }
-        const recording = new Blob(buffers, {
-          type: recorder.mimeType || "video/webm",
-        });
-        const name = `Meeting recording ${new Date().toISOString().slice(0, 19).replaceAll(":", "-")}.${recording.type.includes("mp4") ? "mp4" : "webm"}`;
-        try {
-          if (recording.size) {
-            await upload(recording, {
-              channel: current.channel,
-              workspace: current.ws,
-              recording: true,
-              name,
-              caption: "Meeting recording",
-            });
-            toast("Meeting recording saved.");
+      }
+      const finished = new Promise((resolve) => {
+        recorder.ondataavailable = ({ data }) => {
+          if (data.size) {
+            buffers.push(data);
+            bytes += data.size;
           }
-        } catch (reason) {
-          const url = URL.createObjectURL(recording),
-            anchor = document.createElement("a");
-          anchor.href = url;
-          anchor.download = name;
-          anchor.click();
-          setTimeout(() => URL.revokeObjectURL(url), 60_000);
-          toast(`Recording downloaded to your device. ${reason.message}`);
-        } finally {
-          current.rec = null;
-          resolve();
-        }
-      };
-      recorder.onerror = (event) => {
-        toast(event.error?.message || "Recording failed.");
-        if (recorder.state === "recording") recorder.stop();
-      };
-    });
-    current.rec = { recorder, finished };
-    recorder.start(1000);
-    current.recorders.add(current.peer);
-    recordingStatus(current);
-    label("record", "Stop recording", "circle-dot", true);
-    sendEvent(current, "recording", { active: true }).catch(() => {});
+          if (bytes >= Math.max(1, current.uploadLimit - 512 * 1024) && recorder.state === "recording") recorder.stop();
+        };
+        recorder.onstop = async () => {
+          cleanUp();
+          if (current === call) {
+            label("record", "Saving recording…", "circle-dot", true);
+            $("[data-call=record]").disabled = true;
+          }
+          const recording = new Blob(buffers, { type: recorder.mimeType || "video/webm" });
+          const name = `Meeting recording ${new Date().toISOString().slice(0, 19).replaceAll(":", "-")}.${recording.type.includes("mp4") ? "mp4" : "webm"}`;
+          try {
+            if (!recording.size) throw Error("The browser produced an empty recording.");
+            await upload(recording, {
+              channel: current.channel, workspace: current.ws, name, caption: "Meeting recording", nonce: uploadNonce,
+              recording: { room: current.room, ticket, thread: current.thread },
+            });
+            if (call === current) notice("Meeting recording saved.");
+            else toast("Meeting recording saved.");
+            loadChat(current, true);
+          } catch (reason) {
+            if (recording.size) {
+              const url = URL.createObjectURL(recording), anchor = document.createElement("a");
+              anchor.href = url;
+              anchor.download = name;
+              anchor.click();
+              setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            }
+            const message = recording.size ? `Recording downloaded to your device. ${reason.message}` : reason.message;
+            if (call === current) notice(message);
+            else toast(message);
+          } finally {
+            await releaseRecording(current, ticket);
+            current.rec = null;
+            current.recorders.delete(current.peer);
+            if (current === call) {
+              label("record", "Record", "circle-dot", false);
+              $("[data-call=record]").disabled = false;
+              recordingStatus(current);
+              reportTiles(current);
+            }
+            resolve();
+          }
+        };
+        recorder.onerror = (event) => {
+          notice(event.error?.message || "Recording failed.");
+          if (recorder.state === "recording") recorder.stop();
+        };
+      });
+      recorder.start(1000);
+      frame = setInterval(() => drawRecording(current, ctx), 85);
+      limit = setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, 600_000);
+      current.rec = { recorder, finished };
+      current.recorders.add(current.peer);
+      recordingStatus(current);
+      label("record", "Stop recording", "circle-dot", true);
+      reportTiles(current);
+    } catch (reason) {
+      capture?.getTracks().forEach((track) => track.stop());
+      mix?.close().catch(() => {});
+      current.audio = null;
+      if (ticket) await releaseRecording(current, ticket);
+      throw reason;
+    } finally {
+      current.claiming = false;
+    }
   }
   async function finish(current, notify = true, end = false) {
     if (!current || current.abort.signal.aborted || current.finishing) return;
@@ -567,8 +791,8 @@ export function createMeeting(ui) {
         throw reason;
       }
     }
-    if (current.rec && !end)
-      await sendEvent(current, "recording", { active: false }).catch(() => {});
+    current.space && clearTimeout(current.space.timer);
+    current.space = null;
     current.abort.abort();
     clearTimeout(current.retry);
     current.socket?.close();
@@ -579,17 +803,21 @@ export function createMeeting(ui) {
     if (call === current) {
       call = null;
       if (modal.open) modal.close();
+      mini.hidden = true;
     }
+    if (notify && !end && current.sdk) api(current.origin + "leave", { room: current.room }).catch(() => {});
     if (recording) await recording.finished;
     if (!call) root.replaceChildren();
     refresh().catch(() => {});
   }
-  modal.addEventListener("click", async (event) => {
+  const control = async (event) => {
     const button = event.target.closest("[data-call]");
     const current = call;
     if (!button || !current) return;
     const command = button.dataset.call;
     try {
+      if (command === "minimize") return minimize(current);
+      if (command === "restore") return restore(current);
       if (command === "leave" || command === "end") {
         await finish(current, true, command === "end");
         return;
@@ -597,9 +825,20 @@ export function createMeeting(ui) {
       const room = current.sdk;
       if (!room || current.finishing) return;
       if (command === "mic")
-        await room.setMicrophone(!room.localStream.getAudioTracks().some(track => track.enabled));
-      else if (command === "camera")
-        await room.setCamera(!room.localStream.getVideoTracks().length);
+        await setMicrophone(current, !micEnabled(current));
+      else if (command === "camera") {
+        const enabled = !room.localStream.getVideoTracks().length;
+        await room.setCamera(enabled, enabled ? current.camera || undefined : undefined);
+      }
+      else if (command === "chat" || command === "devices") renderSidebar(current, command);
+      else if (command === "thread") {
+        minimize(current);
+        await openThread(current.ws, current.channel, current.thread);
+      } else if (command === "pick-output") {
+        const device = await navigator.mediaDevices.selectAudioOutput();
+        await chooseSpeaker(current, device.deviceId);
+        await devices(current);
+      }
       else if (command === "play") {
         button.hidden = true;
         for (const video of root.querySelectorAll(".meeting-tile video")) {
@@ -633,13 +872,14 @@ export function createMeeting(ui) {
       } else if (command === "record") await record(current);
 
     } catch (reason) {
-      toast(reason.message);
+      notice(reason.message);
     }
-  });
+  };
+  modal.addEventListener("click", control);
+  mini.addEventListener("click", control);
   modal.addEventListener("cancel", (event) => {
     event.preventDefault();
-    if (call && confirm("Leave this meeting?"))
-      finish(call).catch((reason) => toast(reason.message));
+    if (call) minimize(call);
   });
   window.addEventListener("pagehide", () => {
     if (!call) return;

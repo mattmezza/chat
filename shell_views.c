@@ -157,6 +157,30 @@ static void section(Buffer *b, const char *ws, const char *name, const char *key
 
 static void number_key(char key[32], Id id) { snprintf(key, 32, "%lld", id); }
 
+void view_workspace_icon(Buffer *b, Id workspace, Id version, const char *name)
+{
+    buf(b,"<span class=\"workspace-icon\" aria-hidden=\"true\">");
+    if (version)
+        buf(b,"<img src=\"/w/%lld/icon?v=%lld\" alt=\"\" width=\"48\" height=\"48\">",workspace,version);
+    else {
+        char initials[9]={0};
+        size_t used=0;
+        const char *word=name;
+        for (size_t i=0;i<2;++i) {
+            word+=strspn(word," \t");
+            if (!*word) break;
+            size_t length=1;
+            while (((unsigned char)word[length] & 0xc0)==0x80 && length<4) ++length;
+            memcpy(initials+used,word,length);
+            if (initials[used]>='a' && initials[used]<='z') initials[used]-='a'-'A';
+            used+=length;
+            word+=strcspn(word," \t");
+        }
+        escape(b,*initials?initials:"·");
+    }
+    buf(b,"</span>");
+}
+
 bare_response *view_sidebar(Context *c, Json *state)
 {
     Buffer b = {0};
@@ -192,13 +216,25 @@ bare_response *view_sidebar(Context *c, Json *state)
         buf(&b,"<span class=\"account-status account-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i> Notifications snoozed</span>");
     if ((active_status && (*str(me,"status_text") || *str(me,"status_emoji"))) || val(me,"snoozed_until")>(Id)time(NULL))
         buf(&b,"</div>");
+    buf(&b, "</template><template data-slot=\"rail-workspace\">");
+    Json *current=NULL;
+    for (size_t i=0;i<view_count(ws);++i)
+        if (val(view_row(ws,i),"id")==c->workspace) current=view_row(ws,i);
+    view_workspace_icon(&b,c->workspace,val(current,"icon_version"),str(current,"name"));
+    buf(&b, "</template><template data-slot=\"mobile-workspace-icon\">");
+    if (val(current,"icon_version"))
+        view_workspace_icon(&b,c->workspace,val(current,"icon_version"),str(current,"name"));
     buf(&b, "</template><template data-slot=\"workspace-menu\"><div class=\"pop-profile\"><b>Workspaces</b></div>");
     for (size_t i = 0; i < view_count(ws); ++i) {
         Json *work = view_row(ws, i);
         Id id = val(work, "id");
-        buf(&b, "<button type=\"button\" data-switch=\"%lld\">", id);
-        view_icon(&b, id == c->workspace ? "check" : "layout-grid");
+        buf(&b, "<button type=\"button\" data-switch=\"%lld\"%s>", id,
+            id==c->workspace?" aria-current=\"true\"":"");
+        view_workspace_icon(&b,id,val(work,"icon_version"),str(work,"name"));
+        buf(&b,"<span class=\"workspace-menu-name\">");
         escape(&b, str(work, "name"));
+        buf(&b,"</span>");
+        if (id==c->workspace) view_icon(&b,"check");
         buf(&b, "</button>");
     }
     const app_state *app=bare_request_app_context(c->req);

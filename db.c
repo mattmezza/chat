@@ -19,7 +19,8 @@ sqlite3 *chat_db(const app_state *app)
         return NULL;
     }
     sqlite3_busy_timeout(db, 4500);
-    if (sqlite3_exec(db, "PRAGMA foreign_keys=ON", NULL, NULL, NULL) != SQLITE_OK) {
+    if (sqlite3_exec(db, app->s3_only ? "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY"
+                                      : "PRAGMA foreign_keys=ON", NULL, NULL, NULL) != SQLITE_OK) {
         sqlite3_close(db);
         return NULL;
     }
@@ -468,6 +469,12 @@ denied:
     return false;
 }
 
+Id preference_workspace(const Context *c)
+{
+    return c->workspace ? c->workspace :
+        number(c->db,"SELECT workspace_id FROM members WHERE user_id=? ORDER BY workspace_id LIMIT 1","i",c->actor->id);
+}
+
 bool admin(const Context *c) { return c->role && (!strcmp(c->role, "owner") || !strcmp(c->role, "admin")); }
 bool channel_manage(const Context *c)
 {
@@ -501,11 +508,14 @@ void retention(sqlite3 *db, Id ws)
 #include <fcntl.h>
 #include <unistd.h>
 
-int temporary_file(void)
+int temporary_file(const app_state *app)
 {
-    const char *dir = getenv("CHAT_UPLOAD_DIR");
-    if (!dir || !*dir)
-        dir = "uploads";
+    const char *dir=app->spool_directory ? app->spool_directory : "uploads";
+    int parent=open(dir,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (parent<0) return -1;
+    int anonymous=openat(parent,".",O_TMPFILE|O_RDWR|O_CLOEXEC,0600);
+    close(parent);
+    if (anonymous>=0 || app->s3_only) return anonymous;
     char *path = NULL;
     if (asprintf(&path, "%s/chat.XXXXXX", dir) < 0)
         return -1;
@@ -535,23 +545,4 @@ bool write_bytes(int fd, const char *bytes, size_t len)
 size_t upload_limit(const app_state *app)
 {
     return app->upload_max ? app->upload_max : DEFAULT_UPLOAD_BYTES;
-}
-
-bare_str read_upload(bare_request *r)
-{
-    size_t length = bare_upload_size(r), used = 0;
-    if (!length || length > upload_limit(bare_request_app_context(r)))
-        return (bare_str){0};
-    char *bytes = malloc(length);
-    if (!bytes)
-        return (bare_str){0};
-    while (used < length) {
-        size_t amount = 0;
-        if (bare_upload_read(r, used, bytes + used, length - used, &amount) != BARE_OK || !amount) {
-            free(bytes);
-            return (bare_str){0};
-        }
-        used += amount;
-    }
-    return (bare_str){bytes, length};
 }

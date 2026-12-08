@@ -13,6 +13,7 @@ const inline = {
 };
 const fence = /^`{3}[\w+#-]{0,24}[ \t]*$/;
 const listPrefix = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)/;
+const quotePrefix = /^( {0,3})>[ \t]?/;
 
 const syntaxReady = StateEffect.define();
 let syntax, loadingSyntax;
@@ -38,6 +39,7 @@ class Bullet extends WidgetType {
 function presentation(doc) {
   const source = doc.toString(), tree = markdown.parse(source);
   const styles = [], markers = [];
+  const quotedLines = new Set();
   let hasCode = false;
   function mark(from, to, className) {
     if (from < to) styles.push(Decoration.mark({ class: className }).range(from, to));
@@ -65,6 +67,13 @@ function presentation(doc) {
       const prefix = node.getChild("ListMark");
       if (prefix.to - prefix.from === 1) hide(prefix.from, prefix.to, new Bullet());
       else mark(prefix.from, prefix.to, "markup-list-marker");
+    } else if (node.name === "QuoteMark") {
+      const line = doc.lineAt(node.from);
+      if (quotedLines.has(line.from) || line.text.slice(0, node.from - line.from).trim()) return;
+      quotedLines.add(line.from);
+      styles.push(Decoration.line({ class: "markup-quote" }).range(line.from));
+      const after = node.to + (/[ \t]/.test(source[node.to] || "") ? 1 : 0);
+      if (line.text.slice(after - line.from).trim()) hide(node.from, after);
     } else if (node.name === "FencedCode") {
       const [open, close] = node.getChildren("CodeMark");
       const line = doc.lineAt(open.from);
@@ -203,6 +212,13 @@ export function formatMarkup(field, type) {
     const finish = source.indexOf("\n", to > from && source[to - 1] === "\n" ? to - 1 : to);
     const stop = finish < 0 ? source.length : finish;
     const lines = source.slice(start, stop).split("\n");
+    if (type === "quote") {
+      const remove = lines.every(line => quotePrefix.test(line));
+      const replacement = lines.map(line => remove ? line.replace(quotePrefix, "$1") : "> " + line).join("\n");
+      const offset = Math.max(0, Math.min(replacement.length, from - start + replacement.length - (stop - start)));
+      replaceMarkup(field, replacement, start, stop, from === to ? offset : 0, from === to ? offset : replacement.length);
+      return;
+    }
     const ordered = type === "ordered";
     const remove = lines.every(line => {
       const match = listPrefix.exec(line);
@@ -232,6 +248,12 @@ export function markupLineBreak(field, continueList) {
     if (!fence.test(opening.text) || (line.number === opening.number && from < line.to) ||
         (close && line.number >= view.state.doc.lineAt(close.from).number)) return false;
     replaceMarkup(field, "\n" + line.text.match(/^[ \t]*/)[0], from, to);
+    return true;
+  }
+  const quote = continueList && quotePrefix.exec(line.text);
+  if (quote && from >= line.from + quote[0].length && to <= line.to) {
+    if (line.text.slice(quote[0].length).trim()) replaceMarkup(field, "\n" + quote[1] + "> ", from, to);
+    else replaceMarkup(field, "", line.from, line.to);
     return true;
   }
   const prefix = continueList && listPrefix.exec(line.text);

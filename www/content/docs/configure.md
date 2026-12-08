@@ -28,7 +28,7 @@ Only add the machine-client Origin rule on endpoints that require an independent
 | `BARE_ORIGIN` | Exact public origin, such as `https://chat.example.com`. |
 | `BARE_STANDALONE` | Set to `1` for a public origin or when publishing a container port. |
 | `BARE_DB` | Writable SQLite path, such as `/var/lib/supersimplechat/supersimplechat.db`. Keep SQLite and its sidecars on local storage. |
-| `SSC_UPLOAD_DIR` | Private writable spool for uploads and exports. |
+| `SSC_UPLOAD_DIR` | Private writable transfer directory. S3-only mode requires tmpfs and defaults to `/dev/shm/supersimplechat-<uid>`. |
 | `SSC_UPLOAD_MAX_BYTES` | Defaults to 32 MiB (`33554432`). Allowed range is `1` to `67100672` bytes. Allow another 8 KiB in the proxy for the multipart envelope. |
 | `SSC_LINK_FETCH` | Set to `0` to disable server-side link preview and bookmark metadata lookups. |
 
@@ -36,7 +36,7 @@ For a systemd install, edit `/etc/supersimplechat/supersimplechat.env`. Keep sec
 
 ## Attachment storage
 
-Choose a writable disk directory using `SSC_BLOB_DIR`, or use a private S3-compatible bucket. Voice and video messages, recordings, avatars, and file uploads use the configured backend. The server checks conversation access when serving files.
+Choose a writable disk directory using `SSC_BLOB_DIR`, or use a private S3-compatible bucket for file uploads, voice and video messages, recordings, avatars, and workspace icons. The server checks access when serving media.
 
 | Setting | Purpose |
 | --- | --- |
@@ -44,8 +44,15 @@ Choose a writable disk directory using `SSC_BLOB_DIR`, or use a private S3-compa
 | `SSC_S3_REGION` | Signing region. Defaults to `us-east-1`. |
 | `SSC_S3_ACCESS_KEY`, `SSC_S3_SECRET_KEY` | Scoped credentials for GetObject, PutObject, and DeleteObject. |
 | `SSC_S3_CA_FILE` | Optional PEM trust bundle for a private CA. |
+| `SSC_S3_ONLY` | Set to `1` to require S3 for all media and tmpfs for transfer staging. Remove `SSC_BLOB_DIR` and migrate existing media before enabling. |
 
-With the previous `SSC_BLOB_DIR`, current SQLite path and spool, and new S3 settings in the environment, run `supersimplechat storage-migrate` to copy existing attachments and avatars. The command can be rerun. Test downloads and preserve a backup before retiring the old store. Align bucket lifecycle rules for noncurrent object versions with your [backup and retention policies](/docs/backups/).
+With the previous `SSC_BLOB_DIR`, current SQLite path and spool, and new S3 settings in the environment, run `supersimplechat storage-migrate` to copy existing attachments, avatars, and workspace icons. The command can be rerun. Test downloads and preserve a backup before retiring the old store. Align bucket lifecycle rules for noncurrent object versions with your [backup and retention policies](/docs/backups/).
+
+### Transfer staging without persistent disk
+
+On Docker, set `shm_size: 256m` on the app service, remove the existing `SSC_UPLOAD_DIR` if it points to the data volume, and set `SSC_S3_ONLY=1`. For `docker run`, use `--shm-size=256m`. Budget that capacity against the container memory limit and increase it if you raise the upload limit or expect many overlapping transfers. A custom `SSC_UPLOAD_DIR` must be on Linux tmpfs, owned by the service user, with mode `0700`.
+
+Uploads, downloads, and export staging use anonymous files on tmpfs. ZIP imports read the staged request in chunks. Exports in this mode are capped at 128 MiB compressed. Export individual channels when a workspace export exceeds that cap. Transfer buffers disappear when the enclosing request ends. Host swap policy governs whether tmpfs pages can be swapped to disk. SQLite, its WAL and shared-memory files, plus operator-initiated backups and restore drills still use their configured paths on disk.
 
 ## Workspace access and retention
 

@@ -248,6 +248,8 @@ void *chat_maintenance(void *app)
                 run_sql(db, "DELETE FROM sessions WHERE expires<unixepoch()", "");
                 run_sql(db, "DELETE FROM sign_in_limits WHERE bucket<unixepoch()/300-2", "");
                 run_sql(db, "DELETE FROM invitations WHERE expires<unixepoch()", "");
+                run_sql(db, "DELETE FROM account_tokens WHERE expires<=unixepoch()", "");
+                run_sql(db, "DELETE FROM account_mail_requests WHERE created<unixepoch()-900", "");
                 run_sql(db, "DELETE FROM slash_responses WHERE expires<unixepoch()", "");
                 Id gc=number(db,"SELECT max(link_id) FROM (SELECT link_id FROM link_gc ORDER BY link_id LIMIT 100)","");
                 if (gc && run_sql(db,"DELETE FROM link_cards WHERE id IN (SELECT link_id FROM link_gc WHERE link_id<=?) "

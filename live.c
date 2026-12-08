@@ -16,7 +16,7 @@ typedef struct live_peer {
     atomic_bool closed;
     pthread_mutex_t mailbox;
     char frame[512];
-    Id channel, workspace_version, user_version, data_version, expires, meeting_cursor;
+    Id channel, workspace_version, user_version, data_version, expires, meeting_cursor, meeting_revision;
     char cursor[17];
     bool denied;
 } LivePeer;
@@ -55,6 +55,7 @@ static void socket_open(bare_ws *socket, void *context)
     memcpy(peer->session,client->session,sizeof(peer->session));
     memcpy(peer->meeting,client->meeting,sizeof(peer->meeting));
     peer->meeting_cursor=-1;
+    peer->meeting_revision=-1;
     peer->channel=-1;
     atomic_init(&peer->watch,-1);
     atomic_init(&peer->closed,false);
@@ -180,7 +181,7 @@ static bool snapshot(sqlite3 *db, LivePeer *peer, Id channel, Id now)
 
 static void advance_meeting(sqlite3 *db, LivePeer *peer, Id now)
 {
-    sqlite3_stmt *stmt=sql(db,"SELECT (SELECT coalesce(max(id),0) FROM signals WHERE room_id=r.id),s.expires "
+    sqlite3_stmt *stmt=sql(db,"SELECT (SELECT coalesce(max(id),0) FROM signals WHERE room_id=r.id),s.expires,c.revision "
         "FROM rooms r JOIN channels c ON c.id=r.channel_id "
         "JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
         "JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=cm.user_id "
@@ -191,12 +192,14 @@ static void advance_meeting(sqlite3 *db, LivePeer *peer, Id now)
     int state=stmt ? sqlite3_step(stmt) : SQLITE_ERROR;
     if (state==SQLITE_ROW) {
         Id cursor=sqlite3_column_int64(stmt,0);
+        Id revision=sqlite3_column_int64(stmt,2);
         peer->expires=sqlite3_column_int64(stmt,1);
-        if (peer->meeting_cursor!=cursor) {
-            char event[64];
-            snprintf(event,sizeof(event),"{\"events\":%lld}",cursor);
+        if (peer->meeting_cursor!=cursor || peer->meeting_revision!=revision) {
+            char event[100];
+            snprintf(event,sizeof(event),"{\"events\":%lld,\"revision\":%lld}",cursor,revision);
             publish(peer,event);
             peer->meeting_cursor=cursor;
+            peer->meeting_revision=revision;
         }
     } else if (state==SQLITE_DONE) {
         publish(peer,"{\"ended\":true}");

@@ -1,6 +1,7 @@
 #ifndef CHAT_VIEWS_H
 #define CHAT_VIEWS_H
 #include "chat.h"
+void view_workspace_icon(Buffer *, Id, Id, const char *);
 
 bool fragment_requested(bare_request *);
 bool document_requested(bare_request *);

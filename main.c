@@ -221,8 +221,20 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         }
         state->upload_max = (size_t)limit;
     }
-    const char *uploads = setting("CHAT_UPLOAD_DIR", "uploads");
-    if (mkdir(uploads,0700) && errno!=EEXIST) return BARE_IO;
+    const char *s3_only=setting("CHAT_S3_ONLY","0");
+    if (strcmp(s3_only,"0") && strcmp(s3_only,"1")) {
+        fputs("Set SSC_S3_ONLY to 0 or 1.\n",stderr);
+        return BARE_INVALID;
+    }
+    state->s3_only=!strcmp(s3_only,"1");
+    char memory_uploads[80];
+    snprintf(memory_uploads,sizeof(memory_uploads),"/dev/shm/supersimplechat-%lu",(unsigned long)geteuid());
+    state->spool_directory=setting("CHAT_UPLOAD_DIR",state->s3_only?memory_uploads:"uploads");
+    if (state->s3_only && move_storage) {
+        fputs("Run storage-migrate with SSC_S3_ONLY=0 before enabling S3-only mode.\n",stderr);
+        return BARE_INVALID;
+    }
+    if (!storage_check(state)) return BARE_INVALID;
     const bare_server_options options = {
         .listen_address = setting("BARE_LISTEN", "127.0.0.1:8080"),
         .host = setting("BARE_HOST", NULL),
@@ -232,7 +244,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         .tls_private_key = setting("BARE_TLS_KEY", NULL),
         .workers = 8, .max_connections = 2048, .max_inflight = 1280, .max_websockets = 1024,
         .max_body = 128 * 1024, .max_response = 1024 * 1024,
-        .upload_directory = uploads, .upload_bytes = upload_limit(state) + 8192, .upload_slots = 4, .file_io = true,
+        .upload_directory = state->spool_directory, .upload_bytes = upload_limit(state) + 8192, .upload_slots = 4, .file_io = true,
         .timeout_ms = 60000, .handler_ms = 60000, .receive_ms = 60000, .send_ms = 60000,
     };
     if (!valid_runtime(state, &options) || !meeting_configure(state)) return BARE_INVALID;
@@ -245,6 +257,17 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
     if (status != BARE_OK) return status;
     status=workspace_db_check(state,setting("CHAT_WORKSPACE_KEY",NULL));
     if (status!=BARE_OK) return status;
+    if (state->s3_only) {
+        sqlite3 *db=chat_db(state);
+        Id migrated=number(db,"SELECT NOT (EXISTS(SELECT 1 FROM files WHERE storage<>2) OR "
+            "EXISTS(SELECT 1 FROM users WHERE avatar_key<>'' AND avatar_storage<>2) OR "
+            "EXISTS(SELECT 1 FROM workspaces WHERE icon_key<>'' AND icon_storage<>2))","");
+        sqlite3_close(db);
+        if (!migrated) {
+            fputs("Migrate existing media to S3 before enabling SSC_S3_ONLY.\n",stderr);
+            return BARE_CONFLICT;
+        }
+    }
 #endif
     if (!storage_open(state)) return BARE_INVALID;
     if (move_storage) {

@@ -253,6 +253,38 @@ static bool slack_messages(Context *c, Id channel, Json *messages, Json *users, 
     return true;
 }
 
+typedef struct {
+    bare_request *request;
+    size_t size, offset;
+    char bytes[64 * 1024];
+} ImportReader;
+
+static la_ssize_t import_read(struct archive *a, void *client, const void **data)
+{
+    ImportReader *input=client;
+    size_t amount=0;
+    if (input->offset==input->size) return 0;
+    if (bare_upload_read(input->request,input->offset,input->bytes,sizeof(input->bytes),&amount)!=BARE_OK || !amount) {
+        archive_set_error(a,EIO,"Could not read the upload");
+        return -1;
+    }
+    input->offset+=amount;
+    *data=input->bytes;
+    return (la_ssize_t)amount;
+}
+
+static la_int64_t import_seek(struct archive *a, void *client, la_int64_t offset, int mode)
+{
+    ImportReader *input=client;
+    la_int64_t from=mode==SEEK_CUR ? (la_int64_t)input->offset : mode==SEEK_END ? (la_int64_t)input->size : 0;
+    if ((mode!=SEEK_SET && mode!=SEEK_CUR && mode!=SEEK_END) || offset < -from || offset > (la_int64_t)input->size-from) {
+        archive_set_error(a,EINVAL,"Invalid offset in the upload");
+        return ARCHIVE_FATAL;
+    }
+    input->offset=(size_t)(from+offset);
+    return (la_int64_t)input->offset;
+}
+
 bare_response *archive_import(bare_request *r)
 {
     Context c;
@@ -262,8 +294,8 @@ bare_response *archive_import(bare_request *r)
         sqlite3_close(c.db);
         return problem(r, 403, "A workspace admin is required.");
     }
-    bare_str upload = read_upload(r);
-    if (!upload.data) {
+    ImportReader upload={.request=r,.size=bare_upload_size(r)};
+    if (!upload.size || upload.size>upload_limit(bare_request_app_context(r))) {
         sqlite3_close(c.db);
         return problem(r, 422, "Choose a Slack export ZIP within the server upload limit.");
     }
@@ -274,8 +306,10 @@ bare_response *archive_import(bare_request *r)
     Json *skipped = json_object_new_object();
     for (int pass = 0; pass < 2 && success; pass++) {
         struct archive *a = archive_read_new();
-        archive_read_support_format_zip(a);
-        success = archive_read_open_memory(a, upload.data, upload.len) == ARCHIVE_OK;
+        upload.offset=0;
+        success = a && archive_read_support_format_zip(a)==ARCHIVE_OK &&
+            archive_read_set_seek_callback(a,import_seek)==ARCHIVE_OK &&
+            archive_read_open(a,&upload,NULL,import_read,NULL)==ARCHIVE_OK;
         struct archive_entry *entry;
         size_t entries = 0, uncompressed = 0;
         int result = ARCHIVE_EOF;
@@ -346,9 +380,8 @@ bare_response *archive_import(bare_request *r)
             json_object_put(value);
         }
         success = success && result == ARCHIVE_EOF;
-        archive_read_free(a);
+        if (a) archive_read_free(a);
     }
-    free((void *)upload.data);
     json_object_put(users);
     json_object_put(channels);
     Id skipped_count = (Id)json_object_object_length(skipped);
@@ -424,6 +457,25 @@ static bool zip_rows(struct archive *zip, const char *name, Json *data)
     return ok;
 }
 
+typedef struct {
+    int fd;
+    size_t written;
+    bool exceeded;
+} ExportWriter;
+
+static la_ssize_t export_write(struct archive *zip, void *client, const void *bytes, size_t length)
+{
+    ExportWriter *output=client;
+    const size_t max=128U*1024*1024;
+    output->exceeded=length>max-output->written;
+    if (output->exceeded || !write_bytes(output->fd,bytes,length)) {
+        archive_set_error(zip,output->exceeded?EFBIG:errno,"Could not write the export");
+        return -1;
+    }
+    output->written+=length;
+    return (la_ssize_t)length;
+}
+
 bare_response *archive_export(bare_request *r)
 {
     Context c;
@@ -434,11 +486,14 @@ bare_response *archive_export(bare_request *r)
         return problem(r, 403, "A workspace admin or channel manager is required.");
     }
     Id w = c.workspace, user = c.actor->id;
-    int fd = temporary_file();
+    const app_state *app=bare_request_app_context(r);
+    int fd = temporary_file(app);
+    ExportWriter output={.fd=fd};
     struct archive *zip = archive_write_new();
     bool success = fd >= 0 && zip && run_sql(c.db, "BEGIN", "") &&
                    archive_write_set_format_zip(zip) == ARCHIVE_OK &&
-                   archive_write_open_fd(zip, fd) == ARCHIVE_OK;
+                   (app->s3_only ? archive_write_open(zip,&output,NULL,export_write,NULL) :
+                                   archive_write_open_fd(zip,fd)) == ARCHIVE_OK;
     Json *channels = success ? rows(c.db,
                                     "SELECT c.id,c.name,c.kind,c.topic FROM channels c WHERE c.workspace_id=? "
                                     "AND (?=0 OR c.id=?) ORDER BY id",
@@ -536,7 +591,8 @@ bare_response *archive_export(bare_request *r)
     if (!success) {
         if (fd >= 0)
             close(fd);
-        return problem(r, 500, "The export could not be prepared.");
+        return output.exceeded ? problem(r,413,"This export exceeds 128 MiB. Export individual channels instead.") :
+                                 problem(r,500,"The export could not be prepared.");
     }
     return bare_file_reply(
         r, fd, &(bare_file_options){.content_type = "application/zip", .attachment = "supersimplechat-export.zip"});

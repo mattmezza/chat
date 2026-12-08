@@ -48,6 +48,9 @@ jobs:
           mkdir artifacts
           docker cp "$container:/supersimplechat" "artifacts/supersimplechat-linux-$ARCH"
           file "artifacts/supersimplechat-linux-$ARCH"
+      - name: Test onboarding and account email from the release executable
+        if: matrix.arch == 'amd64'
+        run: CHAT_TEST_APP=artifacts/supersimplechat-linux-amd64 python3 tests/onboarding.py
       - name: Test calls with the released Videocalls server
         if: matrix.arch == 'amd64'
         run: |

@@ -24,7 +24,8 @@ bool valid_palette(const char *name)
 
 bool prefers_display_names(const Context *c)
 {
-    return number(c->db,"SELECT show_display FROM user_preferences WHERE user_id=?","i",c->actor->id) != 0;
+    return number(c->db,"SELECT show_display FROM user_preferences WHERE user_id=? AND workspace_id=?",
+        "ii",c->actor->id,c->workspace) != 0;
 }
 
 const char *person_name(Json *person, bool display)
@@ -39,12 +40,14 @@ const char *person_alternate(Json *person, bool display)
     return *alias && strcmp(alias,full) ? display ? full : alias : "";
 }
 
-Json *account_profile(sqlite3 *db, Id user)
+Json *account_profile(sqlite3 *db, Id user, Id workspace)
 {
     Json *list = rows(db, "SELECT u.id,u.name,u.email,u.initials,u.color,u.first_name,u.last_name,u.display_name,"
         "u.job_title,u.profile_key,u.pronouns,u.location,u.bio,u.status_text,u.status_emoji,u.status_until,u.status_snooze,"
-        "u.presence,u.timezone,u.timezone_manual,u.avatar_version,"
-        "coalesce((SELECT max(seen) FROM members WHERE user_id=u.id),0) seen,"
+        "u.presence,coalesce(nullif(p.timezone,''),u.timezone) timezone,u.timezone detected_timezone,"
+        "coalesce(p.timezone<>'',0) timezone_manual,"
+        "coalesce(nullif(p.digest_timezone,''),nullif(p.timezone,''),u.timezone) digest_timezone,u.avatar_version,"
+        "coalesce((SELECT max(seen) FROM members WHERE user_id=u.id AND (?2=0 OR workspace_id=?2)),0) seen,"
         "p.theme,p.font,coalesce(p.accent,'workspace') accent,p.show_display,p.format_toolbar,p.compact,p.previews,"
         "coalesce(p.corner_radius,'medium') corner_radius,coalesce(p.link_previews,1) link_previews,"
         "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
@@ -52,7 +55,7 @@ Json *account_profile(sqlite3 *db, Id user)
         "p.message_size,p.message_time,p.quick_reactions,p.reaction_1,p.reaction_2,p.reaction_3,"
         "p.notify,p.push,p.email_digest,p.digest_time,p.paused_until,p.show_preview,"
         "max(coalesce(p.paused_until,0),CASE WHEN u.status_snooze THEN coalesce(u.status_until,0) ELSE 0 END) snoozed_until "
-        "FROM users u LEFT JOIN user_preferences p ON p.user_id=u.id WHERE u.id=?", "i", user);
+        "FROM users u LEFT JOIN user_preferences p ON p.user_id=u.id AND p.workspace_id=?2 WHERE u.id=?1", "ii", user,workspace);
     Json *profile = json_object_get(json_object_array_get_idx(list, 0));
     json_object_put(list);
     return profile;
@@ -88,8 +91,8 @@ static bool digest_clock(const char *clock)
 
 static bool update_settings(Context *c, Json *p, const char *tab)
 {
-    Id me = c->actor->id;
-    if (!run_sql(c->db, "INSERT OR IGNORE INTO user_preferences(user_id) VALUES(?)", "i", me))
+    Id me = c->actor->id, workspace=c->workspace;
+    if (!workspace || !run_sql(c->db, "INSERT OR IGNORE INTO user_preferences(user_id,workspace_id) VALUES(?,?)", "ii", me,workspace))
         return false;
     if (!strcmp(tab, "appearance")) {
         const char *theme = str(p, "theme"), *font = str(p, "font"), *accent = str(p, "accent");
@@ -100,8 +103,9 @@ static bool update_settings(Context *c, Json *p, const char *tab)
             (!item(p, "gradient") || json_object_is_type(item(p, "gradient"), json_type_boolean)) &&
             (!item(p,"corner_radius") || one_of(radius,(const char *const[]){"square","small","medium","large","full",NULL})) &&
             run_sql(c->db, "UPDATE user_preferences SET theme=?,font=?,accent=coalesce(nullif(?,''),accent),"
-                           "gradient=coalesce(nullif(?,-1),gradient),corner_radius=coalesce(nullif(?,''),corner_radius) WHERE user_id=?",
-                "sssisi",theme,font,accent,item(p,"gradient")?(Id)flag(p,"gradient"):(Id)-1,radius,me);
+                           "gradient=coalesce(nullif(?,-1),gradient),corner_radius=coalesce(nullif(?,''),corner_radius) "
+                           "WHERE user_id=? AND workspace_id=?",
+                "sssisii",theme,font,accent,item(p,"gradient")?(Id)flag(p,"gradient"):(Id)-1,radius,me,workspace);
     }
     if (!strcmp(tab, "messages")) {
         const char *size=str(p,"message_size"), *format=str(p,"message_time");
@@ -120,38 +124,40 @@ static bool update_settings(Context *c, Json *p, const char *tab)
                 "link_previews=coalesce(nullif(?,-1),link_previews),"
                 "message_size=coalesce(nullif(?,''),message_size),message_time=coalesce(nullif(?,''),message_time),"
                 "quick_reactions=coalesce(nullif(?,-1),quick_reactions),reaction_1=coalesce(nullif(?,''),reaction_1),"
-                "reaction_2=coalesce(nullif(?,''),reaction_2),reaction_3=coalesce(nullif(?,''),reaction_3) WHERE user_id=?",
-                "iiiississsi",(Id)flag(p,"show_display"),(Id)flag(p,"compact"),(Id)flag(p,"previews"),
+                "reaction_2=coalesce(nullif(?,''),reaction_2),reaction_3=coalesce(nullif(?,''),reaction_3) "
+                "WHERE user_id=? AND workspace_id=?",
+                "iiiississsii",(Id)flag(p,"show_display"),(Id)flag(p,"compact"),(Id)flag(p,"previews"),
                 item(p,"link_previews")?(Id)flag(p,"link_previews"):(Id)-1,size,format,
-                item(p,"quick_reactions")?(Id)flag(p,"quick_reactions"):(Id)-1,emoji[0],emoji[1],emoji[2],me);
+                item(p,"quick_reactions")?(Id)flag(p,"quick_reactions"):(Id)-1,emoji[0],emoji[1],emoji[2],me,workspace);
     }
     if (!strcmp(tab, "home"))
-        return run_sql(c->db, "UPDATE user_preferences SET unread_only=? WHERE user_id=?",
-            "ii", (Id)flag(p,"unread_only"), me);
+        return run_sql(c->db, "UPDATE user_preferences SET unread_only=? WHERE user_id=? AND workspace_id=?",
+            "iii", (Id)flag(p,"unread_only"), me,workspace);
     if (!strcmp(tab, "navigation"))
-        return run_sql(c->db, "UPDATE user_preferences SET rail_labels=? WHERE user_id=?",
-            "ii", (Id)flag(p,"rail_labels"), me);
+        return run_sql(c->db, "UPDATE user_preferences SET rail_labels=? WHERE user_id=? AND workspace_id=?",
+            "iii", (Id)flag(p,"rail_labels"), me,workspace);
     if (!strcmp(tab, "accessibility"))
-        return run_sql(c->db, "UPDATE user_preferences SET reduced_motion=?,high_contrast=? WHERE user_id=?",
-            "iii", (Id)flag(p,"reduced_motion"), (Id)flag(p,"high_contrast"), me);
+        return run_sql(c->db, "UPDATE user_preferences SET reduced_motion=?,high_contrast=? WHERE user_id=? AND workspace_id=?",
+            "iiii", (Id)flag(p,"reduced_motion"), (Id)flag(p,"high_contrast"), me,workspace);
     if (!strcmp(tab, "reading"))
-        return run_sql(c->db, "UPDATE user_preferences SET mark_read=? WHERE user_id=?", "ii", (Id)flag(p,"mark_read"), me);
+        return run_sql(c->db, "UPDATE user_preferences SET mark_read=? WHERE user_id=? AND workspace_id=?",
+            "iii", (Id)flag(p,"mark_read"), me,workspace);
     if (!strcmp(tab, "calls")) {
         const char *mode = str(p,"call_mode");
         return one_of(mode, (const char *const[]){"video","voice",NULL}) &&
-            run_sql(c->db, "UPDATE user_preferences SET call_mode=? WHERE user_id=?", "si", mode, me);
+            run_sql(c->db, "UPDATE user_preferences SET call_mode=? WHERE user_id=? AND workspace_id=?", "sii", mode, me,workspace);
     }
     if (!strcmp(tab, "advanced"))
-        return run_sql(c->db, "UPDATE user_preferences SET send_enter=?,format_toolbar=?,timezone_warning=? WHERE user_id=?",
-            "iiii", (Id)flag(p,"send_enter"), (Id)flag(p,"format_toolbar"), (Id)flag(p,"timezone_warning"), me);
+        return run_sql(c->db, "UPDATE user_preferences SET send_enter=?,format_toolbar=?,timezone_warning=? "
+            "WHERE user_id=? AND workspace_id=?",
+            "iiiii", (Id)flag(p,"send_enter"), (Id)flag(p,"format_toolbar"), (Id)flag(p,"timezone_warning"), me,workspace);
     if (!strcmp(tab, "region")) {
         const char *zone = str(p,"timezone"), *clock = str(p,"clock");
         int offset;
         return zone_offset(zone, time(NULL), &offset) &&
             one_of(clock, (const char *const[]){"locale","12","24",NULL}) &&
-            run_sql(c->db, "UPDATE users SET timezone=?,timezone_manual=? WHERE id=?",
-                "sii", zone, (Id)!flag(p,"auto_timezone"), me) &&
-            run_sql(c->db, "UPDATE user_preferences SET clock=? WHERE user_id=?", "si", clock, me);
+            run_sql(c->db, "UPDATE user_preferences SET clock=?,timezone=? WHERE user_id=? AND workspace_id=?",
+                "ssii", clock,flag(p,"auto_timezone")?"":zone,me,workspace);
     }
     if (!strcmp(tab, "notifications")) {
         const char *notify = str(p,"notify"), *clock = str(p,"digest_time"), *zone = str(p,"timezone");
@@ -159,11 +165,9 @@ static bool update_settings(Context *c, Json *p, const char *tab)
         int offset;
         return one_of(notify, (const char *const[]){"mentions","all","nothing",NULL}) &&
             digest_clock(clock) && zone_offset(zone, now, &offset) && pause >= 0 && pause <= now+366*86400LL &&
-            run_sql(c->db, "UPDATE users SET timezone=?,timezone_manual=CASE WHEN timezone<>? THEN 1 ELSE timezone_manual END "
-                "WHERE id=?", "ssi", zone, zone, me) &&
-            run_sql(c->db, "UPDATE user_preferences SET notify=?,push=?,email_digest=?,digest_time=?,paused_until=?,"
-                "show_preview=? WHERE user_id=?", "siisiii", notify, (Id)flag(p,"push"), (Id)flag(p,"email_digest"), clock,
-                pause, (Id)flag(p,"show_preview"), me);
+            run_sql(c->db, "UPDATE user_preferences SET notify=?,push=?,email_digest=?,digest_time=?,digest_timezone=?,"
+                "paused_until=?,show_preview=? WHERE user_id=? AND workspace_id=?", "siissiiii",
+                notify, (Id)flag(p,"push"), (Id)flag(p,"email_digest"), clock,zone,pause,(Id)flag(p,"show_preview"),me,workspace);
     }
     return false;
 }
@@ -172,6 +176,7 @@ bare_response *account_write(bare_request *r)
 {
     Context c;
     if (!context_open(&c, r, true)) return problem(r, 403, "Please sign in.");
+    c.workspace=preference_workspace(&c);
     const char *tab = param(r, "tab");
     Json *p = read_json(bare_request_body(r));
     Id me = c.actor->id;
@@ -210,8 +215,8 @@ bare_response *account_write(bare_request *r)
         Id now=time(NULL), until=val(p,"until");
         success=item(p,"until") && json_object_is_type(item(p,"until"),json_type_int) &&
             (!until || (until>now && until<=now+366*86400LL)) &&
-            run_sql(c.db,"INSERT INTO user_preferences(user_id,paused_until) VALUES(?,?) "
-                "ON CONFLICT(user_id) DO UPDATE SET paused_until=excluded.paused_until","ii",me,until) &&
+            run_sql(c.db,"INSERT INTO user_preferences(workspace_id,user_id,paused_until) VALUES(?,?,?) "
+                "ON CONFLICT(workspace_id,user_id) DO UPDATE SET paused_until=excluded.paused_until","iii",c.workspace,me,until) &&
             (until || run_sql(c.db,"UPDATE users SET status_snooze=0 WHERE id=?","i",me));
     } else if (!strcmp(tab, "presence")) {
         const char *presence = str(p,"presence");
@@ -229,17 +234,21 @@ bare_response *account_write(bare_request *r)
     }
     if (success && (!strcmp(tab,"notifications") || !strcmp(tab,"region") || !strcmp(tab,"detect-zone") ||
                     !strcmp(tab,"status") || !strcmp(tab,"snooze")))
-        success=run_sql(c.db,"INSERT INTO digest_due(user_id,due) "
-            "SELECT ?,unixepoch() WHERE EXISTS(SELECT 1 FROM activity WHERE user_id=? AND read_at IS NULL) "
-            "ON CONFLICT(user_id) DO UPDATE SET due=excluded.due,failures=0","ii",me,me);
+        success=run_sql(c.db,"INSERT INTO digest_due(workspace_id,user_id,due) "
+            "SELECT DISTINCT c.workspace_id,?1,unixepoch() FROM activity a JOIN messages m ON m.id=a.message_id "
+            "JOIN channels c ON c.id=m.channel_id JOIN members mb ON mb.workspace_id=c.workspace_id AND mb.user_id=?1 "
+            "WHERE a.user_id=?1 AND a.read_at IS NULL AND (?2=0 OR c.workspace_id=?3) "
+            "ON CONFLICT(workspace_id,user_id) DO UPDATE SET due=excluded.due,failures=0","iii",me,
+            (Id)(!strcmp(tab,"notifications") || !strcmp(tab,"region") || (!strcmp(tab,"snooze") && val(p,"until"))),
+            c.workspace);
     success = success && run_sql(c.db,"COMMIT","");
-    Json *out = success ? account_profile(c.db,me) : NULL;
+    Json *out = success ? account_profile(c.db,me,c.workspace) : NULL;
     json_object_put(p);
     sqlite3_close(c.db);
     return success ? reply(r,out,200) : problem(r,422,"Check the settings and try again.");
 }
 
-static const char *avatar_type(bare_request *r)
+const char *upload_image_type(bare_request *r)
 {
     char magic[16];
     size_t n = 0;
@@ -256,7 +265,7 @@ bare_response *avatar_upload(bare_request *r)
     const size_t size = bare_upload_size(r);
     if (!size || size>4*1024*1024 || size>upload_limit(app))
         return problem(r,413,"Choose an image under 4 MiB and within the server upload limit.");
-    const char *mime = avatar_type(r);
+    const char *mime = upload_image_type(r);
     if (!mime) return problem(r,422,"Choose a PNG, JPEG or WebP image.");
     Context c;
     if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
@@ -390,11 +399,19 @@ bare_response *preferences_view(bare_request *r)
     for (size_t i=0;i<sizeof(tabs)/sizeof(*tabs);i++)
         if (!strcmp(tab,tabs[i].id)) selected=i;
     tab=tabs[selected].id;
-    Json *p=account_profile(c.db,c.actor->id);
+    Id workspace=preference_workspace(&c);
+    Json *p=account_profile(c.db,c.actor->id,workspace);
+    Json *work=rows(c.db,"SELECT name FROM workspaces WHERE id=?","i",workspace);
     sqlite3_close(c.db);
     Buffer b={0};
-    buf(&b,"<section class=\"wide-page preferences-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Preferences</h1>"
-        "</header><div class=\"preferences-layout\"><nav class=\"preference-tabs\" aria-label=\"Preferences sections\">");
+    buf(&b,"<section class=\"wide-page preferences-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Preferences</h1>");
+    if (workspace) {
+        buf(&b,"<p>You’re editing preferences for ");
+        escape(&b,str(view_row(work,0),"name"));
+        buf(&b,".</p>");
+    }
+    json_object_put(work);
+    buf(&b,"</header><div class=\"preferences-layout\"><nav class=\"preference-tabs\" aria-label=\"Preferences sections\">");
     for (size_t i=0;i<sizeof(tabs)/sizeof(*tabs);i++)
         buf(&b,"<button type=\"button\" data-preference-tab=\"%s\"%s>%s</button>",tabs[i].id,
             i==selected?" aria-current=\"page\"":"",tabs[i].label);
@@ -428,7 +445,7 @@ bare_response *preferences_view(bare_request *r)
             check(&b,"show_preview","Include message previews in push notifications",p,false);
             check(&b,"email_digest","Send a daily email digest of unread activity",p,true);
             field(&b,"Digest delivery time","digest_time",*str(p,"digest_time") ? str(p,"digest_time") : "09:00","type=\"time\" required");
-            field(&b,"Digest timezone (IANA)","timezone",*str(p,"timezone") ? str(p,"timezone") : "UTC","required maxlength=\"96\"");
+            field(&b,"Digest timezone (IANA)","timezone",*str(p,"digest_timezone") ? str(p,"digest_timezone") : "UTC","required maxlength=\"96\"");
             buf(&b,"<label>Pause delivery until<input name=\"pause\" type=\"datetime-local\" data-date-value=\"%lld\"></label>",val(p,"paused_until"));
         } else if (!strcmp(tab,"appearance")) {
             choices(&b,"theme","Color scheme",str(p,"theme"),(const char *const[]){"device","Default","system","Match system","light","Light","dark","Dark",NULL});
@@ -496,8 +513,9 @@ bare_response *preferences_view(bare_request *r)
         buf(&b,"<div class=\"preference-actions\"><button class=\"primary\">Save preferences</button></div></form></section>");
         if (!strcmp(tab,"notifications"))
             buf(&b,"<section class=\"preference-card\"><h3>This device</h3><p>On iPhone or iPad, install Super Simple Chat on your Home Screen first.</p>"
-                "<div class=\"preference-actions\"><button class=\"secondary\" data-push=\"off\">Disable push here</button>"
-                "<button class=\"primary\" data-push=\"on\">Enable push here</button></div></section>");
+                "<p data-push-status role=\"status\">Checking push availability…</p>"
+                "<div class=\"preference-actions\"><button type=\"button\" class=\"secondary\" data-push=\"off\" disabled>Disable push here</button>"
+                "<button type=\"button\" class=\"primary\" data-push=\"on\" disabled>Enable push here</button></div></section>");
         if (!strcmp(tab,"advanced")) buf(&b,"<div data-outbox></div>");
     }
     buf(&b,"</div></div></section>");
