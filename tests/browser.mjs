@@ -1525,6 +1525,7 @@ workflows: try {
     const bot=await json(owner,secondPath+'/bots',{action:'create',name:'Notification Fixture'});
     await json(owner,secondPath+'/bots',{action:'grant',id:bot.id,channel:secondGeneral});
     await owner.goto(base+workspaceHome+`/channel/${channel}-general`);
+    await json(owner,'/activity',{id:0});
     const rail=owner.locator('#rail-workspace');
     const dot=rail.locator('[data-other-workspace-unread]');
     await rail.locator('.workspace-icon').waitFor(timeout);
