@@ -1410,6 +1410,7 @@ workflows: try {
     await pins.getByText('Pin me for onboarding').waitFor(timeout);
     await pins.getByRole('button',{name:'View message'}).click();
     await owner.goto(base+`/app/${workspaceKey}/channel/${shared}-resource-room`);
+    await owner.locator('#timeline').getByText('Pin me for onboarding',{exact:true}).waitFor(timeout);
     const attachment=owner.waitForResponse(response=>response.url().includes('/media') && response.status()===201,timeout);
     await owner.locator('#composer input[name=attachment]').setInputFiles({ name:'Welcome.txt',mimeType:'text/plain',buffer:Buffer.from('Welcome') });
     await attachment;
