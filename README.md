@@ -352,9 +352,9 @@ Visible tabs receive conversation, active call, scheduled message, and unread ac
 
 Super Simple Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The bundled Videocalls SDK loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
-The loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The rebranded server used 19.1 MiB RSS after initial owner setup and peaked at 36.1 MiB. An idle HTTP fallback check took 85 ms at p95 with an empty response body. A full workspace snapshot took 145 ms at p95 and returned 2,327 bytes in this fixture.
+The v0.7.0 loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 19.5 MiB RSS after initial owner setup and peaked at 36.6 MiB. An idle HTTP fallback check took 117 ms at p95 with an empty response body. A full workspace snapshot took 172 ms at p95 and returned 2,388 bytes in this fixture.
 
-Directory, permissions, and group roster HTML pages took 94, 95, and 88 ms at p95. A group roster search for a teammate near the end of the roster took 265 ms at p95. The timeline, indexed mention picker, and selective message search took 107, 92, and 97 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Directory, permissions, and group roster HTML pages took 110, 118, and 114 ms at p95. A group roster search for a teammate near the end of the roster took 296 ms at p95. The timeline, indexed mention picker, and selective message search took 116, 98, and 109 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
@@ -364,9 +364,9 @@ The write benchmark sent concurrent `@all` messages to 128 members in a busy wor
 
 | Quiet workspace p95 | Shared, idle | Shared, busy neighbor | Dedicated, busy neighbor |
 | --- | ---: | ---: | ---: |
-| Send response | 10.3 ms | 95.9 ms | 11.1 ms |
-| Writer lock probe | 0.10 ms | 329.4 ms | 1.12 ms |
-| Send to WebSocket update | 220 ms | 211 ms | 211 ms |
+| Send response | 10.2 ms | 132.1 ms | 11.5 ms |
+| Writer lock probe | 0.10 ms | 729.7 ms | 0.35 ms |
+| Send to WebSocket update | 210 ms | 250 ms | 210 ms |
 
 ```sh
 uv run --no-project --with websockets python tests/write_benchmark.py
