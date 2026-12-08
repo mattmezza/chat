@@ -1,6 +1,6 @@
 FROM alpine:3.23 AS build
 RUN apk add --no-cache build-base binutils cmake patch pkgconf python3 nodejs npm git ca-certificates \
-    sqlite-dev openssl-dev openssl-libs-static json-c-dev curl-dev curl zlib-dev zlib-static tzdata
+    sqlite-dev openssl-dev openssl-libs-static curl-dev curl zlib-dev zlib-static tzdata
 RUN git init /bare && git -C /bare fetch --depth 1 https://github.com/mattmezza/bare.git e19a30915ee937e39eaf66e78021f151d43d9514 && \
     git -C /bare checkout --detach FETCH_HEAD && \
     test "$(git -C /bare rev-parse HEAD)" = e19a30915ee937e39eaf66e78021f151d43d9514
@@ -14,10 +14,20 @@ RUN curl --fail --silent --show-error --location --retry 3 \
       -DENABLE_ZSTD=OFF -DENABLE_LIBXML2=OFF -DENABLE_EXPAT=OFF -DENABLE_PCRE2=OFF -DENABLE_OPENSSL=OFF \
       -DENABLE_ICONV=OFF -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF && \
     cmake --build /archive/build --parallel 4 && cmake --install /archive/build
+# The Alpine 3.23 package rejects valid non-ASCII JSON in strict mode.
+RUN curl --fail --silent --show-error --location --retry 3 \
+    https://s3.amazonaws.com/json-c_releases/releases/json-c-0.19-nodoc.tar.gz \
+    -o /tmp/json-c.tar.gz && \
+    echo "704927172443309a8efeb162060bb215548e1286e5568514007dd2cc35a0a164  /tmp/json-c.tar.gz" | sha256sum -c && \
+    mkdir /json-c && tar -xzf /tmp/json-c.tar.gz -C /json-c --strip-components=1 && \
+    cmake -S /json-c -B /json-c/build -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF && \
+    cmake --build /json-c/build --parallel 4 && cmake --install /json-c/build
 WORKDIR /src
 COPY . .
 ARG CHAT_VERSION=dev
-RUN make -j4 BARE_HOME=/bare BUILD=/work PROFILE=static VERSION="$CHAT_VERSION" LDFLAGS=-static CFLAGS="-O2 -g0" test && \
+RUN PKG_CONFIG_PATH=/usr/local/lib/pkgconfig \
+    make -j4 BARE_HOME=/bare BUILD=/work PROFILE=static VERSION="$CHAT_VERSION" LDFLAGS=-static CFLAGS="-O2 -g0" test && \
     ! readelf -l /work/supersimplechat | grep -q INTERP && ! readelf -d /work/supersimplechat | grep -q NEEDED && \
     mkdir -p /out /data && chown 65532:65532 /data && \
     strip -o /out/supersimplechat /work/supersimplechat && /out/supersimplechat version --json

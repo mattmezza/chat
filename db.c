@@ -188,7 +188,7 @@ Json *read_json(bare_str b)
         return NULL;
     json_tokener *parser = json_tokener_new_ex(32);
     if (!parser) return NULL;
-    // Validate bytes separately because the Alpine json-c build rejects valid multibyte text.
+    // Validate Unicode scalar values before parsing because json-c accepts some invalid encodings.
     json_tokener_set_flags(parser, JSON_TOKENER_STRICT);
     Json *v = json_tokener_parse_ex(parser, b.data, (int)b.len);
     if (json_tokener_get_error(parser) != json_tokener_success) {
