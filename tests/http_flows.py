@@ -274,6 +274,12 @@ def run(base, database):
     assert owner.call("/hooks/messages",hook_post,headers=headers,code=201)==sent
     assert outsider.call("/hooks/messages",hook_post,headers=headers,code=201,origin=False)==sent
     owner.settings(ws,"integration-toggle",{"id":inbound["id"],"enabled":False})
+    # Loopback endpoints are refused before connecting, so each command fails fast until the member's limit.
+    owner.settings(ws,"integration",{"name":"Limited","kind":"slack-command","channel":general,
+                                     "endpoint":"https://127.0.0.1:9/slash","command":"/limited"})
+    for _ in range(10):
+        owner.call(chat+"/command",{"text":"/limited now"},code=502)
+    owner.call(chat+"/command",{"text":"/limited now"},code=429)
     owner.call("/hooks/messages",{"text":"Should fail"},headers={"Authorization":"Bearer "+inbound["token"]},code=401)
 
     with sqlite3.connect(database) as conn:
@@ -289,6 +295,8 @@ def run(base, database):
                                        "WHERE m.body='Planted in their DM'").fetchone()
     assert name=="slack-D003" and created<=time.time(), (name,created)
     assert b"Imported</small>" in member.call(f"{endpoint}/c/{copy}/timeline")
+    with sqlite3.connect(database) as conn:  # as if the import stopped after a batch, before its thread pass
+        conn.execute("UPDATE messages SET thread_id=NULL WHERE body='Imported reply'")
     again=owner.call(endpoint+"/import",fixture("owner@example.test","guest@example.test"),mime="application/zip")
     assert again["messages"]==0, again
     channels=owner.call(endpoint+"/state")["channels"]
@@ -419,10 +427,20 @@ def run(base, database):
     owner.call(chat+"/meeting/start",{"mode":"voice"},code=503)
     outsider.call(chat+"/meeting/start",{"mode":"voice"},code=401)
 
+    bulk=io.BytesIO()  # spans several import batches and retention chunks
+    with zipfile.ZipFile(bulk,"w") as archive:
+        archive.writestr("users.json",json.dumps([{"id":"U123","profile":{"email":"owner@example.test"}}]))
+        archive.writestr("imported/2025-01-04.json",json.dumps([{"type":"message","user":"U123","ts":f"1735950000.{i}",
+                                                                   "text":f"Bulk import {i}"} for i in range(1200)]))
+    assert owner.call(endpoint+"/import",bulk.getvalue(),mime="application/zip")=={"messages":1200,"skipped":0}
     owner.settings(ws,"retention",{"days":1})
     assert b"Imported root" not in owner.call(f"{endpoint}/c/{imported_id}/timeline")
     assert any(row["action"]=="retention.applied" for row in owner.call(endpoint+"/insights/audit")["events"])
     rollups_consistent(database)
+    with sqlite3.connect(database) as conn:
+        assert not conn.execute("SELECT count(*) FROM messages WHERE body LIKE 'Bulk import %'").fetchone()[0]
+        expired=sum(int(detail.split()[0]) for detail, in conn.execute("SELECT detail FROM audit WHERE action='retention.applied'"))
+    assert expired>=1200, expired
     with sqlite3.connect(database) as conn:
         conn.execute("INSERT INTO users(email,name,initials) VALUES('last@example.test','Zola Zebra','ZZ')")
         last=conn.execute("SELECT max(id) FROM users").fetchone()[0]

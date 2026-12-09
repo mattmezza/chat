@@ -1,4 +1,5 @@
 """Verify durable signed delivery against an isolated HTTPS receiver."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import hmac
@@ -35,6 +36,7 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import ssl
         from threading import Thread
+        import time
 
         class Receiver(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -52,6 +54,8 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                if self.path == "/slow":
+                    time.sleep(2)
                 with open("/fixture/deliveries.jsonl", "a") as output:
                     output.write(json.dumps({
                         "body": body, "signature": self.headers["X-Chat-Signature"],
@@ -141,6 +145,16 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
     command=parse_qs(slack_delivery("/slash",slash["token"]))
     assert command["text"]==["teammates"] and command["channel_id"]==[f"C{ch}"]
     assert b"The slash fixture replied." in client.call(room+"/timeline")
+    client.settings(ws,"integration",{"name":"Slow","kind":"slack-command","channel":ch,"endpoint":f"https://{ip}:8443/slow","command":"/slow"})
+    def slow(_):
+        try:
+            client.call(room+"/command",{"text":"/slow"})
+            return 200
+        except AssertionError as failure:
+            return failure.args[0][1]
+    with ThreadPoolExecutor(3) as pool:  # a third concurrent outbound command is turned away
+        statuses=sorted(pool.map(slow,range(3)))
+    assert statuses==[200,200,503],statuses
     callback=command["response_url"][0].removeprefix(client.base)
     assert client.call(callback,{"response_type":"in_channel","text":"A delayed slash response."})==b"ok"
     assert b"A delayed slash response." in client.call(room+"/timeline")

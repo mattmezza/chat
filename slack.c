@@ -1,5 +1,8 @@
 #include "chat.h"
+#include "bare_middleware.h"
 #include <ctype.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -579,6 +582,16 @@ static bool command_post(sqlite3 *db,Id integration,Json *p)
     return sent;
 }
 
+/* Slash commands call out on a request worker: at most 2 at once and 10 a minute per member.
+ * ponytail: in-process limits, a durable job queue if commands need more. */
+static atomic_int slash_calls;
+static bare_rate_limiter *slash_rate;
+static pthread_once_t slash_rate_once=PTHREAD_ONCE_INIT;
+static void slash_rate_open(void)
+{
+    bare_rate_open(&(bare_rate_options){.requests=10,.window_ms=60000,.capacity=4096},&slash_rate);
+}
+
 bare_response *slash_command(bare_request *r)
 {
     Context c;
@@ -614,6 +627,21 @@ bare_response *slash_command(bare_request *r)
         json_object_put(input);
         return reply(r,out,200);
     }
+    char member[24];
+    unsigned retry=0;
+    snprintf(member,sizeof(member),"%lld",c.actor->id);
+    pthread_once(&slash_rate_once,slash_rate_open);
+    bool limited=bare_rate_take(slash_rate,r,(bare_str){member,strlen(member)},&retry)!=BARE_OK || retry;
+    bool busy=!limited && atomic_fetch_add(&slash_calls,1)>=2;
+    if (limited || busy) {
+        if (busy) atomic_fetch_sub(&slash_calls,1);
+        chat_close(c.db);
+        json_object_put(records);
+        json_object_put(input);
+        json_object_put(out);
+        return limited ? problem(r,429,"Too many commands. Try again in a minute.")
+                       : problem(r,503,"Commands are busy. Try again in a moment.");
+    }
     const app_state *app=bare_request_app_context(r);
     Id id=val(record,"id");
     char token[65]="", digest[65];
@@ -641,11 +669,15 @@ bare_response *slash_command(bare_request *r)
         buf(&callback,"%s/hooks/slash/%s",app->origin,token);
         if (callback.data) form_field(&request,"response_url",callback.data);
     }
+    chat_close(c.db); /* the connection isn't needed while the endpoint answers */
     bool sent=!request.failed && slack_request(str(record,"endpoint"),str(record,"token"),request.data,true,&response);
+    atomic_fetch_sub(&slash_calls,1);
     if (sent && response.len) {
         Json *data=read_json((bare_str){response.data,response.len});
         if (!strcmp(str(data,"response_type"),"in_channel")) {
-            sent=run_sql(c.db,"BEGIN IMMEDIATE","") && command_post(c.db,id,data) && run_sql(c.db,"COMMIT","");
+            sqlite3 *db=chat_db(app);
+            sent=db && run_sql(db,"BEGIN IMMEDIATE","") && command_post(db,id,data) && run_sql(db,"COMMIT","");
+            chat_close(db);
         } else {
             const char *text=data?str(data,"text"):response.data;
             if (*text) add_text(out,"text",text);
@@ -655,7 +687,6 @@ bare_response *slash_command(bare_request *r)
     clear(&request);
     clear(&response);
     clear(&callback);
-    chat_close(c.db);
     json_object_put(records);
     json_object_put(input);
     if (sent) return reply(r,out,200);

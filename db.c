@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static sqlite3 *open_db(const app_state *app)
 {
@@ -521,25 +522,17 @@ void workspace_url_key(sqlite3 *db, Id id, char out[11])
     sqlite3_finalize(stmt);
 }
 
-bool context_open(Context *c, bare_request *r, bool write)
+/* Resolves the actor's role in the request's channel or workspace on c->db. */
+static bool context_check(Context *c)
 {
-    *c = (Context){.req = r, .actor = bare_request_actor(r)};
-    if (!c->actor || !(c->db = chat_db(bare_request_app_context(r))))
-        return false;
-    bare_str workspace_id = bare_request_param(r, "workspace"), channel_id = bare_request_param(r, "channel");
-    c->workspace = integer(request_string(r, workspace_id));
-    c->channel = integer(request_string(r, channel_id));
-    if ((workspace_id.data && !c->workspace) || (channel_id.data && !c->channel))
-        goto denied;
-    if (write && !run_sql(c->db, "BEGIN IMMEDIATE", ""))
-        goto denied;
     if (c->channel) {
         Id scope;
         if (!channel_access(c->db, c->channel, c->actor->id, &scope, &c->role) ||
             (c->workspace && scope != c->workspace))
-            goto denied;
+            return false;
         c->workspace = scope;
     } else if (c->workspace) {
+        c->role = NULL;
         sqlite3_stmt *stmt = sql(c->db, "SELECT m.role,w.url_key FROM members m JOIN workspaces w ON w.id=m.workspace_id "
                                  "WHERE m.workspace_id=? AND m.user_id=?", "ii",
                                  c->workspace, c->actor->id);
@@ -553,13 +546,32 @@ bool context_open(Context *c, bare_request *r, bool write)
         }
         sqlite3_finalize(stmt);
         if (!c->role)
-            goto denied;
+            return false;
     }
     return true;
-denied:
-    chat_close(c->db);
-    c->db = NULL;
-    return false;
+}
+
+bool context_open(Context *c, bare_request *r, bool write)
+{
+    *c = (Context){.req = r, .actor = bare_request_actor(r)};
+    if (!c->actor || !(c->db = chat_db(bare_request_app_context(r))))
+        return false;
+    bare_str workspace_id = bare_request_param(r, "workspace"), channel_id = bare_request_param(r, "channel");
+    c->workspace = integer(request_string(r, workspace_id));
+    c->channel = integer(request_string(r, channel_id));
+    if ((workspace_id.data && !c->workspace) || (channel_id.data && !c->channel) ||
+        (write && !run_sql(c->db, "BEGIN IMMEDIATE", "")) || !context_check(c)) {
+        chat_close(c->db);
+        c->db = NULL;
+        return false;
+    }
+    return true;
+}
+
+/* Upgrade a read context opened earlier: access may have changed since, so check it again under the lock. */
+bool context_write(Context *c)
+{
+    return run_sql(c->db, "BEGIN IMMEDIATE", "") && context_check(c);
 }
 
 Id preference_workspace(const Context *c)
@@ -579,21 +591,27 @@ void audit(sqlite3 *db, Id ws, Id actor, const char *event, const char *detail)
     run_sql(db, "INSERT INTO audit(workspace_id,actor,action,detail) VALUES(?,nullif(?,0),?,?)", "iiss", ws,
             actor, event, detail);
 }
+/* Runs outside any transaction: each chunk is its own short write, since FTS delete triggers fire per row. */
 void retention(sqlite3 *db, Id ws)
 {
-    Id expired = number(db,
-                        "SELECT count(*) FROM messages m JOIN channels c ON c.id=m.channel_id "
-                        "JOIN workspaces w ON w.id=c.workspace_id WHERE w.id=? AND w.retention>0 AND "
-                        "m.created<unixepoch()-w.retention*86400",
-                        "i", ws);
-    if (!expired)
+    Id days = number(db, "SELECT retention FROM workspaces WHERE id=?", "i", ws), total = 0, deleted = 1000;
+    if (days <= 0)
         return;
-    run_sql(db,
-            "DELETE FROM messages WHERE channel_id IN(SELECT id FROM channels WHERE workspace_id=?) "
-            "AND created<unixepoch()-(SELECT retention FROM workspaces WHERE id=?)*86400",
-            "ii", ws, ws);
+    Id cutoff = (Id)time(NULL) - days * 86400;
+    while (deleted == 1000 && run_sql(db, "BEGIN IMMEDIATE", "")) {
+        deleted = run_sql(db, "DELETE FROM messages WHERE id IN(SELECT m.id FROM channels c JOIN messages m "
+                              "ON m.channel_id=c.id WHERE c.workspace_id=? AND m.created<? LIMIT 1000)",
+                          "ii", ws, cutoff) ? sqlite3_changes(db) : -1;
+        if (deleted < 0 || !run_sql(db, "COMMIT", "")) {
+            run_sql(db, "ROLLBACK", "");
+            break;
+        }
+        total += deleted;
+    }
+    if (!total)
+        return;
     char detail[80];
-    snprintf(detail, sizeof(detail), "%lld expired messages", expired);
+    snprintf(detail, sizeof(detail), "%lld expired messages", total);
     audit(db, ws, 0, "retention.applied", detail);
 }
 

@@ -40,9 +40,9 @@ Id register_link(sqlite3 *db,const char *url)
     return id;
 }
 
-bool save_message_links(sqlite3 *db,Id message,const char *body)
+/* Pure parsing, so callers can run it before they take the write lock. */
+unsigned message_urls(const char *body,char urls[3][2049])
 {
-    if (!run_sql(db,"DELETE FROM message_links WHERE message_id=?","i",message)) return false;
     bool fenced=false;
     unsigned found=0;
     while (*body && found<3) {
@@ -63,18 +63,30 @@ bool save_message_links(sqlite3 *db,Id message,const char *body)
                 char url[2049];
                 memcpy(url,p,len);
                 url[len]=0;
-                if (public_url(url)) {
-                    Id link=register_link(db,url);
-                    if (!link || !run_sql(db,"INSERT OR IGNORE INTO message_links VALUES(?,?)","ii",message,link))
-                        return false;
-                    found++;
-                }
+                if (public_url(url)) memcpy(urls[found++],url,len+1);
             }
             p+=len ? len : 1;
         }
         body=*end ? end+1 : end;
     }
+    return found;
+}
+
+bool store_message_links(sqlite3 *db,Id message,char urls[3][2049],unsigned count)
+{
+    if (!run_sql(db,"DELETE FROM message_links WHERE message_id=?","i",message)) return false;
+    for (unsigned i=0;i<count;i++) {
+        Id link=register_link(db,urls[i]);
+        if (!link || !run_sql(db,"INSERT OR IGNORE INTO message_links VALUES(?,?)","ii",message,link))
+            return false;
+    }
     return true;
+}
+
+bool save_message_links(sqlite3 *db,Id message,const char *body)
+{
+    char urls[3][2049];
+    return store_message_links(db,message,urls,message_urls(body,urls));
 }
 
 void render_link_cards(Buffer *b,Json *cards)

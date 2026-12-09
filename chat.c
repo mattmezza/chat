@@ -1170,7 +1170,22 @@ bare_response *reaction_people(bare_request *r)
     return html(r,&b,200);
 }
 
-Id insert_message(Context *c, const char *body, Id quote, Id thread, const char *nonce)
+/* Mention resolution and link parsing only read, so message_write runs them before it takes the write lock. */
+typedef struct {
+    const char *mentions;
+    char urls[3][2049];
+    unsigned links;
+} Draft;
+
+static bool draft(Draft *d, const Context *c, const char *body, Buffer *mentions)
+{
+    d->links = strstr(body, "://") ? message_urls(body, d->urls) : 0;
+    bool resolved = resolve_mentions(c->db, c->workspace, c->actor->id, body, mentions);
+    d->mentions = mentions->data;
+    return resolved;
+}
+
+static Id insert_draft(Context *c, const char *body, Draft *d, Id quote, Id thread, const char *nonce)
 {
     if (number(c->db, "SELECT archived FROM channels WHERE id=?", "i", c->channel) ||
         (quote && !belongs(c, quote)) ||
@@ -1186,23 +1201,28 @@ Id insert_message(Context *c, const char *body, Id quote, Id thread, const char 
                           "coalesce(thread_id,0)=? AND deleted_at IS NULL",
                           "isii", existing, body, quote, thread);
     }
-    Buffer resolved={0};
-    bool saved=resolve_mentions(c->db,c->workspace,c->actor->id,body,&resolved) &&
-        run_sql(c->db,"INSERT INTO messages(channel_id,user_id,body,quote_id,thread_id,nonce,source_body) "
+    if (!run_sql(c->db,"INSERT INTO messages(channel_id,user_id,body,quote_id,thread_id,nonce,source_body) "
             "VALUES(?,?,?,nullif(?,0),nullif(?,0),nullif(?,''),?)",
-            "iisiiss",c->channel,c->actor->id,resolved.data?resolved.data:body,quote,thread,nonce,resolved.data?body:"");
-    clear(&resolved);
-    if (!saved)
+            "iisiiss",c->channel,c->actor->id,d->mentions?d->mentions:body,quote,thread,nonce,d->mentions?body:""))
         return 0;
     Id id = sqlite3_last_insert_rowid(c->db);
-    return (!strstr(body,"://") || save_message_links(c->db,id,body)) &&
+    return (!d->links || store_message_links(c->db,id,d->urls,d->links)) &&
         message_delivery(c->db,c->workspace,id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
+}
+
+Id insert_message(Context *c, const char *body, Id quote, Id thread, const char *nonce)
+{
+    Draft d;
+    Buffer mentions = {0};
+    Id id = draft(&d, c, body, &mentions) ? insert_draft(c, body, &d, quote, thread, nonce) : 0;
+    clear(&mentions);
+    return id;
 }
 
 bare_response *message_write(bare_request *r)
 {
     Context c;
-    if (!context_open(&c, r, true) || !c.channel)
+    if (!context_open(&c, r, false) || !c.channel)
         return problem(r, 404, "Channel unavailable.");
     message_action_input payload;
     if (message_action_input_bind(r, &payload) != BARE_OK) {
@@ -1212,22 +1232,33 @@ bare_response *message_write(bare_request *r)
     const char *action = request_string(r, payload.action);
     const char *body = request_string(r, payload.body);
     Id id = payload.id, actor = c.actor->id;
+    bool send = !strcmp(action, "send"), edit = !strcmp(action, "edit");
+    Draft d;
+    Buffer mentions = {0};
+    bool drafted = (send || edit) && strlen(body) <= 32000 && strspn(body, " \r\n\t") != strlen(body) &&
+                   draft(&d, &c, body, &mentions);
+    if (!context_write(&c)) {
+        clear(&mentions);
+        chat_close(c.db);
+        return problem(r, 404, "Channel unavailable.");
+    }
     if (strcmp(action,"save") && !channel_joined(c.db,c.channel,actor)) {
+        clear(&mentions);
         chat_close(c.db);
         return problem(r,403,"Join this channel to participate.");
     }
     bool success = false;
     message_action_output result = {0};
     int error = 422;
-    if ((!strcmp(action, "send") || !strcmp(action, "edit")) &&
-        number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
+    if ((send || edit) && number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
+        clear(&mentions);
         chat_close(c.db);
         return problem(r, 409, "This channel is archived.");
     }
-    if (!strcmp(action, "send")) {
+    if (send) {
         const char *nonce = request_string(r, payload.nonce);
-        if (strlen(body) <= 32000 && strspn(body, " \r\n\t") != strlen(body) && strlen(nonce) <= 80) {
-            id = insert_message(&c, body, payload.quote, payload.thread, nonce);
+        if (drafted && strlen(nonce) <= 80) {
+            id = insert_draft(&c, body, &d, payload.quote, payload.thread, nonce);
             success = id > 0;
         }
     } else if (belongs(&c, id)) {
@@ -1235,22 +1266,20 @@ bare_response *message_write(bare_request *r)
         bool thread_action=!strcmp(action,"follow") || !strcmp(action,"unfollow");
         bool deleted=number(c.db,"SELECT deleted_at FROM messages WHERE id=?","i",id)>0;
         if (deleted && !thread_action) {
+            clear(&mentions);
             chat_close(c.db);
             return problem(r,404,"This message has been deleted.");
         }
         bool call_history=number(c.db,"SELECT 1 FROM rooms WHERE message_id=?","i",id);
-        if (!strcmp(action, "edit") && !call_history && author == actor && strlen(body) <= 32000 &&
-            strspn(body, " \r\n\t") != strlen(body)) {
+        if (edit && !call_history && author == actor && drafted) {
             if (!message_edit_open(&c,id)) {
+                clear(&mentions);
                 chat_close(c.db);
                 return problem(r,409,"The workspace’s message edit window has closed.");
             }
-            Buffer resolved={0};
-            success = resolve_mentions(c.db,c.workspace,actor,body,&resolved) &&
-                run_sql(c.db, "UPDATE messages SET body=?,source_body=?,edited=unixepoch() WHERE id=?",
-                    "ssi",resolved.data?resolved.data:body,resolved.data?body:"",id) &&
-                save_message_links(c.db,id,body) && activity_message(c.db,c.workspace,id,true);
-            clear(&resolved);
+            success = run_sql(c.db, "UPDATE messages SET body=?,source_body=?,edited=unixepoch() WHERE id=?",
+                    "ssi",d.mentions?d.mentions:body,d.mentions?body:"",id) &&
+                store_message_links(c.db,id,d.urls,d.links) && activity_message(c.db,c.workspace,id,true);
             if (success)
                 audit(c.db, c.workspace, actor, "message.edited", "");
         } else if ((!strcmp(action,"pin") || !strcmp(action,"unpin")) &&
@@ -1293,6 +1322,7 @@ bare_response *message_write(bare_request *r)
     } else
         error = 404;
     success = success && run_sql(c.db, "COMMIT", "");
+    clear(&mentions);
     chat_close(c.db);
     if (!success)
         return problem(r, error,

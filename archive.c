@@ -203,6 +203,13 @@ static Id slack_channel(Context *c, Json *channels, Json *users, const char *fol
     return id;
 }
 
+/* Commit every 500 messages so other writers aren't locked out for the whole upload. A rerun after a partial
+ * import skips stored messages (ON CONFLICT) and only adds what is missing. */
+static bool import_batch(Context *c)
+{
+    return run_sql(c->db, "COMMIT", "") && context_write(c) && admin(c);
+}
+
 static bool slack_messages(Context *c, Id channel, Json *messages, Json *users, Id *imported)
 {
     for (size_t i = 0; i < json_object_array_length(messages); i++) {
@@ -232,8 +239,15 @@ static bool slack_messages(Context *c, Id channel, Json *messages, Json *users, 
         clear(&text);
         if (!stored)
             return false;
-        if (!sqlite3_changes(c->db))
+        if (!sqlite3_changes(c->db)) {
+            /* Stored by an earlier, interrupted import: its reply may still need the final thread pass. */
+            Id stored = *thread && strcmp(thread, timestamp)
+                ? number(c->db, "SELECT id FROM messages WHERE channel_id=? AND slack_ts=? AND thread_id IS NULL",
+                         "is", channel, timestamp) : 0;
+            if (stored && !run_sql(c->db, "INSERT INTO slack_threads VALUES(?,?,?)", "iis", stored, channel, thread))
+                return false;
             continue;
+        }
         ++*imported;
         Id message = sqlite3_last_insert_rowid(c->db);
         if (*thread && strcmp(thread, timestamp) &&
@@ -255,6 +269,8 @@ static bool slack_messages(Context *c, Id channel, Json *messages, Json *users, 
                     return false;
             }
         }
+        if (*imported % 500 == 0 && !import_batch(c))
+            return false;
     }
     return true;
 }
@@ -294,7 +310,7 @@ static la_int64_t import_seek(struct archive *a, void *client, la_int64_t offset
 bare_response *archive_import(bare_request *r)
 {
     Context c;
-    if (!context_open(&c, r, true))
+    if (!context_open(&c, r, false))
         return problem(r, 403, "A workspace admin is required.");
     if (!admin(&c)) {
         chat_close(c.db);
@@ -374,7 +390,8 @@ bare_response *archive_import(bare_request *r)
                 if (len && len < sizeof(name))
                     memcpy(name, folder, len);
                 if (*name) {
-                    Id channel = slack_channel(&c, channels, users, name);
+                    /* Parse without the write lock; take it only for this file's inserts. */
+                    Id channel = context_write(&c) && admin(&c) ? slack_channel(&c, channels, users, name) : 0;
                     if (channel > 0) {
                         taken++;
                         success = slack_messages(&c, channel, value, users, &imported);
@@ -382,6 +399,7 @@ bare_response *archive_import(bare_request *r)
                         add_int(skipped, name, 1);
                     else
                         success = false;
+                    success = success && run_sql(c.db, "COMMIT", "");
                 }
             }
             json_object_put(value);
@@ -394,13 +412,16 @@ bare_response *archive_import(bare_request *r)
     Id skipped_count = (Id)json_object_object_length(skipped);
     json_object_put(skipped);
     if (success && (taken || skipped_count)) {
-        success = run_sql(c.db,
+        /* Until this pass replies show as plain messages; never turn one that got replies meanwhile into a reply. */
+        success = context_write(&c) && admin(&c) &&
+                  run_sql(c.db,
                           "UPDATE messages SET thread_id=(SELECT p.id FROM slack_threads t JOIN messages p "
                           "ON p.channel_id=t.channel AND p.slack_ts=t.parent WHERE t.message=messages.id AND "
                           "p.id<>messages.id "
                           "AND p.thread_id IS NULL AND NOT EXISTS(SELECT 1 FROM slack_threads nested WHERE "
                           "nested.message=p.id) LIMIT 1) "
-                          "WHERE id IN(SELECT message FROM slack_threads)",
+                          "WHERE id IN(SELECT message FROM slack_threads) AND "
+                          "NOT EXISTS(SELECT 1 FROM messages child WHERE child.thread_id=messages.id)",
                           "");
         char detail[96];
         snprintf(detail, sizeof(detail), "%lld messages imported from Slack", imported);

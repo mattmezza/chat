@@ -176,8 +176,9 @@ static bool send_hook(const char *endpoint,const char *secret,const char *payloa
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_public);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 2200L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4800L);
+    /* A slash command (id 0) holds a request worker while it waits. */
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, id ? 2200L : 1000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, id ? 4800L : 3000L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,response?capture:discard);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA,response?(void *)response:(void *)&total);
@@ -236,11 +237,13 @@ void *chat_maintenance(void *app)
         if (db) {
             deliver(db);
             storage_collect(app, db);
-            if (tick++ % 15 == 0 && run_sql(db, "BEGIN IMMEDIATE", "")) {
+            if (tick % 15 == 0) {
                 Json *workspaces = rows(db, "SELECT id FROM workspaces WHERE retention>0", "");
                 for (size_t i = 0; i < json_object_array_length(workspaces); i++)
                     retention(db, val(json_object_array_get_idx(workspaces, i), "id"));
                 json_object_put(workspaces);
+            }
+            if (tick++ % 15 == 0 && run_sql(db, "BEGIN IMMEDIATE", "")) {
                 run_sql(db, "UPDATE users SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
                     "WHERE status_until<=unixepoch()", "");
                 run_sql(db, "UPDATE workspace_profiles SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "

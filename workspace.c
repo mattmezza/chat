@@ -428,9 +428,9 @@ bare_response *workspace_action(bare_request *r)
             snprintf(detail,sizeof(detail),"%lld minutes",val(p,"minutes"));
         audit(c.db, ws, actor, event, detail);
     }
+    success = success && run_sql(c.db, "COMMIT", "");
     if (success && !strcmp(action, "retention"))
         retention(c.db, ws);
-    success = success && run_sql(c.db, "COMMIT", "");
     chat_close(c.db);
     bool invalid_name = !strcmp(action,"channel") && !slug_ok(name);
     json_object_put(p);

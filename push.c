@@ -6,6 +6,7 @@
 #include <openssl/hmac.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,6 +89,27 @@ static bool public_point(EVP_PKEY *key, unsigned char out[65])
     return key && EVP_PKEY_get_octet_string_param(key,OSSL_PKEY_PARAM_PUB_KEY,out,65,&n) && n==65 && out[0]==4;
 }
 
+/* The key is parsed once per CHAT_VAPID_KEY_FILE path, and each push service's JWT (valid 60 minutes) is
+ * reused for 50. ponytail: 16 cached push origins, the one expiring first is replaced. */
+static pthread_mutex_t vapid_lock=PTHREAD_MUTEX_INITIALIZER;
+static EVP_PKEY *vapid_key;
+static char vapid_path[4096];
+static struct { char origin[128], header[800]; time_t until; } vapid_tokens[16];
+
+/* Caller holds vapid_lock. */
+static EVP_PKEY *cached_key(void)
+{
+    const char *path=getenv("CHAT_VAPID_KEY_FILE");
+    if (!path) path="";
+    if (!vapid_key || strcmp(path,vapid_path)) {
+        EVP_PKEY_free(vapid_key);
+        vapid_key=read_key();
+        snprintf(vapid_path,sizeof(vapid_path),"%s",path);
+        memset(vapid_tokens,0,sizeof(vapid_tokens));
+    }
+    return vapid_key;
+}
+
 bool push_keygen(void)
 {
     EVP_PKEY *key=EVP_EC_gen("prime256v1");
@@ -98,9 +120,9 @@ bool push_keygen(void)
 
 bool push_configured(void)
 {
-    EVP_PKEY *key=read_key();
-    bool ready=key!=NULL;
-    EVP_PKEY_free(key);
+    pthread_mutex_lock(&vapid_lock);
+    bool ready=cached_key()!=NULL;
+    pthread_mutex_unlock(&vapid_lock);
     return ready;
 }
 
@@ -165,19 +187,15 @@ static size_t encrypt_payload(const char *text, const char *p256dh, const char *
     return made ? (size_t)(86+n+final+16) : 0;
 }
 
-static bool vapid(const char *origin, char out[800])
+static bool sign_vapid(EVP_PKEY *key, const char *origin, time_t now, char out[800])
 {
-    EVP_PKEY *key=read_key();
     unsigned char point[65], der[90], raw[64];
     size_t size=sizeof(der);
-    if (!public_point(key,point)) {
-        EVP_PKEY_free(key);
-        return false;
-    }
+    if (!public_point(key,point)) return false;
     const char *subject=getenv("CHAT_PUSH_SUBJECT");
     Json *claims=json_object_new_object();
     add_text(claims,"aud",origin);
-    add_int(claims,"exp",time(NULL)+3600);
+    add_int(claims,"exp",now+3600);
     if (subject && *subject && strlen(subject)<=150 &&
         (!strncmp(subject,"mailto:",7) || !strncmp(subject,"https://",8)))
         add_text(claims,"sub",subject);
@@ -186,7 +204,6 @@ static bool vapid(const char *origin, char out[800])
     size_t length=strlen(input);
     if (strlen(json)>360) {
         json_object_put(claims);
-        EVP_PKEY_free(key);
         return false;
     }
     length+=b64url((const unsigned char *)json,strlen(json),input+length);
@@ -195,7 +212,6 @@ static bool vapid(const char *origin, char out[800])
     bool signed_ok=ctx && EVP_DigestSignInit(ctx,NULL,EVP_sha256(),NULL,key)==1 &&
         EVP_DigestSign(ctx,der,&size,(const unsigned char *)input,length)==1;
     EVP_MD_CTX_free(ctx);
-    EVP_PKEY_free(key);
     if (!signed_ok) return false;
     const unsigned char *start=der;
     ECDSA_SIG *signature=d2i_ECDSA_SIG(NULL,&start,(long)size);
@@ -209,6 +225,30 @@ static bool vapid(const char *origin, char out[800])
     b64url(point,sizeof(point),pub);
     snprintf(out,800,"vapid t=%s.%s, k=%s",input,sig,pub);
     return true;
+}
+
+static bool vapid(const char *origin, char out[800])
+{
+    pthread_mutex_lock(&vapid_lock);
+    EVP_PKEY *key=cached_key();
+    time_t now=time(NULL);
+    size_t slot=0;
+    for (size_t i=0;i<sizeof(vapid_tokens)/sizeof(*vapid_tokens);i++) {
+        if (vapid_tokens[i].until>now && !strcmp(vapid_tokens[i].origin,origin)) {
+            memcpy(out,vapid_tokens[i].header,800);
+            pthread_mutex_unlock(&vapid_lock);
+            return true;
+        }
+        if (vapid_tokens[i].until<vapid_tokens[slot].until) slot=i;
+    }
+    bool made=sign_vapid(key,origin,now,out);
+    if (made) {
+        snprintf(vapid_tokens[slot].origin,sizeof(vapid_tokens[slot].origin),"%s",origin);
+        memcpy(vapid_tokens[slot].header,out,800);
+        vapid_tokens[slot].until=now+3000;
+    }
+    pthread_mutex_unlock(&vapid_lock);
+    return made;
 }
 
 int push_send(const char *endpoint, const char *p256dh, const char *auth, const char *body)
@@ -241,11 +281,11 @@ bare_response *push_settings(bare_request *r)
     if (!context_open(&c,r,write)) return problem(r,403,"Please sign in.");
     if (!write) {
         chat_close(c.db);
-        EVP_PKEY *key=read_key();
         unsigned char point[65];
         char text[90]="";
-        if (public_point(key,point)) b64url(point,sizeof(point),text);
-        EVP_PKEY_free(key);
+        pthread_mutex_lock(&vapid_lock);
+        if (public_point(cached_key(),point)) b64url(point,sizeof(point),text);
+        pthread_mutex_unlock(&vapid_lock);
         Json *out=json_object_new_object();
         add_text(out,"key",text);
         return reply(r,out,200);
