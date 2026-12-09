@@ -110,6 +110,7 @@ chat.example.com {
 | Setting | Example or purpose |
 | --- | --- |
 | `BARE_DB` | `/var/lib/supersimplechat/supersimplechat.db` |
+| `SSC_TRUSTED_PROXIES` | Proxy addresses whose `X-Forwarded-For` identifies visitors for sign-in limits. Defaults to `127.0.0.1,::1`. |
 | `SSC_WORKSPACE_KEY` | Optional startup check for a dedicated workspace database. Set it to the ten-character key in the workspace URL. |
 | `SSC_RESTORE_DRILL` | Set to `1` on a private restored instance to pause scheduled work, notification delivery, object cleanup, call reconciliation, and link fetching. |
 | `BARE_LISTEN` | `127.0.0.1:8080` |
