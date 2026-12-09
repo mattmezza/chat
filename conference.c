@@ -494,17 +494,11 @@ static void meeting_reconcile(const app_state *app, sqlite3 *db)
     json_object_put(pending);
 }
 
-void *meeting_maintenance(void *context)
+void meeting_task(void *context, const bare_worker_control *control)
 {
+    (void)control;
     const app_state *app=context;
-    for (;;) {
-        pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL);
-        sqlite3 *db=chat_db(app);
-        if (db) {
-            meeting_reconcile(app,db);
-            chat_close(db);
-        }
-        pthread_setcancelstate(PTHREAD_CANCEL_ENABLE,NULL);
-        nanosleep(&(struct timespec){.tv_sec=2},NULL);
-    }
+    sqlite3 *db=chat_db(app);
+    if (db) meeting_reconcile(app,db);
+    chat_close(db);
 }

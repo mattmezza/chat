@@ -242,46 +242,52 @@ static bool deliver_scheduled(sqlite3 *db, Id id, Id generation)
     return success;
 }
 
-void chat_jobs(const app_state *app)
+/* Recurring notification delivery is due every 20 s; the job threads run it. */
+void chat_schedule(void *context, const bare_worker_control *control)
 {
-    if (getenv("CHAT_VAPID_KEY_FILE") || getenv("CHAT_SMTP_URL")) {
-        const bare_schedule_spec periodic = {.name=BARE_STR("notification_delivery"),.every_seconds=20,
-            .job={.kind=BARE_STR("notification_delivery"),.payload=BARE_STR("{}"),.locale=BARE_STR("en"),.max_attempts=4},
-            .overlap=BARE_SCHEDULE_COALESCE};
-        bare_schedule_tick(app->db,&periodic,1,time(NULL),NULL);
-    }
-    for (unsigned i = 0; i < 8; i++) {
-        bare_job job;
-        if (bare_job_claim(app->db, time(NULL), 120, &job) != BARE_OK)
-            return;
-        bool completed = false;
-        Id id=0, generation=1;
-        if (!strcmp(job.kind, "scheduled_message")) {
-            char *tail;
-            id=strtoll(job.payload,&tail,10);
-            if (*tail==':') generation=integer(tail+1);
-            sqlite3 *db = chat_db(app);
-            completed = db && run_sql(db, "BEGIN IMMEDIATE", "") &&
-                deliver_scheduled(db,id,generation) && run_sql(db, "COMMIT", "");
-            chat_close(db);
-        } else if (!strcmp(job.kind,"notification_delivery")) {
-            completed=dispatch_notifications(app);
-        } else if (!strcmp(job.kind,"account_mail")) {
-            completed=account_mail_deliver(app,job.payload);
-        } else if (!strcmp(job.kind,"invitation_mail")) {
-            completed=invitation_mail_deliver(app,job.payload);
-        }
-        if (completed) bare_job_ack(app->db, time(NULL), &job);
-        else {
-            bare_job_fail(app->db, time(NULL), &job);
-            if (!strcmp(job.kind,"scheduled_message") && job.attempt>=8) {
-                sqlite3 *db=chat_db(app);
-                if (db) {
-                    run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND generation=? AND state='pending'",
-                        "ii",id,generation);
-                    chat_close(db);
-                }
-            }
-        }
-    }
+    (void)control;
+    const app_state *app = context;
+    if (!getenv("CHAT_VAPID_KEY_FILE") && !getenv("CHAT_SMTP_URL")) return;
+    const bare_schedule_spec periodic = {.name=BARE_STR("notification_delivery"),.every_seconds=20,
+        .job={.kind=BARE_STR("notification_delivery"),.payload=BARE_STR("{}"),.locale=BARE_STR("en"),.max_attempts=4},
+        .overlap=BARE_SCHEDULE_COALESCE};
+    bare_schedule_tick(app->db,&periodic,1,time(NULL),NULL);
 }
+
+static bare_status scheduled_message_job(void *context, const bare_job *job, const bare_worker_control *control)
+{
+    (void)control;
+    const app_state *app = context;
+    char *tail;
+    Id id=strtoll(job->payload,&tail,10), generation=*tail==':' ? integer(tail+1) : 1;
+    sqlite3 *db = chat_db(app);
+    bool completed = db && run_sql(db, "BEGIN IMMEDIATE", "") &&
+        deliver_scheduled(db,id,generation) && run_sql(db, "COMMIT", "");
+    if (db && !completed && !sqlite3_get_autocommit(db)) run_sql(db, "ROLLBACK", "");
+    /* The last of the job's 8 attempts stops showing the message as pending. */
+    if (db && !completed && job->attempt>=8)
+        run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND generation=? AND state='pending'",
+            "ii",id,generation);
+    chat_close(db);
+    return completed ? BARE_OK : BARE_IO;
+}
+static bare_status notification_job(void *context, const bare_job *job, const bare_worker_control *control)
+{
+    (void)job; (void)control;
+    return dispatch_notifications(context) ? BARE_OK : BARE_IO;
+}
+static bare_status account_mail_job(void *context, const bare_job *job, const bare_worker_control *control)
+{
+    (void)control;
+    return account_mail_deliver(context,job->payload) ? BARE_OK : BARE_IO;
+}
+static bare_status invitation_mail_job(void *context, const bare_job *job, const bare_worker_control *control)
+{
+    (void)control;
+    return invitation_mail_deliver(context,job->payload) ? BARE_OK : BARE_IO;
+}
+const bare_job_handler chat_job_handlers[] = {
+    {"scheduled_message", scheduled_message_job}, {"notification_delivery", notification_job},
+    {"account_mail", account_mail_job}, {"invitation_mail", invitation_mail_job},
+};
+const size_t chat_job_handler_count = sizeof(chat_job_handlers)/sizeof(*chat_job_handlers);

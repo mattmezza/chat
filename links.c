@@ -361,27 +361,22 @@ done:
     free(page);
 }
 
-void *link_worker(void *state)
+/* One due preview per run; the task runs again a second after each one. */
+void link_task(void *state, const bare_worker_control *control)
 {
-    for (;;) {
-        pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL);
-        sqlite3 *db=chat_db(state);
-        if (db) {
-            Id id=number(db,"SELECT id FROM link_cards p WHERE due<=unixepoch() AND "
-                "(EXISTS(SELECT 1 FROM message_links WHERE link_id=p.id) OR "
-                "EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=p.id)) ORDER BY due,id LIMIT 1","");
-            if (id && run_sql(db,"UPDATE link_cards SET due=unixepoch()+90 WHERE id=? AND due<=unixepoch()","i",id)
-                && sqlite3_changes(db)==1) {
-                sqlite3_stmt *s=sql(db,"SELECT url FROM link_cards WHERE id=?","i",id);
-                char *url=s && sqlite3_step(s)==SQLITE_ROW ? strdup(col(s,0)) : NULL;
-                sqlite3_finalize(s);
-                if (url) fetch_metadata(db,id,url);
-                free(url);
-            }
-            chat_close(db);
-        }
-        pthread_setcancelstate(PTHREAD_CANCEL_ENABLE,NULL);
-        struct timespec delay={.tv_sec=1};
-        nanosleep(&delay,NULL);
+    (void)control;
+    sqlite3 *db=chat_db(state);
+    if (!db) return;
+    Id id=number(db,"SELECT id FROM link_cards p WHERE due<=unixepoch() AND "
+        "(EXISTS(SELECT 1 FROM message_links WHERE link_id=p.id) OR "
+        "EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=p.id)) ORDER BY due,id LIMIT 1","");
+    if (id && run_sql(db,"UPDATE link_cards SET due=unixepoch()+90 WHERE id=? AND due<=unixepoch()","i",id)
+        && sqlite3_changes(db)==1) {
+        sqlite3_stmt *s=sql(db,"SELECT url FROM link_cards WHERE id=?","i",id);
+        char *url=s && sqlite3_step(s)==SQLITE_ROW ? strdup(col(s,0)) : NULL;
+        sqlite3_finalize(s);
+        if (url) fetch_metadata(db,id,url);
+        free(url);
     }
+    chat_close(db);
 }
