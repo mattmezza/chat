@@ -314,8 +314,9 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "WHERE x.channel_id=c.id AND x.user_id<>cm.user_id AND coalesce(nullif(p2.timezone,''),u2.timezone)<>'' "
             "ORDER BY x.user_id LIMIT 8)) ELSE '[]' END recipient_times,"
             "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
-            "CASE WHEN ?1=0 THEN (SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
-            "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?2) ELSE 0 END unread,"
+            /* ponytail: unread stops at 100 because the sidebar shows 99+; keep per-user counters if exact counts matter. */
+            "CASE WHEN ?1=0 THEN (SELECT count(*) FROM (SELECT 1 FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
+            "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?2 LIMIT 100)) ELSE 0 END unread,"
             "c.last_message_id latest,"
             "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL AND rr.ready=1) room "
             "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?3 "
