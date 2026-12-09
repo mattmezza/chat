@@ -53,6 +53,6 @@ Use the string IDs, timestamps, and cursors Super Simple Chat returns for Slack-
 
 Create integrations from **Workspace settings → Apps**. Slack-compatible message events require a public HTTPS receiver. Verify `X-Slack-Signature` and `X-Slack-Request-Timestamp` using the generated signing secret. Native outbound hooks use `X-Chat-Signature` (HMAC-SHA256 of the exact request body) and `X-Chat-Delivery` for deduplication. Use `SSC_WEBHOOK_CA_FILE` for a custom trust bundle.
 
-Slash commands register per channel. Replies can be private or public with `response_type: "in_channel"`. Set `BARE_ORIGIN` for the generated `response_url`, which accepts delayed in-channel replies for up to 30 minutes.
+Slash commands register per channel. Replies can be private or public with `response_type: "in_channel"`. Set `BARE_ORIGIN` for the generated `response_url`, which accepts delayed in-channel replies for up to 30 minutes. The command endpoint must answer within 3 seconds, so post slower work through `response_url`. Each member can run 10 slash commands a minute, and the server sends at most two at a time; extra commands get an error to retry.
 
 Incoming webhook URLs accept JSON with a `text` field and return plain-text `ok`. The same token works as a bearer credential on `/hooks/messages`, where you can pass a nonce to deduplicate retries. Keep bot and integration tokens in your secret store.
