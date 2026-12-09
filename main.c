@@ -245,6 +245,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         .host = setting("BARE_HOST", NULL),
         .origin = state->origin,
         .exposure = !strcmp(standalone, "1") ? BARE_STANDALONE : BARE_LOOPBACK_ONLY,
+        .trusted_proxies = setting("CHAT_TRUSTED_PROXIES", "127.0.0.1,::1"),
         .tls_certificate = setting("BARE_TLS_CERT", NULL),
         .tls_private_key = setting("BARE_TLS_KEY", NULL),
         .workers = 8, .max_connections = 2048, .max_inflight = 1280, .max_websockets = 1024,

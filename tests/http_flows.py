@@ -694,6 +694,14 @@ def run(base, database):
         flood.call("/authenticate/login",{"email":"nobody@example.test","password":"wrong-password"},code=401)
     flood.call("/authenticate/login",{"email":"nobody@example.test","password":"wrong-password"},code=429)
     Client(base).call("/authenticate/login",{"email":"owner@example.test","password":"chat-test-pwd"})
+    # The loopback proxy is trusted by default: a forwarded visitor's full bucket blocks only that visitor.
+    visitor=hashlib.sha256(b"password:network:203.0.113.9").hexdigest()
+    with sqlite3.connect(database) as conn:
+        conn.executemany("INSERT OR REPLACE INTO sign_in_limits(key,bucket,attempts) VALUES(?,?,250)",
+                         [(visitor,bucket),(visitor,bucket+1)])
+    owner_login={"email":"owner@example.test","password":"chat-test-pwd"}
+    Client(base).call("/authenticate/login",owner_login,headers={"X-Forwarded-For":"203.0.113.9"},code=429)
+    Client(base).call("/authenticate/login",owner_login,headers={"X-Forwarded-For":"198.51.100.4"})
     with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]
