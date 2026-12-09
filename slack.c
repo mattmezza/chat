@@ -498,7 +498,7 @@ bare_response *slack_api(bare_request *r)
         json_object_put(set);
     } else if (!error) error="unknown_method";
     if (write && !error && !run_sql(db,"COMMIT","")) error="internal_error";
-    sqlite3_close(db);
+    chat_close(db);
     json_object_put(p);
     if (error) { json_object_put(out); out=NULL; }
     return slack_result(r,out,error);
@@ -514,7 +514,7 @@ bare_response *slack_hook(bare_request *r)
     if (!p) return bare_reply(r,400,"text/plain; charset=utf-8",BARE_STR("invalid_payload"));
     sqlite3 *db=chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db,"BEGIN IMMEDIATE","")) {
-        sqlite3_close(db);
+        chat_close(db);
         json_object_put(p);
         return bare_reply(r,503,"text/plain; charset=utf-8",BARE_STR("unavailable"));
     }
@@ -544,7 +544,7 @@ bare_response *slack_hook(bare_request *r)
     clear(&body);
     json_object_put(webhooks);
     json_object_put(p);
-    sqlite3_close(db);
+    chat_close(db);
     return bare_reply(r,status,"text/plain; charset=utf-8",posted?BARE_STR("ok"):
         status==404?BARE_STR("no_service"):status==400?BARE_STR("invalid_payload"):BARE_STR("unavailable"));
 }
@@ -587,12 +587,12 @@ bare_response *slash_command(bare_request *r)
     const char *body=str(input,"text");
     size_t width=strcspn(body," \t\r\n");
     if (!width || width>81 || *body!='/' || strlen(body)>32000) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         json_object_put(input);
         return problem(r,422,"Enter a slash command.");
     }
     if (!channel_joined(c.db,c.channel,c.actor->id)) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         json_object_put(input);
         return problem(r,403,"Join the channel to use a command.");
     }
@@ -609,7 +609,7 @@ bare_response *slash_command(bare_request *r)
     Json *out=json_object_new_object();
     add(out,"handled",json_object_new_boolean(record!=NULL));
     if (!record) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         json_object_put(records);
         json_object_put(input);
         return reply(r,out,200);
@@ -655,7 +655,7 @@ bare_response *slash_command(bare_request *r)
     clear(&request);
     clear(&response);
     clear(&callback);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     json_object_put(records);
     json_object_put(input);
     if (sent) return reply(r,out,200);
@@ -678,7 +678,7 @@ bare_response *slash_response(bare_request *r)
     }
     sqlite3 *db=chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db,"BEGIN IMMEDIATE","")) {
-        sqlite3_close(db);
+        chat_close(db);
         json_object_put(p);
         return bare_reply(r,503,"text/plain; charset=utf-8",BARE_STR("unavailable"));
     }
@@ -687,7 +687,7 @@ bare_response *slash_response(bare_request *r)
     bool sent=integration && command_post(db,integration,p) &&
         run_sql(db,"UPDATE slash_responses SET remaining=remaining-1 WHERE token_hash=?","s",digest) && run_sql(db,"COMMIT","");
     json_object_put(p);
-    sqlite3_close(db);
+    chat_close(db);
     return bare_reply(r,sent?200:integration?503:404,"text/plain; charset=utf-8",
         sent?BARE_STR("ok"):integration?BARE_STR("unavailable"):BARE_STR("expired"));
 }

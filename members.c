@@ -78,11 +78,11 @@ bare_response *member_list(bare_request *r)
     else
         allowed = admin(&c) && (!strcmp(view, "permissions") || !strcmp(view, "invites") || !strcmp(view, "storage"));
     if (!allowed) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 403, "This member list requires permission.");
     }
     if (strlen(needle) > 160 || after < 0) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 422, "Check the search fields.");
     }
     Json *page;
@@ -109,11 +109,11 @@ bare_response *member_list(bare_request *r)
         bool manager = !strcmp(view, "channel") && channel_manage(&c) &&
                        number(c.db, "SELECT 1 FROM channels WHERE id=? AND kind<>'dm'", "i", target);
         bool display = prefers_display_names(&c);
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return view_members(&c, page, view, manager, display, next);
     }
 #endif
-    sqlite3_close(c.db);
+    chat_close(c.db);
     Json *out = json_object_new_object();
     add(out, "members", page);
     add_int(out, "next", next);

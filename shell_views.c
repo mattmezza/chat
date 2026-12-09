@@ -345,7 +345,7 @@ bare_response *view_recent_chats(bare_request *r)
     }
     if (b.len) buf(&b, "</ul>");
     else buf(&b, "<p class=\"recent-status\">Other conversations you open will appear here.</p>");
-    sqlite3_close(c.db);
+    chat_close(c.db);
     json_object_put(requested);
     return html(r, &b, 200);
 }

@@ -416,7 +416,7 @@ bare_response *room_action(bare_request *r)
         json_object_put(records);
     }
     if (input) json_object_put(input);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     return response;
 }
 
@@ -502,7 +502,7 @@ void *meeting_maintenance(void *context)
         sqlite3 *db=chat_db(app);
         if (db) {
             meeting_reconcile(app,db);
-            sqlite3_close(db);
+            chat_close(db);
         }
         pthread_setcancelstate(PTHREAD_CANCEL_ENABLE,NULL);
         nanosleep(&(struct timespec){.tv_sec=2},NULL);

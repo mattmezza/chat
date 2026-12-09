@@ -53,7 +53,7 @@ bare_response *scheduled_write(bare_request *r)
             "DELETE FROM scheduled_messages WHERE id=?1 AND user_id=?2 AND state<>'sent' AND (?4=0 OR generation=?4) "
             "AND channel_id IN (SELECT id FROM channels WHERE workspace_id=?3)",
             "iiii", edited, actor->id, workspace,generation) && sqlite3_changes(db);
-        sqlite3_close(db);
+        chat_close(db);
         json_object_put(p);
         return removed ? ok(r) : problem(r, 404, "Scheduled message unavailable.");
     }
@@ -169,7 +169,7 @@ bare_response *scheduled_list(bare_request *r)
     clear(&statement);
 #ifdef APP_HTML
     if (!fragment) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return reply(r, list, 200);
     }
     Buffer b = {0};
@@ -182,10 +182,10 @@ bare_response *scheduled_list(bare_request *r)
         buf(&b, "<p class=\"feature-empty\">No messages are scheduled.</p>");
     buf(&b, c.channel ? "</div>" : "</div></div>");
     json_object_put(list);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     return html(r, &b, 200);
 #else
-    sqlite3_close(c.db);
+    chat_close(c.db);
     return reply(r,list,200);
 #endif
 }
@@ -201,7 +201,7 @@ bare_response *scheduled_edit_fields(bare_request *r)
     Json *row=view_row(list,0);
     Id scope=0;
     bool allowed=row && channel_access(c.db,val(row,"channel_id"),c.actor->id,&scope,NULL) && scope==c.workspace;
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!allowed) {
         json_object_put(list);
         return problem(r,404,"Scheduled message unavailable.");
@@ -263,7 +263,7 @@ void chat_jobs(const app_state *app)
             sqlite3 *db = chat_db(app);
             completed = db && run_sql(db, "BEGIN IMMEDIATE", "") &&
                 deliver_scheduled(db,id,generation) && run_sql(db, "COMMIT", "");
-            sqlite3_close(db);
+            chat_close(db);
         } else if (!strcmp(job.kind,"notification_delivery")) {
             completed=dispatch_notifications(app);
         } else if (!strcmp(job.kind,"account_mail")) {
@@ -279,7 +279,7 @@ void chat_jobs(const app_state *app)
                 if (db) {
                     run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND generation=? AND state='pending'",
                         "ii",id,generation);
-                    sqlite3_close(db);
+                    chat_close(db);
                 }
             }
         }

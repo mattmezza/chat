@@ -62,7 +62,7 @@ bare_status chat_authorize(bare_request *r, bare_access access)
         return BARE_INTERNAL;
     Actor *a = bare_request_alloc(r, sizeof(*a));
     if (!a) {
-        sqlite3_close(db);
+        chat_close(db);
         return BARE_INTERNAL;
     }
     *a = (Actor){0};
@@ -80,7 +80,7 @@ bare_status chat_authorize(bare_request *r, bare_access access)
     a->demo = a->id && enabled("CHAT_DEMO") &&
               number(db, "SELECT id FROM users WHERE id=? AND email='maya@studio.example' AND password IS NULL",
                      "i", a->id);
-    sqlite3_close(db);
+    chat_close(db);
     if (!a->id || bare_request_set_csrf(r, (bare_str){a->csrf, 64}) != BARE_OK)
         return BARE_UNAUTHENTICATED;
     bare_request_set_actor(r, a);
@@ -231,7 +231,7 @@ static int workspace_page_status(bare_request *r, const Actor *actor, const char
     } else if (status == 200 && (!strcmp(screen, "settings") || !strcmp(screen, "analytics")) && !admin(&c)) {
         status = 403;
     }
-    sqlite3_close(c.db);
+    chat_close(c.db);
     return status;
 }
 #endif
@@ -298,7 +298,7 @@ bare_response *home(bare_request *r)
         sqlite3 *db = chat_db(bare_request_app_context(r));
         Id demo = number(db, "SELECT id FROM users WHERE email='maya@studio.example' AND password IS NULL", "");
         bare_response *out = demo ? session(r, db, demo, page) : bare_redirect(r, login_redirect(r, page));
-        sqlite3_close(db);
+        chat_close(db);
         return out;
     }
     const Actor *a = bare_request_actor(r);
@@ -417,7 +417,7 @@ bare_response *login_page(bare_request *r)
         action="Create account"; intent="register";
     }
     sqlite3_finalize(record);
-    sqlite3_close(db);
+    chat_close(db);
     if (!strcmp(view,"forgot")) {
         title="Reset your password."; summary="Enter your account email and we’ll send you a reset link.";
         intent="request-reset"; action="Send reset link";
@@ -641,7 +641,7 @@ static bare_response *ask_for_account_mail(bare_request *r, Json *j, bool join)
     if (!db) return problem(r,503,"Sign-in is temporarily unavailable.");
     bool allowed=count_attempt(db,r,email,"mail");
     Id workspace=join ? number(db,"SELECT id FROM workspaces WHERE url_key=?","s",key) : 0;
-    sqlite3_close(db);
+    chat_close(db);
     if (!allowed) return problem(r,429,"Too many requests. Try again in a few minutes.");
     if ((!join || workspace) && !account_mail_enqueue(app,r,join?"join":"reset",email,workspace))
         return problem(r,503,"Email delivery is temporarily unavailable. Try again shortly.");
@@ -678,7 +678,7 @@ static bare_response *reset_password(bare_request *r, Json *j)
         run_sql(db,"DELETE FROM account_mail_requests WHERE kind='reset' AND email=(SELECT email FROM users WHERE id=?)","i",user) &&
         run_sql(db,"DELETE FROM sessions WHERE user_id=?","i",user) && run_sql(db,"COMMIT","");
     OPENSSL_cleanse(stored,sizeof(stored));
-    sqlite3_close(db);
+    chat_close(db);
     return changed ? ok(r) : problem(r,allowed ? 422 : 429,allowed ?
         "This password reset link expired or was already used." : "Too many requests. Try again in a few minutes.");
 }
@@ -696,7 +696,7 @@ static bare_response *login_or_register(bare_request *r, Json *j, bool signup)
     sqlite3 *db=chat_db(app);
     if (!db) return problem(r,503,"Sign-in is temporarily unavailable.");
     if (!count_attempt(db,r,email,"password")) {
-        sqlite3_close(db);
+        chat_close(db);
         return problem(r,429,"Too many sign-in attempts. Try again in a few minutes.");
     }
     Id user=0, workspace=0;
@@ -735,7 +735,7 @@ static bare_response *login_or_register(bare_request *r, Json *j, bool signup)
     OPENSSL_cleanse(hash,sizeof(hash));
     OPENSSL_cleanse(stored,sizeof(stored));
     OPENSSL_cleanse(known,sizeof(known));
-    sqlite3_close(db);
+    chat_close(db);
     return result ? result : problem(r,signup ? 422 : 401,signup ?
         "Check your invitation or signup link and email. Sign in if you already have an account." :
         "The email, password or link could not be verified.");
@@ -751,7 +751,7 @@ bare_response *auth_write(bare_request *r)
         sqlite3 *db=chat_db(bare_request_app_context(r));
         Id user=demo_member(db);
         bare_response *result=user ? session(r,db,user,NULL) : problem(r,404,"The demo member is unavailable.");
-        sqlite3_close(db);
+        chat_close(db);
         return result;
     }
     bare_str type=bare_request_header(r,"Content-Type");
@@ -828,7 +828,7 @@ bare_response *sso(bare_request *r)
     }
     sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
-        sqlite3_close(db);
+        chat_close(db);
         return problem(r, 503, "Sign-in is temporarily unavailable.");
     }
     const char *key=query(r,"join"), *invitation=query(r,"invitation");
@@ -886,7 +886,7 @@ bare_response *sso(bare_request *r)
         sso_denied(r,*invitation?"invite":"access",403,*invitation?
             "Open the invitation again and sign in with the email it was sent to.":
             "Ask your workspace admin for an invitation or signup link.");
-    sqlite3_close(db);
+    chat_close(db);
     return out;
 }
 
@@ -896,7 +896,7 @@ bare_response *signout(bare_request *r)
     char digest[65];
     if (bare_secret_digest(bare_request_cookie(r, "chat"), digest))
         run_sql(db, "DELETE FROM sessions WHERE token=?", "s", digest);
-    sqlite3_close(db);
+    chat_close(db);
     bare_response *out = ok(r);
     bare_response_cookie(out, "chat", "", 0, secure(r));
     return out;

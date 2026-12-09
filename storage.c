@@ -147,7 +147,7 @@ bare_response *workspace_icon_upload(bare_request *r)
     if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
     char key[65];
     bool allowed=admin(&c), staged=allowed && storage_stage(c.db,app->storage,key);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!allowed) return problem(r,403,"A workspace admin is required.");
     if (!staged || !storage_publish(r,NULL,key)) return problem(r,503,"Workspace image storage is temporarily unavailable.");
     if (!context_open(&c,r,true)) return problem(r,403,"Workspace access is required.");
@@ -156,7 +156,7 @@ bare_response *workspace_icon_upload(bare_request *r)
         "icon_version=max(icon_version+1,unixepoch()) WHERE id=?","sisii",key,(Id)app->storage,mime,(Id)size,c.workspace) &&
         run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
     if (saved) audit(c.db,c.workspace,c.actor->id,"workspace.icon-uploaded","");
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!allowed) return problem(r,403,"A workspace admin is required.");
     return saved ? ok(r) : problem(r,503,"The workspace image could not be saved.");
 }
@@ -177,7 +177,7 @@ bare_response *workspace_icon_read(bare_request *r)
         size=(size_t)sqlite3_column_int64(s,3);
     }
     sqlite3_finalize(s);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!*key) return problem(r,404,"Workspace image unavailable.");
     int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL);
     if (fd<0) return problem(r,503,"Workspace image storage is temporarily unavailable.");
@@ -270,7 +270,7 @@ bare_status storage_migrate(app_state *app)
         "WHERE icon_storage=1 AND icon_key<>'' AND id>? ORDER BY id LIMIT 1",
         "UPDATE workspaces SET icon_key=?,icon_storage=2 WHERE id=? AND icon_storage=? AND icon_key IS ?",
         &icons);
-    sqlite3_close(db);
+    chat_close(db);
     printf("Migrated %lld attachment(s) to S3.\n",attachments);
     printf("Migrated %lld avatar(s) to S3.\n",avatars);
     printf("Migrated %lld workspace avatar(s) to S3.\n",workspace_avatars);

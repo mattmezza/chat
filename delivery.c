@@ -204,6 +204,6 @@ bool dispatch_notifications(const app_state *app)
     Id now=time(NULL);
     dispatch_push(db,now);
     dispatch_digest(app,db,now);
-    sqlite3_close(db);
+    chat_close(db);
     return true;
 }

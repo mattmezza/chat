@@ -48,7 +48,7 @@ bare_response *webhook(bare_request *r)
     const char *body = request_string(r, input.text), *nonce = request_string(r, input.nonce);
     sqlite3 *db = chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
-        sqlite3_close(db);
+        chat_close(db);
         return problem(r, 503, "Integration temporarily unavailable.");
     }
     sqlite3_stmt *s = sql(db,
@@ -77,7 +77,7 @@ bare_response *webhook(bare_request *r)
     }
     if (success)
         success = run_sql(db, "COMMIT", "");
-    sqlite3_close(db);
+    chat_close(db);
     if (!success)
         return problem(r, valid ? 500 : 401,
                        valid ? "The message could not be posted." : "Integration token is inactive.");
@@ -262,7 +262,7 @@ void *chat_maintenance(void *app)
                 run_sql(db, "DELETE FROM signals WHERE created<unixepoch()-180", "");
                 run_sql(db, "COMMIT", "");
             }
-            sqlite3_close(db);
+            chat_close(db);
         }
         pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
         struct timespec interval = {.tv_sec = 2};

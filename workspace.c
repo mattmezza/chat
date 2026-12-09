@@ -178,7 +178,7 @@ bare_response *workspace_action(bare_request *r)
     if (!context_open(&c, r, true))
         return problem(r, 403, "Workspace access is required.");
     if (!c.workspace) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 404, "Workspace unavailable.");
     }
     Json *p = read_json(bare_request_body(r)), *out = json_object_new_object();
@@ -431,7 +431,7 @@ bare_response *workspace_action(bare_request *r)
     if (success && !strcmp(action, "retention"))
         retention(c.db, ws);
     success = success && run_sql(c.db, "COMMIT", "");
-    sqlite3_close(c.db);
+    chat_close(c.db);
     bool invalid_name = !strcmp(action,"channel") && !slug_ok(name);
     json_object_put(p);
     if (!success) {
@@ -480,11 +480,11 @@ bare_response *channel_action(bare_request *r)
             add_int(out,"show_display",prefers_display_names(&c));
             workspace_url_key(c.db, c.workspace, c.workspace_key);
             bare_response *response=view_details(&c, channel, out);
-            sqlite3_close(c.db);
+            chat_close(c.db);
             return response;
         }
 #endif
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return reply(r, out, 200);
     }
     Json *p = read_json(bare_request_body(r));
@@ -515,7 +515,7 @@ bare_response *channel_action(bare_request *r)
                         "WHERE channel_id=? AND ended IS NULL","i",ch));
         }
     } else if (archived) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         json_object_put(p);
         return problem(r, 409, "Restore the channel before changing it.");
     } else if (!strcmp(action, "convert")) {
@@ -572,7 +572,7 @@ bare_response *channel_action(bare_request *r)
     bool invalid_name = (!strcmp(action,"update") || !strcmp(action,"convert")) && !slug_ok(name);
     json_object_put(p);
     success = success && run_sql(c.db, "COMMIT", "");
-    sqlite3_close(c.db);
+    chat_close(c.db);
     return success ? ok(r)
                    : problem(r, denied ? 403 : 422,
                              denied ? "You cannot make this change to the channel."
@@ -761,7 +761,7 @@ bare_response *insights(bare_request *r)
         add_int(out, "sso", getenv("CHAT_SSO_KEY") && strlen(getenv("CHAT_SSO_KEY")) >= 32);
     } else {
         json_object_put(out);
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 403, "This view requires permission.");
     }
 #ifdef APP_HTML
@@ -775,10 +775,10 @@ bare_response *insights(bare_request *r)
             }
         }
         bare_response *response = view_insights(&c, out, view, days);
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return response;
     }
 #endif
-    sqlite3_close(c.db);
+    chat_close(c.db);
     return reply(r, out, 200);
 }

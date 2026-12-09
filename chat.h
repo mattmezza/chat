@@ -48,6 +48,7 @@ bare_response *workspace_icon_upload(bare_request *);
 bare_response *workspace_icon_read(bare_request *);
 bool write_bytes(int, const char *, size_t);
 sqlite3 *chat_db(const app_state *);
+void chat_close(sqlite3 *);
 bare_status workspace_db_check(app_state *, const char *expected_key);
 bare_status workspace_db_snapshot(const app_state *, const char *key, const char *destination, bool remainder);
 bare_status workspace_db_objects(const app_state *);

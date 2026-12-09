@@ -263,7 +263,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
             "EXISTS(SELECT 1 FROM users WHERE avatar_key<>'' AND avatar_storage<>2) OR "
             "EXISTS(SELECT 1 FROM workspace_profiles WHERE avatar_key<>'' AND avatar_storage<>2) OR "
             "EXISTS(SELECT 1 FROM workspaces WHERE icon_key<>'' AND icon_storage<>2))","");
-        sqlite3_close(db);
+        chat_close(db);
         if (!migrated) {
             fputs("Migrate existing media to S3 before enabling SSC_S3_ONLY.\n",stderr);
             return BARE_CONFLICT;

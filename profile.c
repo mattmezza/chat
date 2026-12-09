@@ -311,7 +311,7 @@ bare_response *account_write(bare_request *r)
     success = success && run_sql(c.db,"COMMIT","");
     Json *out = success ? account_profile(c.db,me,c.workspace) : NULL;
     json_object_put(p);
-    sqlite3_close(c.db);
+    chat_close(c.db);
 #ifdef APP_HTML
     bare_response *view = success ? preference_write_view(r) : NULL;
     if (view) {
@@ -345,7 +345,7 @@ bare_response *avatar_upload(bare_request *r)
     if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
     char key[65];
     bool staged = storage_stage(c.db,app->storage,key);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!staged || !storage_publish(r,NULL,key) || !context_open(&c,r,true))
         return problem(r,503,"Avatar storage is temporarily unavailable.");
     bool saved = c.workspace ?
@@ -356,7 +356,7 @@ bare_response *avatar_upload(bare_request *r)
             "avatar_bytes=?,avatar_version=max(avatar_version+1,unixepoch()) WHERE id=?",
             "sisii",key,(Id)app->storage,mime,(Id)size,c.actor->id);
     saved = saved && run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
-    sqlite3_close(c.db);
+    chat_close(c.db);
 #ifdef APP_HTML
     bare_response *view = saved ? preference_write_view(r) : NULL;
     if (view) return view;
@@ -386,7 +386,7 @@ bare_response *avatar_read(bare_request *r)
         size=(size_t)sqlite3_column_int64(s,3);
     }
     sqlite3_finalize(s);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!*key) return problem(r,404,"Avatar unavailable.");
     int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL);
     if (fd<0) return problem(r,503,"Avatar storage temporarily unavailable.");
@@ -503,12 +503,12 @@ static bare_response *render_preferences(bare_request *r, const char *tab)
         number(c.db,"SELECT w.id FROM workspaces w JOIN members m ON m.workspace_id=w.id WHERE w.url_key=? AND m.user_id=?",
             "si",key,c.actor->id) : preference_workspace(&c);
     if (*key && !workspace) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r,403,"This page requires permission.");
     }
     Json *p=account_profile(c.db,c.actor->id,workspace);
     Json *work=rows(c.db,"SELECT name,url_key FROM workspaces WHERE id=?","i",workspace);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     char base[40] = "", path[64] = "";
     if (workspace) {
         snprintf(base,sizeof(base),"/w/%lld",workspace);

@@ -1180,7 +1180,10 @@ async function refreshState() {
     if (refreshTask === requested) refreshTask = undefined;
   }
 }
+/* Preference writes return the new account; a state request that started before one must not undo it. */
+let accountWrites = 0;
 async function refreshWorkspace(ws) {
+  const writes = accountWrites;
   const fresh = await collectChannels(ws, await api(`/w/${ws}/state`));
   if (ws !== state.workspace) return;
   const previous = selected();
@@ -1195,6 +1198,7 @@ async function refreshWorkspace(ws) {
   const editWindowChanged = state.data.message_edit_minutes !== fresh.message_edit_minutes;
   if (profilesChanged || editWindowChanged || ["show_display","link_previews","quick_reactions","reaction_1","reaction_2","reaction_3"].some(
     (key) => state.data.me[key] !== fresh.me[key])) invalidateTimeline();
+  if (writes !== accountWrites) fresh.me = state.data.me;
   state.data = fresh;
   await syncSidebar();
   if (ws !== state.workspace) return;
@@ -1603,7 +1607,13 @@ function enqueueMessage(message, quote, scope = state, author = state.data.me) {
   if (job.channel === state.channel && job.workspace === state.workspace &&
       (!message.thread || message.thread === state.thread)) {
     const scroll = message.thread ? threadScroll() : scroller;
-    if (!message.thread && state.timelineVersion?.anchored) loadTimeline({ latest: true, scroll: true }).catch(showError);
+    if (!message.thread && state.timelineVersion?.anchored) {
+      /* The latest page replaces this window. Paging newer history meanwhile would move the sent message out of view. */
+      const newer = [...timeline.querySelectorAll("[data-after]")];
+      for (const button of newer) button.disabled = true;
+      loadTimeline({ latest: true, scroll: true }).catch(showError)
+        .finally(() => { for (const button of newer) button.disabled = false; });
+    }
     if (scroll) scroll.scrollTop = scroll.scrollHeight;
   }
   return delivery;
@@ -2391,6 +2401,7 @@ const operations = {
       send_enter: current.send_enter !== 0, timezone_warning: current.timezone_warning !== 0,
     });
     state.data.me = me;
+    accountWrites++;
     applyPreferences(me);
   },
   schedule: (target) => schedule(target.form.elements.body),
@@ -2779,7 +2790,7 @@ async function boot() {
   if (detected && detected !== root.me.detected_timezone) {
     const base = state.workspace ? workspacePath() : "";
     const me = await api(base + "/account/detect-zone", { timezone: detected }).catch(() => null);
-    if (me) state.data.me = me;
+    if (me) { state.data.me = me; accountWrites++; }
   }
   const initialChannel = +openAt.get("c");
   if ((!initialChannel || initialChannel === state.channel) &&

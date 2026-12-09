@@ -166,7 +166,7 @@ bool invitation_mail_deliver(const app_state *app, const char *id)
         OPENSSL_cleanse(token,sizeof(token));
     }
     json_object_put(details);
-    sqlite3_close(db);
+    chat_close(db);
     return delivered;
 }
 
@@ -193,7 +193,7 @@ bool account_mail_deliver(const app_state *app, const char *id)
 {
     sqlite3 *db = chat_db(app);
     if (!db) return false;
-    if (!run_sql(db,"BEGIN IMMEDIATE","")) { sqlite3_close(db); return false; }
+    if (!run_sql(db,"BEGIN IMMEDIATE","")) { chat_close(db); return false; }
     Json *request = rows(db,"SELECT r.kind,r.email,r.workspace_id,w.name,w.color FROM account_mail_requests r "
         "LEFT JOIN workspaces w ON w.id=r.workspace_id WHERE r.id=? AND r.created>=unixepoch()-900", "s",id);
     Json *entry = json_object_array_get_idx(request,0);
@@ -220,6 +220,6 @@ bool account_mail_deliver(const app_state *app, const char *id)
     if (ready) ready = run_sql(db,"DELETE FROM account_mail_requests WHERE id=?","s",id);
     else if (eligible) fprintf(stderr,"Account email delivery deferred. Check relay configuration.\n");
     json_object_put(request);
-    sqlite3_close(db);
+    chat_close(db);
     return ready;
 }

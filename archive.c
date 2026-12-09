@@ -297,16 +297,17 @@ bare_response *archive_import(bare_request *r)
     if (!context_open(&c, r, true))
         return problem(r, 403, "A workspace admin is required.");
     if (!admin(&c)) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 403, "A workspace admin is required.");
     }
     ImportReader upload={.request=r,.size=bare_upload_size(r)};
     if (!upload.size || upload.size>upload_limit(bare_request_app_context(r))) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 422, "Choose a Slack export ZIP within the server upload limit.");
     }
     Json *users = json_object_new_object(), *channels = json_object_new_object();
     bool success =
+        run_sql(c.db, "DROP TABLE IF EXISTS temp.slack_threads", "") && /* connections are reused per thread */
         run_sql(c.db, "CREATE TEMP TABLE slack_threads(message INTEGER,channel INTEGER,parent TEXT)", "");
     Id imported = 0, taken = 0;
     Json *skipped = json_object_new_object();
@@ -408,7 +409,7 @@ bare_response *archive_import(bare_request *r)
         success = success && run_sql(c.db, "COMMIT", "");
     } else
         success = false;
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!success)
         return problem(r, 422, "The ZIP could not be imported. Use a Slack JSON export with channel folders.");
     Json *out = json_object_new_object();
@@ -488,7 +489,7 @@ bare_response *archive_export(bare_request *r)
     if (!context_open(&c, r, false))
         return problem(r, 403, "Workspace access is required.");
     if (!admin(&c) && (!c.channel || !channel_manage(&c))) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 403, "A workspace admin or channel manager is required.");
     }
     Id w = c.workspace, user = c.actor->id;
@@ -593,7 +594,7 @@ bare_response *archive_export(bare_request *r)
     run_sql(c.db, "ROLLBACK", "");
     if (success)
         audit(c.db, w, user, "workspace.exported", c.channel ? "Channel export" : "Workspace export");
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!success) {
         if (fd >= 0)
             close(fd);

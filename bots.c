@@ -22,7 +22,7 @@ bare_response *bot_channels(bare_request *r)
     if (!db) return problem(r,503,"Bot API temporarily unavailable.");
     Id ws=integer(param(r,"workspace")), user=bot_actor(db,r,ws);
     if (!user) {
-        sqlite3_close(db);
+        chat_close(db);
         return problem(r,401,"A valid workspace bot token is required.");
     }
     Id after=integer(query(r,"after"));
@@ -30,7 +30,7 @@ bare_response *bot_channels(bare_request *r)
     add(out,"channels",rows(db,"SELECT c.id,c.name,c.topic,c.kind,c.archived FROM bots b JOIN bot_channels bc ON "
         "bc.bot_id=b.id JOIN channels c ON c.id=bc.channel_id WHERE b.user_id=? AND c.workspace_id=? "
         "AND c.id>? ORDER BY c.id LIMIT 100","iii",user,ws,after));
-    sqlite3_close(db);
+    chat_close(db);
     return reply(r,out,200);
 }
 
@@ -39,17 +39,17 @@ bare_response *bot_messages(bare_request *r)
     bool write=bare_request_method(r)==BARE_POST;
     sqlite3 *db=chat_db(bare_request_app_context(r));
     if (!db || !run_sql(db,write?"BEGIN IMMEDIATE":"BEGIN","")) {
-        sqlite3_close(db);
+        chat_close(db);
         return problem(r,503,"Bot API temporarily unavailable.");
     }
     Id ws=integer(param(r,"workspace")), channel=integer(param(r,"channel")), user=bot_actor(db,r,ws);
     if (!user) {
-        sqlite3_close(db);
+        chat_close(db);
         return problem(r,401,"A valid workspace bot token is required.");
     }
     if (!number(db,"SELECT 1 FROM bots b JOIN bot_channels bc ON bc.bot_id=b.id JOIN channels c ON c.id=bc.channel_id "
         "WHERE b.user_id=? AND c.id=? AND c.workspace_id=? AND c.kind<>'dm'","iii",user,channel,ws)) {
-        sqlite3_close(db);
+        chat_close(db);
         return problem(r,404,"This bot has no access to the conversation.");
     }
     if (!write) {
@@ -63,12 +63,12 @@ bare_response *bot_messages(bare_request *r)
         char statement[512];
         snprintf(statement,sizeof(statement),base,after?"ASC":"DESC");
         add(out,"messages",rows(db,statement,"iii",channel,after,before>0?before:9223372036854775807LL));
-        sqlite3_close(db);
+        chat_close(db);
         return reply(r,out,200);
     }
     bot_post_input p;
     if (bot_post_input_bind(r,&p)!=BARE_OK) {
-        sqlite3_close(db);
+        chat_close(db);
         return problem(r,422,"Check the message fields.");
     }
     Actor actor={.id=user};
@@ -76,7 +76,7 @@ bare_response *bot_messages(bare_request *r)
     const char *body=request_string(r,p.text), *nonce=request_string(r,p.nonce);
     Id id=insert_message(&c,body,p.quote,p.thread,nonce);
     bool sent=id && run_sql(db,"COMMIT","");
-    sqlite3_close(db);
+    chat_close(db);
     if (!sent) return problem(r,422,"The message could not be posted.");
     Json *out=json_object_new_object();
     add_int(out,"id",id);
@@ -89,7 +89,7 @@ bare_response *bot_manage(bare_request *r)
     bool write=bare_request_method(r)==BARE_POST;
     if (!context_open(&c,r,write)) return problem(r,403,"Workspace administration is required.");
     if (!admin(&c)) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r,403,"Workspace administration is required.");
     }
     if (!write) {
@@ -136,7 +136,7 @@ bare_response *bot_manage(bare_request *r)
                 Json *entry=view_row(bot,0);
                 if (!entry) {
                     json_object_put(bot);
-                    sqlite3_close(c.db);
+                    chat_close(c.db);
                     json_object_put(out);
                     clear(&b);
                     return problem(r,404,"Bot unavailable.");
@@ -184,12 +184,12 @@ bare_response *bot_manage(bare_request *r)
                 buf(&b,"</div></section>");
             }
             buf(&b,"</section>");
-            sqlite3_close(c.db);
+            chat_close(c.db);
             json_object_put(out);
             return html(r,&b,200);
         }
 #endif
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return reply(r,out,200);
     }
     Json *p=read_json(bare_request_body(r));
@@ -226,7 +226,7 @@ bare_response *bot_manage(bare_request *r)
         success=run_sql(c.db,"COMMIT","");
     }
     json_object_put(p);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (!success) return problem(r,422,"The bot action could not be applied.");
     Json *out=json_object_new_object();
     add_int(out,"id",bot);

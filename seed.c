@@ -5,11 +5,11 @@ bare_status chat_seed(const app_state *app)
 {
     sqlite3 *db = chat_db(app);
     if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
-        sqlite3_close(db);
+        chat_close(db);
         return BARE_IO;
     }
     if (number(db, "SELECT count(*) FROM workspaces", "")) {
-        sqlite3_close(db);
+        chat_close(db);
         return BARE_OK;
     }
     const char *fixture =
@@ -91,6 +91,6 @@ bare_status chat_seed(const app_state *app)
         run_sql(db, "COMMIT", "");
     if (!result)
         run_sql(db, "ROLLBACK", "");
-    sqlite3_close(db);
+    chat_close(db);
     return result ? BARE_OK : BARE_IO;
 }

@@ -771,7 +771,7 @@ bare_response *view_channel_directory(bare_request *r)
     const char *needle = query(r, "q"), *filter = query(r, "filter");
     if (after < 0 || strlen(needle) > 160 ||
         (*filter && strcmp(filter,"all") && strcmp(filter,"joined") && strcmp(filter,"private") && strcmp(filter,"public"))) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 422, "Check the channel search fields.");
     }
     Json *list = rows(c.db,
@@ -784,7 +784,7 @@ bare_response *view_channel_directory(bare_request *r)
                      "WHEN 'public' THEN c.kind='public' ELSE 1 END "
         "AND (?6='' OR instr(lower(c.name),lower(?6))>0 OR instr(lower(c.topic),lower(?6))>0) "
         "ORDER BY c.id LIMIT 41", "iiisss",c.actor->id,c.workspace,after,c.role,filter,needle);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     size_t count = view_count(list);
     Buffer b = {0};
     buf(&b, "<div data-member-page data-next=\"%lld\">", count > 40 ? val(view_row(list,39),"id") : 0);
@@ -842,7 +842,7 @@ bare_response *view_group_channels(bare_request *r)
             "WHERE c.workspace_id=?1 AND gc.channel_id>?2 AND c.kind<>'dm' AND gc.group_id=?5 "
             GROUP_CHANNEL_VISIBLE "ORDER BY gc.channel_id LIMIT 41",
             "iiisi", c.workspace, after, c.actor->id, needle, group);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (status != 200) return problem(r, status, "Cannot load group channels.");
     size_t count = view_count(channels);
     Buffer b = {0};
@@ -924,7 +924,7 @@ bare_response *view_panel(bare_request *r)
     const char *view = param(r,"view");
     if (!strcmp(view,"groups")) {
         if (!strcmp(c.role,"guest")) {
-            sqlite3_close(c.db);
+            chat_close(c.db);
             return problem(r,403,"User groups require workspace membership.");
         }
         groups_page(&b,&c,integer(query(r,"after")));
@@ -994,10 +994,10 @@ bare_response *view_panel(bare_request *r)
         if (!cursor) buf(&b,"</div></div>");
         json_object_put(list);
     } else {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 404, "Panel unavailable.");
     }
-    sqlite3_close(c.db);
+    chat_close(c.db);
     return html(r, &b, 200);
 }
 
@@ -1172,7 +1172,7 @@ bare_response *view_dialog(bare_request *r)
                       !strcmp(view, "group-form") || !strcmp(view, "group-members") || !strcmp(view,"group-channels");
     if ((admin_view && !admin(&c)) || (channel_view &&
         (!channel_access(c.db, channel, c.actor->id, &actual, NULL) || actual != c.workspace))) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         return problem(r, 403, "This dialog requires permission.");
     }
     c.channel = channel;
@@ -1313,7 +1313,7 @@ bare_response *view_dialog(bare_request *r)
         } else status = 403;
     } else status = 404;
     json_object_put(record);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     if (status != 200) {
         clear(&b);
         return problem(r, status, "Dialog unavailable.");

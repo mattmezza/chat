@@ -86,6 +86,14 @@ int main(void)
            BARE_OK);
     assert(chat_seed(&state) == BARE_OK);
     assert(chat_seed(&state) == BARE_OK);
+    /* The thread reuses one connection, never shares it while in use, and gets it back with no transaction. */
+    sqlite3 *first = chat_db(&state), *nested = chat_db(&state);
+    assert(first && nested && first != nested && run_sql(first, "BEGIN IMMEDIATE", ""));
+    chat_close(nested);
+    chat_close(first);
+    sqlite3 *again = chat_db(&state);
+    assert(again == first && sqlite3_get_autocommit(again));
+    chat_close(again);
     const bare_app app = app_routes(&state);
     assert(bare_app_check(&app) == BARE_OK);
     bare_test_response out;

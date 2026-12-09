@@ -122,7 +122,7 @@ bare_response *link_icon(bare_request *r)
         ? bare_reply(r,200,col(s,1),(bare_str){sqlite3_column_blob(s,0),(size_t)sqlite3_column_bytes(s,0)})
         : problem(r,404,"Link icon unavailable.");
     sqlite3_finalize(s);
-    sqlite3_close(db);
+    chat_close(db);
     return response;
 }
 
@@ -378,7 +378,7 @@ void *link_worker(void *state)
                 if (url) fetch_metadata(db,id,url);
                 free(url);
             }
-            sqlite3_close(db);
+            chat_close(db);
         }
         pthread_setcancelstate(PTHREAD_CANCEL_ENABLE,NULL);
         struct timespec delay={.tv_sec=1};

@@ -5,12 +5,13 @@
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <ctype.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-sqlite3 *chat_db(const app_state *app)
+static sqlite3 *open_db(const app_state *app)
 {
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(app->database_path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL);
@@ -25,6 +26,76 @@ sqlite3 *chat_db(const app_state *app)
         return NULL;
     }
     return db;
+}
+
+/* Each thread keeps one connection to the app's database: opening one parses the schema and starts with a
+ * cold page cache, which cost about 3 ms per request. A nested open while it is in use gets a fresh connection.
+ * One-off databases (workspace snapshot copies have no bare_db) always close, folding their WAL into the file. */
+typedef struct {
+    sqlite3 *db;
+    char *path;
+    bool busy;
+} CachedDb;
+static pthread_key_t cached_db;
+static pthread_once_t cached_db_once = PTHREAD_ONCE_INIT;
+
+static void cached_db_free(void *value)
+{
+    CachedDb *cached = value;
+    if (cached->db) sqlite3_close_v2(cached->db);
+    free(cached->path);
+    free(cached);
+}
+
+static void cached_db_init(void)
+{
+    if (pthread_key_create(&cached_db, cached_db_free)) abort();
+}
+
+sqlite3 *chat_db(const app_state *app)
+{
+    pthread_once(&cached_db_once, cached_db_init);
+    CachedDb *cached = pthread_getspecific(cached_db);
+    if (cached && cached->db && !cached->busy && !strcmp(cached->path, app->database_path)) {
+        cached->busy = true;
+        return cached->db;
+    }
+    sqlite3 *db = open_db(app);
+    if (db && app->db && !cached && (cached = calloc(1, sizeof(*cached)))) {
+        cached->path = strdup(app->database_path);
+        if (!cached->path || pthread_setspecific(cached_db, cached)) {
+            free(cached->path);
+            free(cached);
+            cached = NULL;
+        }
+    }
+    if (db && cached && !cached->db && !strcmp(cached->path, app->database_path)) {
+        cached->db = db;
+        cached->busy = true;
+    }
+    return db;
+}
+
+/* Release a connection from chat_db. The thread's cached one is kept only as a fresh connection would be:
+ * no open transaction and no live statements, so it never pins a WAL snapshot between requests. */
+void chat_close(sqlite3 *db)
+{
+    if (!db) return;
+    CachedDb *cached = pthread_getspecific(cached_db);
+    if (cached && cached->db == db) {
+        /* FTS5 keeps its own prepared statements here, reset between uses. Only a statement still
+         * stepping means the caller isn't done: let it finish on a connection that closes after it. */
+        bool stepping = false;
+        for (sqlite3_stmt *stmt = NULL; !stepping && (stmt = sqlite3_next_stmt(db, stmt));) stepping = sqlite3_stmt_busy(stmt);
+        if (!stepping) {
+            if (!sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+            cached->busy = false;
+            return;
+        }
+        cached->db = NULL;
+        cached->busy = false;
+    }
+    sqlite3_close_v2(db);
 }
 
 static sqlite3_stmt *prepare(sqlite3 *db, const char *statement, const char *types, va_list args)
@@ -486,7 +557,7 @@ bool context_open(Context *c, bare_request *r, bool write)
     }
     return true;
 denied:
-    sqlite3_close(c->db);
+    chat_close(c->db);
     c->db = NULL;
     return false;
 }

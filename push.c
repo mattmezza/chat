@@ -240,7 +240,7 @@ bare_response *push_settings(bare_request *r)
     bool write=bare_request_method(r)==BARE_POST;
     if (!context_open(&c,r,write)) return problem(r,403,"Please sign in.");
     if (!write) {
-        sqlite3_close(c.db);
+        chat_close(c.db);
         EVP_PKEY *key=read_key();
         unsigned char point[65];
         char text[90]="";
@@ -271,6 +271,6 @@ bare_response *push_settings(bare_request *r)
     }
     saved=saved && run_sql(c.db,"COMMIT","");
     json_object_put(p);
-    sqlite3_close(c.db);
+    chat_close(c.db);
     return saved ? ok(r) : problem(r,422,"This device’s push subscription could not be saved.");
 }

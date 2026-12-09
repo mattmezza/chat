@@ -55,7 +55,7 @@ bare_status workspace_db_check(app_state *app, const char *expected_key)
     bool valid=rc==SQLITE_DONE ? !expected_key : rc==SQLITE_ROW && sqlite3_column_int(s,1)==1 &&
         key_valid(col(s,0)) && (!expected_key || !strcmp(col(s,0),expected_key));
     sqlite3_finalize(s);
-    sqlite3_close(db);
+    chat_close(db);
     if (!valid) fputs("Workspace placement does not match this database or CHAT_WORKSPACE_KEY.\n",stderr);
     return valid ? BARE_OK : BARE_CONFLICT;
 }
@@ -212,7 +212,7 @@ bare_status workspace_db_snapshot(const app_state *source, const char *key, cons
             fputs("Workspace snapshot failed its extraction or validation checks.\n",stderr);
             result=BARE_IO;
         }
-        sqlite3_close(db);
+        chat_close(db);
         if (result==BARE_OK && link(file,destination)) result=errno==EEXIST ? BARE_CONFLICT : BARE_IO;
     }
     if (file) unlink(file);
@@ -242,6 +242,6 @@ bare_status workspace_db_objects(const app_state *app)
         }
     }
     sqlite3_finalize(s);
-    sqlite3_close(db);
+    chat_close(db);
     return rc==SQLITE_DONE && !fflush(stdout) ? BARE_OK : BARE_IO;
 }
