@@ -1,5 +1,5 @@
 import htmx from "/assets/htmx.js";
-import { createPanels } from "/assets/chat/panels.js?v=14";
+import { createPanels } from "/assets/chat/panels.js?v=15";
 import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "/assets/chat/account.js?v=4";
 import { resizePanels } from "/assets/chat/layout.js?v=3";
 import { liveUpdates } from "/assets/chat/live.js?v=3";
@@ -345,7 +345,8 @@ function labelDates(target) {
 
 function openDialog(content, options = {}) {
   if (!dialog.open) focused = document.activeElement;
-  else modalOptions.close?.();
+  /* The previous dialog's cleanup, also when its close event is still queued: it was closed and reopened at once. */
+  modalOptions.close?.();
   modalOptions = options;
   destroyMarkup(dialogBody);
   dialogBody.replaceChildren(content);
@@ -448,6 +449,7 @@ dialog.addEventListener("cancel", (event) => {
   dialog.close();
 });
 dialog.addEventListener("close", () => {
+  if (dialog.open) return;
   modalOptions.close?.();
   modalOptions = {};
   destroyMarkup(dialogBody);
@@ -783,7 +785,7 @@ function setUrl(push = true, extra = {}) {
   }
 }
 
-async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, latest = false, unread = false } = {}) {
+async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, latest = false, unread = false, live = false } = {}) {
   if (!state.channel || !navigator.onLine) return;
   const generation = selectedGeneration;
   const route = path() + "/timeline";
@@ -792,6 +794,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   const first = !slot.querySelector(".message-page");
   const order = Symbol();
   slot.chatOrder = order;
+  slot.chatLoading = order;
   const nearBottom =
     scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
   const scrollBefore = scroller.scrollTop;
@@ -812,10 +815,16 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   } finally {
     clean?.();
     if (slot.chatOrder === order) slot.removeAttribute("aria-busy");
+    if (slot.chatLoading === order) slot.chatLoading = null;
   }
   const page = result.firstElementChild;
   if (generation !== selectedGeneration || slot.chatOrder !== order ||
       !page?.classList.contains("message-page")) return;
+  /* A live update would replace the rows under an open message menu; it catches up when the menu closes. */
+  if (live && openMessageMenu && slot.contains(openMessageMenu.menu)) {
+    timelineDeferred = true;
+    return;
+  }
   prepareTimeline(page);
   if (!section) {
     const focus = Number(page.dataset.focusMessage) || jump;
@@ -906,6 +915,9 @@ async function paginate(button) {
   const host = button.parentElement;
   const generation = selectedGeneration;
   const scope = host.parentElement;
+  /* A full load replaces this window: a page added meanwhile would move the reader, then vanish. */
+  if (scope.chatLoading) return;
+  const order = scope.chatOrder;
   const thread = scope.id === "thread-timeline" ? state.thread : 0;
   const here = thread ? threadScroll() : scroller;
   const isNewer = !!button.dataset.after;
@@ -921,7 +933,7 @@ async function paginate(button) {
   try {
     const result = await fragment(path() + "/timeline?" + args);
     const page = result.firstElementChild;
-    if (generation !== selectedGeneration || !host.isConnected ||
+    if (generation !== selectedGeneration || !host.isConnected || scope.chatOrder !== order ||
         !page?.classList.contains("message-page")) return;
     prepareTimeline(page);
     if (isNewer) host.after(page);
@@ -1180,8 +1192,12 @@ async function refreshState() {
     if (refreshTask === requested) refreshTask = undefined;
   }
 }
-/* Preference writes return the new account; a state request that started before one must not undo it. */
+/* Account writes return the new account; a state request that started before one must not undo it. */
 let accountWrites = 0;
+function setAccount(me) {
+  state.data.me = me;
+  accountWrites++;
+}
 async function refreshWorkspace(ws) {
   const writes = accountWrites;
   const fresh = await collectChannels(ws, await api(`/w/${ws}/state`));
@@ -1221,17 +1237,22 @@ async function refreshWorkspace(ws) {
   await refreshTimelines();
 }
 
+let timelineDeferred = false;
 async function refreshTimelines() {
   if (state.view !== "chat" || !state.channel) return;
+  if (openMessageMenu) {
+    timelineDeferred = true;
+    return;
+  }
   const revision = selected()?.revision;
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 170;
   const needsRead = state.timelineVersion?.unseen && !document.hidden;
   if (nearBottom && !state.timelineVersion?.anchored && (needsRead || revision !== state.timelineVersion?.revision) &&
       ![...timeline.querySelectorAll("audio,video")].some((el) => !el.paused))
-    await loadTimeline();
+    await loadTimeline({ live: true });
   if (state.thread && !$("#thread-form textarea")?.value &&
       Number($("#thread-timeline .message-page")?.dataset.revision) !== selected()?.revision)
-    await loadTimeline({ section: state.thread });
+    await loadTimeline({ section: state.thread, live: true });
 }
 
 const liveChannel = () => state.view === "chat" ? state.channel : 0;
@@ -1607,13 +1628,7 @@ function enqueueMessage(message, quote, scope = state, author = state.data.me) {
   if (job.channel === state.channel && job.workspace === state.workspace &&
       (!message.thread || message.thread === state.thread)) {
     const scroll = message.thread ? threadScroll() : scroller;
-    if (!message.thread && state.timelineVersion?.anchored) {
-      /* The latest page replaces this window. Paging newer history meanwhile would move the sent message out of view. */
-      const newer = [...timeline.querySelectorAll("[data-after]")];
-      for (const button of newer) button.disabled = true;
-      loadTimeline({ latest: true, scroll: true }).catch(showError)
-        .finally(() => { for (const button of newer) button.disabled = false; });
-    }
+    if (!message.thread && state.timelineVersion?.anchored) loadTimeline({ latest: true, scroll: true }).catch(showError);
     if (scroll) scroll.scrollTop = scroll.scrollHeight;
   }
   return delivery;
@@ -2064,6 +2079,7 @@ const panels = createPanels({
   workspacePath,
   path,
   getState: () => state,
+  setAccount,
   getChannel: selected,
   viewVersion: () => viewEpoch,
   setViewUrl: setUrl,
@@ -2400,8 +2416,7 @@ const operations = {
       format_toolbar: current.format_toolbar === 0,
       send_enter: current.send_enter !== 0, timezone_warning: current.timezone_warning !== 0,
     });
-    state.data.me = me;
-    accountWrites++;
+    setAccount(me);
     applyPreferences(me);
   },
   schedule: (target) => schedule(target.form.elements.body),
@@ -2525,6 +2540,11 @@ function closeMessageMenu(restoreFocus = false) {
   if (menu.matches(":popover-open")) menu.hidePopover();
   trigger.before(...moved);
   if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+  if (timelineDeferred) {
+    timelineDeferred = false;
+    /* After the caller's action: opening another menu defers the refresh again. */
+    queueMicrotask(() => refreshTimelines().catch(() => {}));
+  }
 }
 function showMessageMenu(article, trigger, keyboard) {
   const menu = $(".message-menu", article);
@@ -2790,7 +2810,7 @@ async function boot() {
   if (detected && detected !== root.me.detected_timezone) {
     const base = state.workspace ? workspacePath() : "";
     const me = await api(base + "/account/detect-zone", { timezone: detected }).catch(() => null);
-    if (me) { state.data.me = me; accountWrites++; }
+    if (me) setAccount(me);
   }
   const initialChannel = +openAt.get("c");
   if ((!initialChannel || initialChannel === state.channel) &&

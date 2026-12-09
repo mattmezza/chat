@@ -5,7 +5,7 @@ export function createPanels(ui) {
   const {
     $, api, fragment, template, toast, popup, openDialog, bindForm, confirmAction,
     showPanel, selectChannel, switchWorkspace, refresh, loadDetails, loadingPlaceholder, pageProgress, buttonPending,
-    workspacePath, path, getState, getChannel, viewVersion, queued, discardJob, setViewUrl, jumpToActivity, modalForm, fillProfileTime, csrf,
+    workspacePath, path, getState, setAccount, getChannel, viewVersion, queued, discardJob, setViewUrl, jumpToActivity, modalForm, fillProfileTime, csrf,
   } = ui;
   const panel = $("#panel-page");
   const dialog = $("#dialog");
@@ -375,7 +375,7 @@ export function createPanels(ui) {
     const version = viewVersion();
     void syncActivity();
     const snooze = async (until) => {
-      getState().data.me = await api(base + "/account/snooze", { until });
+      setAccount(await api(base + "/account/snooze", { until }));
       await refresh();
       if (viewVersion() === version) await activity(unread, { history: false });
       toast(until ? "Notifications snoozed." : "Notifications resumed.");

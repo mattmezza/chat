@@ -1,4 +1,4 @@
-const SHELL = "supersimplechat-shell-v7";
+const SHELL = "supersimplechat-shell-v8";
 const appPath = /^\/app\/[a-f0-9]{10}(?:\/|$)/;
 const files = [
   "/offline",
@@ -7,11 +7,11 @@ const files = [
   "/assets/htmx.js",
   "/assets/alpine.js",
   "/assets/chat/theme.js",
-  "/assets/chat/app.js?v=23",
+  "/assets/chat/app.js?v=24",
   "/assets/chat/reactions.js",
   "/assets/chat/live.js?v=3",
   "/assets/chat/layout.js?v=3",
-  "/assets/chat/panels.js?v=14",
+  "/assets/chat/panels.js?v=15",
   "/assets/chat/markup.js?v=16",
   "/assets/chat/recorder.js?v=1",
   "/assets/chat/code-highlight.js?v=13",

@@ -133,13 +133,6 @@ async function register(page,name,email,url='/login') {
     await page.getByRole('heading',{name:'general',exact:true}).waitFor(timeout);
 }
 const openRole=(page,name)=>page.getByRole('button',{name,exact:true});
-/* A live re-render can close a menu or move focus between two steps, as a person would see; try the steps again. */
-async function settled(steps,attempts=3) {
-    for (let attempt=1;;attempt++) {
-        try { return await steps(); }
-        catch (error) { if (attempt>=attempts) throw error; }
-    }
-}
 const editor=page=>page.locator('#composer .cm-content');
 const setBackground=(page,hidden)=>page.evaluate(value=>{
     if (value) {
@@ -660,15 +653,9 @@ workflows: try {
     assert.equal(await replyEditor.evaluate(el=>el.offsetHeight),initialHeight);
     await openRole(owner,'Close thread').click();
     await openRole(owner,'Toggle channel details').click();
-    /* Let the details drawer and the live reply count land first: reflowing or re-rendering the row closes its menu. */
-    await owner.locator('#drawer[aria-label="Channel details"]').waitFor(timeout);
-    await row.locator('.replies').getByText('1 reply',{exact:true}).waitFor(timeout);
-    await settled(async()=>{
-        await owner.keyboard.press('Escape');
-        await row.hover();
-        await row.getByRole('button',{name:'More message actions',exact:true}).click();
-        await row.getByRole('button',{name:'Quote message',exact:true}).click({timeout:3000});
-    });
+    await row.hover();
+    await row.getByRole('button',{name:'More message actions',exact:true}).click();
+    await row.getByRole('button',{name:'Quote message',exact:true}).click();
     await owner.locator('#composer-context').getByText('Quoting Browser Owner').waitFor(timeout);
     await owner.locator('#composer-context').getByText('Browser message bold text',{exact:true}).waitFor(timeout);
     await post(owner,'Browser quote');
@@ -1072,10 +1059,7 @@ workflows: try {
     await owner.mouse.click(16,100);
     await recent.waitFor({state:'hidden'});
     await owner.keyboard.press('Enter');
-    await settled(async()=>{
-        if (!await recent.isVisible()) await openRole(owner,'Recent chats').click();
-        await recent.getByRole('link',{name:/group-browser/}).click({timeout:3000});
-    });
+    await recent.getByRole('link',{name:/group-browser/}).click();
     await owner.getByRole('heading',{name:'group-browser',level:1}).waitFor(timeout);
     await recent.waitFor({state:'hidden'});
     assert.equal(new URL(owner.url()).pathname.split('/')[2],workspaceKey);
