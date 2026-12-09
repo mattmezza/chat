@@ -253,6 +253,12 @@ def run(base, database):
     assert owner.call("/hooks/messages",hook_post,headers=headers,code=201)==sent
     assert outsider.call("/hooks/messages",hook_post,headers=headers,code=201,origin=False)==sent
     owner.settings(ws,"integration-toggle",{"id":inbound["id"],"enabled":False})
+    # Loopback endpoints are refused before connecting, so each command fails fast until the member's limit.
+    owner.settings(ws,"integration",{"name":"Limited","kind":"slack-command","channel":general,
+                                     "endpoint":"https://127.0.0.1:9/slash","command":"/limited"})
+    for _ in range(10):
+        owner.call(chat+"/command",{"text":"/limited now"},code=502)
+    owner.call(chat+"/command",{"text":"/limited now"},code=429)
     owner.call("/hooks/messages",{"text":"Should fail"},headers={"Authorization":"Bearer "+inbound["token"]},code=401)
 
     with sqlite3.connect(database) as conn:
