@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "bare_http_client.h"
 #include <ctype.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -131,65 +132,22 @@ typedef struct {
     size_t len, max;
 } Download;
 
-static size_t receive(char *data,size_t size,size_t count,void *opaque)
+/* bare refuses non-public addresses as each socket opens, after DNS, and checks every redirect again.
+ * Pages may be cut at the buffer size; an icon must fit whole. The final URL resolves relative links. */
+static bool fetch(const char *url,Download *download,char *type,size_t type_size,char *final,size_t final_size)
 {
-    Download *d=opaque;
-    size_t n=size*count;
-    if (n>d->max-d->len) return 0;
-    memcpy(d->data+d->len,data,n);
-    d->len+=n;
-    d->data[d->len]=0;
-    return n;
-}
-
-static bool fetch(CURLU *url,Download *download,char *type,size_t type_size)
-{
-    if (!web_parts(url)) return false;
-    CURL *curl=curl_easy_init();
-    if (!curl) return false;
-    curl_easy_setopt(curl,CURLOPT_CURLU,url);
-    curl_easy_setopt(curl,CURLOPT_PROTOCOLS_STR,"http,https");
-    curl_easy_setopt(curl,CURLOPT_PROXY,"");
-    curl_easy_setopt(curl,CURLOPT_OPENSOCKETFUNCTION,open_public);
-    curl_easy_setopt(curl,CURLOPT_DISALLOW_USERNAME_IN_URL,1L);
-    curl_easy_setopt(curl,CURLOPT_SSL_VERIFYPEER,1L);
-    curl_easy_setopt(curl,CURLOPT_SSL_VERIFYHOST,2L);
-    curl_easy_setopt(curl,CURLOPT_CONNECTTIMEOUT_MS,850L);
-    curl_easy_setopt(curl,CURLOPT_TIMEOUT_MS,1700L);
-    curl_easy_setopt(curl,CURLOPT_USERAGENT,"Super Simple Chat Link Preview");
-    curl_easy_setopt(curl,CURLOPT_ACCEPT_ENCODING,"");
-    curl_easy_setopt(curl,CURLOPT_NOSIGNAL,1L);
-    curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,receive);
-    curl_easy_setopt(curl,CURLOPT_WRITEDATA,download);
-    bool success=false;
-    for (int hop=0;hop<4;hop++) {
-        char *port=NULL;
-        if (curl_url_get(url,CURLUPART_PORT,&port,0)==CURLUE_OK && strcmp(port,"443") && strcmp(port,"80")) {
-            curl_free(port);
-            break;
-        }
-        curl_free(port);
-        download->len=0;
-        download->data[0]=0;
-        CURLcode status=curl_easy_perform(curl);
-        long code=0;
-        curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&code);
-        if (status==CURLE_OK && code>=300 && code<400) {
-            char *redirect=NULL;
-            curl_easy_getinfo(curl,CURLINFO_REDIRECT_URL,&redirect);
-            if (redirect && public_url(redirect) && curl_url_set(url,CURLUPART_URL,redirect,CURLU_DISALLOW_USER)==CURLUE_OK)
-                continue;
-        }
-        char *content=NULL;
-        curl_easy_getinfo(curl,CURLINFO_CONTENT_TYPE,&content);
-        if (code==200 && (status==CURLE_OK || (status==CURLE_WRITE_ERROR && download->max>65536)) && content) {
-            snprintf(type,type_size,"%s",content);
-            success=true;
-        }
-        break;
-    }
-    curl_easy_cleanup(curl);
-    return success;
+    const bare_public_request request={.method=BARE_GET,.url=url,.buffer=download->data,.max_bytes=download->max,
+        .truncate=download->max>65536,.connect_ms=850,.timeout_ms=3000,.max_redirects=3,
+        .user_agent="Super Simple Chat Link Preview"};
+    bare_public_response response;
+    download->len=0;
+    download->data[0]=0;
+    if (bare_public_fetch(&request,&response)!=BARE_OK || response.status!=200 || !*response.content_type) return false;
+    download->len=response.body.len;
+    download->data[download->len]=0;
+    snprintf(type,type_size,"%.*s",(int)(type_size-1),response.content_type);
+    if (final) snprintf(final,final_size,"%s",response.url);
+    return true;
 }
 
 static void decode(char *out,size_t cap,const char *src,size_t len)
@@ -323,8 +281,9 @@ static void fetch_metadata(sqlite3 *db,Id id,const char *url)
     if (!page || !icon || !parts) goto done;
     Download html={.data=page,.max=196608}, image={.data=icon,.max=65536};
     Metadata site={0};
-    char type[100]="";
-    if (curl_url_set(parts,CURLUPART_URL,url,CURLU_DISALLOW_USER)!=CURLUE_OK || !fetch(parts,&html,type,sizeof(type))) goto done;
+    char type[100]="", final[2049]="";
+    if (!fetch(url,&html,type,sizeof(type),final,sizeof(final)) ||
+        curl_url_set(parts,CURLUPART_URL,final,CURLU_DISALLOW_USER)!=CURLUE_OK) goto done;
     bool document=!strncasecmp(type,"text/html",9) || !strncasecmp(type,"application/xhtml+xml",21);
     if (document) metadata(page,&site);
     else if (!*image_type(&html) || html.len>65536) goto done;
@@ -332,8 +291,11 @@ static void fetch_metadata(sqlite3 *db,Id id,const char *url)
     const char *sources[]={site.icon,"/favicon.ico",site.image};
     for (size_t i=0;document && i<3 && !*mime;i++) {
         CURLU *image_url=curl_url_dup(parts);
+        char *resolved=NULL;
         if (image_url && *sources[i] && curl_url_set(image_url,CURLUPART_URL,sources[i],CURLU_DISALLOW_USER)==CURLUE_OK &&
-            fetch(image_url,&image,type,sizeof(type))) mime=image_type(&image);
+            curl_url_get(image_url,CURLUPART_URL,&resolved,0)==CURLUE_OK && public_url(resolved) &&
+            fetch(resolved,&image,type,sizeof(type),NULL,0)) mime=image_type(&image);
+        curl_free(resolved);
         curl_url_cleanup(image_url);
     }
     if (!document) {

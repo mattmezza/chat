@@ -21,8 +21,10 @@ from http_flows import Client, app
 with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
     folder=Path(temp)
     network="chat-hooks-"+secrets.token_hex(5)
-    ip="203.0.113.15"
-    subprocess.run(["docker","network","create","--internal","--subnet","203.0.113.0/24",network],check=True,stdout=subprocess.DEVNULL)
+    # Link previews refuse documentation and private ranges, so the isolated fixture network takes a global
+    # block that is not announced on the public Internet. --internal keeps it to this host for the test.
+    ip="6.88.0.15"
+    subprocess.run(["docker","network","create","--internal","--subnet","6.88.0.0/24",network],check=True,stdout=subprocess.DEVNULL)
     stack.callback(subprocess.run,["docker","network","rm",network],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     cert=folder/"cert.pem"
     private=folder/"key.pem"
