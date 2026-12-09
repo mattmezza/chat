@@ -82,6 +82,14 @@ def fixture(owner_email, guest_email):
             archive.writestr(name,json.dumps(data))
     return result.getvalue()
 
+def rollups_consistent(database):
+    """0036's denormalized columns must match a recount after every kind of write."""
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT count(*) FROM channels c WHERE last_message_id<>coalesce((SELECT max(id) FROM messages "
+            "WHERE channel_id=c.id),0) OR last_activity IS NOT (SELECT max(created) FROM messages WHERE channel_id=c.id)").fetchone()==(0,)
+        assert conn.execute("SELECT count(*) FROM messages m WHERE reply_count<>"
+            "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id)").fetchone()==(0,)
+
 def run(base, database):
     owner, member, guest, sso, outsider = (Client(base) for _ in range(5))
     assert owner.call("/health/ready") == {"status":"ready"}
@@ -245,6 +253,19 @@ def run(base, database):
     with sqlite3.connect(database) as conn:
         assert conn.execute("SELECT deleted_by,body FROM messages WHERE id=?",(restricted,)).fetchone()==(mid,"")
     assert b"Owner One" in timeline
+    # Reply counts and channel activity are kept by triggers through replies, deletes, moves and hard deletes.
+    rollup=member.call(private_chat+"/messages/send",{"body":"Rollup root"})["id"]
+    replies=[member.call(private_chat+"/messages/send",{"body":f"Rollup reply {i}","thread":rollup})["id"] for i in range(2)]
+    member.call(private_chat+"/messages/delete",{"id":replies[0]})
+    assert b"2 replies" in owner.call(private_chat+"/timeline")
+    rollups_consistent(database)
+    with sqlite3.connect(database) as conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("UPDATE messages SET thread_id=NULL WHERE id=?",(replies[1],))
+        assert conn.execute("SELECT reply_count FROM messages WHERE id=?",(rollup,)).fetchone()==(1,)
+        conn.execute("UPDATE messages SET channel_id=? WHERE id=?",(general,replies[1]))
+        conn.execute("DELETE FROM messages WHERE id=?",(rollup,))
+    rollups_consistent(database)
 
     inbound=owner.settings(ws,"integration",{"name":"Automation","kind":"inbound","channel":general})
     hook_post={"text":"From an automation","nonce":"retry-test"}
@@ -274,6 +295,7 @@ def run(base, database):
     imported_id=next(c["id"] for c in channels if c["name"]=="imported")
     assert b"Imported root" in owner.call(f"{endpoint}/c/{imported_id}/timeline")
     assert b"1 reply" in owner.call(f"{endpoint}/c/{imported_id}/timeline")
+    rollups_consistent(database)
     dm_id=next(c["id"] for c in channels if c["kind"]=="dm" and c["name"]=="Guest Three")
     assert b"Imported DM" in guest.call(f"{endpoint}/c/{dm_id}/timeline")
     member.call(f"{endpoint}/c/{dm_id}/timeline",code=404)
@@ -400,6 +422,7 @@ def run(base, database):
     owner.settings(ws,"retention",{"days":1})
     assert b"Imported root" not in owner.call(f"{endpoint}/c/{imported_id}/timeline")
     assert any(row["action"]=="retention.applied" for row in owner.call(endpoint+"/insights/audit")["events"])
+    rollups_consistent(database)
     with sqlite3.connect(database) as conn:
         conn.execute("INSERT INTO users(email,name,initials) VALUES('last@example.test','Zola Zebra','ZZ')")
         last=conn.execute("SELECT max(id) FROM users").fetchone()[0]
@@ -697,6 +720,7 @@ def run(base, database):
     with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]
+    rollups_consistent(database)
     print("HTTP workflows passed")
 
 if __name__ == "__main__":

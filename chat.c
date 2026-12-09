@@ -290,7 +290,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
     return rows(
             c->db,
             "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.auto_join,c.name AS slug,"
-            "coalesce((SELECT max(x.created) FROM messages x WHERE x.channel_id=c.id),c.created) activity_at,"
+            "coalesce(c.last_activity,c.created) activity_at,"
             "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
             "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT " CHAT_USER_NAME("u2","?13") " person FROM channel_members x "
             "JOIN workspace_people u2 ON u2.id=x.user_id AND u2.workspace_id=c.workspace_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
@@ -316,7 +316,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
             "CASE WHEN ?1=0 THEN (SELECT count(*) FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
             "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?2) ELSE 0 END unread,"
-            "(SELECT coalesce(max(x.id),0) FROM messages x WHERE x.channel_id=c.id) latest,"
+            "c.last_message_id latest,"
             "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL AND rr.ready=1) room "
             "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?3 "
             "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?4 "
@@ -589,18 +589,16 @@ static const char *const projection =
     "CASE WHEN EXISTS(SELECT 1 FROM active_call_status a WHERE a.workspace_id=scope.workspace_id AND a.user_id=u.id)"
     " THEN NULL WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,"
     "EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,m.slack_ts IS NOT NULL imported,"
-    "EXISTS(SELECT 1 FROM members wm WHERE wm.user_id=u.id AND wm.workspace_id="
-    "(SELECT workspace_id FROM channels WHERE id=m.channel_id)) workspace_member,"
+    "EXISTS(SELECT 1 FROM members wm WHERE wm.user_id=u.id AND wm.workspace_id=scope.workspace_id) workspace_member,"
     "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
     "CASE WHEN q.channel_id<>m.channel_id THEN '' WHEN q.deleted_at IS NOT NULL THEN 'Message deleted' "
     "ELSE substr(q.body,1,512) END quote_body,"
     "CASE WHEN q.channel_id=m.channel_id THEN coalesce(q.original_author," CHAT_SCOPED_NAME("qu","qp","?1") ",'Former teammate') ELSE '' "
     "END quote_name,"
-    "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id) replies,"
+    "m.reply_count replies,"
     "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?2) saved,"
     "EXISTS(SELECT 1 FROM pinned_messages p WHERE p.message_id=m.id) pinned,"
-    "(SELECT archived IS NULL FROM channels WHERE id=m.channel_id) pinnable,"
-    "(SELECT kind='dm' FROM channels WHERE id=m.channel_id) direct,"
+    "scope.archived IS NULL pinnable,scope.kind='dm' direct,"
     "cr.id call_room,cr.ready call_ready,cr.ended call_ended,cr.created call_created,cr.mode call_mode,"
     "(SELECT count(DISTINCT user_id) FROM participants WHERE room_id=cr.id) call_people "
     "FROM messages m JOIN channels scope ON scope.id=m.channel_id JOIN workspaces w ON w.id=scope.workspace_id "
@@ -997,8 +995,10 @@ bare_response *timeline(bare_request *r)
     Json *older=after ? NULL : timeline_rows(&c,thread,display,created,anchored ? around+1 : bound ? bound : upper,
                                               false,anchored ? 21 : 41);
     Json *newer=after || anchored ? timeline_rows(&c,thread,display,created,bound,true,anchored ? 21 : 41) : NULL;
-    Id latest=number(c.db,"SELECT coalesce(max(id),0) FROM messages WHERE channel_id=?","i",c.channel);
-    Id revision=number(c.db,"SELECT revision FROM channels WHERE id=?","i",c.channel);
+    sqlite3_stmt *channel=sql(c.db,"SELECT last_message_id,revision FROM channels WHERE id=?","i",c.channel);
+    bool found=channel && sqlite3_step(channel)==SQLITE_ROW;
+    Id latest=found ? sqlite3_column_int64(channel,0) : 0, revision=found ? sqlite3_column_int64(channel,1) : 0;
+    sqlite3_finalize(channel);
     Buffer b={0}, cards[2][40]={0}, ids={0};
     Json *pages[]={older,newer};
     buf(&ids,"[0");
