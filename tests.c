@@ -114,6 +114,7 @@ static void live_scope(const app_state *state)
     assert(one->denied && !strcmp(one->frame, "{\"access\":401}") && six->refreshes == 1);
 
     purge(&one, true);
+    chat_close(db);
     chat_close(writer);
     worker_close(&w);
 }

@@ -14,12 +14,15 @@ typedef struct live_peer {
     char session[65], meeting[33];
     atomic_llong watch, thread;
     atomic_bool closed;
-    pthread_mutex_t mailbox;
+    char topic[24];
+    /* Guards composing*, which the socket's message callback writes and the worker reads. */
+    pthread_mutex_t lock;
+    /* The newest frames the worker could not publish yet; only the worker touches them. */
     char frame[512], typing_frame[768];
     Id composing, composing_channel, composing_until;
     Id main_count, main_user, thread_count, thread_user, typing_channel, typing_thread;
     bool typing_allowed;
-    Id channel, workspace_version, user_version, data_version, expires, meeting_cursor, meeting_revision;
+    Id channel, workspace_version, user_version, expires, meeting_cursor, meeting_revision;
     char cursor[17], role[8];
     bool denied;
     /* The user's own state, reloaded by refresh() only when the user's version, the watched
@@ -50,7 +53,7 @@ typedef struct {
     Id workspace, channel, thread, user;
 } Typist;
 
-/* State of the database worker between ticks. */
+/* State of the database worker between passes. db is the pass's read transaction. */
 typedef struct {
     sqlite3 *db;
     sqlite3_stmt *versions;
@@ -64,7 +67,11 @@ struct live_updates {
     const app_state *app;
     pthread_t worker;
     _Atomic(LivePeer *) pending;
-    atomic_bool stopping;
+    _Atomic(bare_server *) server;
+    atomic_ullong topics;
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    bool woken, stopping;
 };
 
 typedef struct {
@@ -75,6 +82,26 @@ typedef struct {
     time_t next_heartbeat;
 } LiveSocket;
 
+/* Commits, new sockets and socket commands wake the worker. Signals during a pass make one more pass. */
+static void wake(LiveUpdates *live)
+{
+    pthread_mutex_lock(&live->lock);
+    live->woken=true;
+    pthread_cond_signal(&live->changed);
+    pthread_mutex_unlock(&live->lock);
+}
+
+void live_committed(void *context)
+{
+    const app_state *app=context;
+    if (app->live) wake(app->live);
+}
+
+void live_serve(app_state *app, bare_server *server)
+{
+    if (app->live) atomic_store(&app->live->server,server);
+}
+
 static void send_frame(bare_ws *socket, bare_str frame)
 {
     if (bare_ws_send(socket, BARE_WS_TEXT, frame) != BARE_OK)
@@ -84,7 +111,7 @@ static void send_frame(bare_ws *socket, bare_str frame)
 static LivePeer *peer_new(Id workspace, Id user, const char *session, const char *meeting)
 {
     LivePeer *peer=calloc(1,sizeof(*peer));
-    if (!peer || pthread_mutex_init(&peer->mailbox,NULL)) {
+    if (!peer || pthread_mutex_init(&peer->lock,NULL)) {
         free(peer);
         return NULL;
     }
@@ -105,13 +132,18 @@ static void socket_open(bare_ws *socket, void *context)
 {
     LiveSocket *client=context;
     LivePeer *peer=peer_new(client->workspace,client->user,client->session,client->meeting);
-    if (!peer) {
+    /* A topic per socket, never reused: a frame still queued for a closed socket reaches no one else. */
+    if (peer) snprintf(peer->topic,sizeof(peer->topic),"live:%llu",atomic_fetch_add(&client->live->topics,1));
+    if (!peer || bare_ws_subscribe(socket,(bare_str){peer->topic,strlen(peer->topic)})!=BARE_OK) {
+        if (peer) pthread_mutex_destroy(&peer->lock);
+        free(peer);
         (void)bare_ws_close(socket,1013);
         return;
     }
     client->peer=peer;
     peer->next=atomic_load(&client->live->pending);
     while (!atomic_compare_exchange_weak(&client->live->pending,&peer->next,peer)) {}
+    wake(client->live);
 }
 
 static void socket_message(bare_ws *socket, void *context, bare_ws_message_type type, bare_str message)
@@ -146,48 +178,41 @@ static void socket_message(bare_ws *socket, void *context, bare_ws_message_type 
     }
     LivePeer *peer=client->peer;
     if (command=='t') {
-        pthread_mutex_lock(&peer->mailbox);
+        pthread_mutex_lock(&peer->lock);
         peer->composing_channel=atomic_load(&peer->watch);
         peer->composing=value ? value-1 : 0;
         peer->composing_until=value ? time(NULL)+6 : 0;
-        pthread_mutex_unlock(&peer->mailbox);
+        pthread_mutex_unlock(&peer->lock);
     } else if (command=='v') atomic_store(&peer->thread,value);
     else {
         atomic_store(&peer->thread,0);
         atomic_store(&peer->watch,value);
-        pthread_mutex_lock(&peer->mailbox);
+        pthread_mutex_lock(&peer->lock);
         peer->composing_until=0;
-        pthread_mutex_unlock(&peer->mailbox);
+        pthread_mutex_unlock(&peer->lock);
     }
+    wake(client->live);
 }
 
 static void socket_tick(bare_ws *socket, void *context)
 {
     LiveSocket *client=context;
-    LivePeer *peer=client->peer;
     /* The browser can answer socket events even when it throttles background timers. */
     struct timespec now;
-    if (peer && !*client->meeting && !clock_gettime(CLOCK_MONOTONIC,&now) &&
+    if (client->peer && !*client->meeting && !clock_gettime(CLOCK_MONOTONIC,&now) &&
         now.tv_sec>=client->next_heartbeat) {
         if (client->next_heartbeat) send_frame(socket,BARE_STR("{\"heartbeat\":true}"));
         client->next_heartbeat=now.tv_sec+25;
     }
-    if (!peer || pthread_mutex_trylock(&peer->mailbox)) return;
-    char frame[sizeof(peer->frame)], typing[sizeof(peer->typing_frame)];
-    size_t length=strlen(peer->frame), typing_length=strlen(peer->typing_frame);
-    memcpy(frame,peer->frame,length);
-    memcpy(typing,peer->typing_frame,typing_length);
-    peer->frame[0]=peer->typing_frame[0]=0;
-    pthread_mutex_unlock(&peer->mailbox);
-    if (length) send_frame(socket,(bare_str){frame,length});
-    if (typing_length) send_frame(socket,(bare_str){typing,typing_length});
 }
 
 static void socket_close(void *context, uint16_t code)
 {
     (void)code;
-    LivePeer *peer=((const LiveSocket *)context)->peer;
-    if (peer) atomic_store(&peer->closed,true);
+    const LiveSocket *client=context;
+    if (!client->peer) return;
+    atomic_store(&client->peer->closed,true);
+    wake(client->live); /* Its typing indicator ends now, not at the fallback pass. */
 }
 
 bare_response *live_connect(bare_request *request)
@@ -218,13 +243,11 @@ bare_response *live_connect(bare_request *request)
     });
 }
 
-/* The database worker owns the peer list and never calls a reactor API. Each
- * mailbox retains only the newest snapshot while its socket is catching up. */
+/* The database worker owns the peer list. A frame waits in the peer until flush() publishes it;
+ * a newer snapshot replaces one that has not gone out yet. */
 static void publish(LivePeer *peer, const char *frame)
 {
-    pthread_mutex_lock(&peer->mailbox);
     snprintf(peer->frame,sizeof(peer->frame),"%s",frame);
-    pthread_mutex_unlock(&peer->mailbox);
 }
 
 static bool grow(void **items, size_t *capacity, size_t count, size_t size)
@@ -383,19 +406,15 @@ static void advance_meeting(sqlite3 *db, LivePeer *peer, Id now)
 /* A peer whose versions did not move costs nothing; a workspace write costs one shared
  * channel load per workspace and an in-memory fold per peer; only a user's own writes,
  * a channel switch or a change to channel access rules run that user's queries again. */
-static void advance(Worker *w, LivePeer *peer, Id now, Id current)
+static void advance(Worker *w, LivePeer *peer, Id now)
 {
     if (peer->denied) return;
     if (*peer->meeting) {
-        if (current!=peer->data_version || now>=peer->expires) {
-            advance_meeting(w->db,peer,now);
-            peer->data_version=current;
-        }
+        advance_meeting(w->db,peer,now);
         return;
     }
     Id channel=atomic_load(&peer->watch);
-    if (channel<0 || (channel==peer->channel && current && current==peer->data_version && now<peer->expires))
-        return;
+    if (channel<0) return;
     sqlite3_bind_int64(w->versions,1,peer->workspace);
     sqlite3_bind_int64(w->versions,2,peer->user);
     bool found=sqlite3_step(w->versions)==SQLITE_ROW;
@@ -411,7 +430,6 @@ static void advance(Worker *w, LivePeer *peer, Id now, Id current)
     }
     peer->workspace_version=workspace;
     peer->user_version=user;
-    peer->data_version=current;
 }
 
 static void purge(LivePeer **head, bool all)
@@ -420,7 +438,7 @@ static void purge(LivePeer **head, bool all)
         LivePeer *peer=*link;
         if (all || atomic_load(&peer->closed)) {
             *link=peer->next;
-            pthread_mutex_destroy(&peer->mailbox);
+            pthread_mutex_destroy(&peer->lock);
             free(peer->joined);
             free(peer);
         } else link=&peer->next;
@@ -490,10 +508,10 @@ static void send_typing(sqlite3 *db,LivePeer *peers,Typist **storage,size_t *cap
     size_t count=0;
     for (LivePeer *peer=peers;peer;peer=peer->next) {
         if (peer->denied || !peer->typing_allowed || peer->channel!=atomic_load(&peer->watch)) continue;
-        pthread_mutex_lock(&peer->mailbox);
+        pthread_mutex_lock(&peer->lock);
         Id thread=peer->composing;
         bool active=peer->composing_until>now && peer->composing_channel==peer->channel;
-        pthread_mutex_unlock(&peer->mailbox);
+        pthread_mutex_unlock(&peer->lock);
         if (!active) continue;
         if (count==*capacity) {
             size_t next=*capacity ? *capacity*2 : 32;
@@ -536,21 +554,22 @@ static void send_typing(sqlite3 *db,LivePeer *peers,Typist **storage,size_t *cap
         add_int(out,"thread",thread);
         typing_json(db,out,"main",peer,main,person);
         typing_json(db,out,"replies",peer,replies,replying);
-        pthread_mutex_lock(&peer->mailbox);
         snprintf(peer->typing_frame,sizeof(peer->typing_frame),"%s",json_object_to_json_string_ext(out,JSON_C_TO_STRING_PLAIN));
-        pthread_mutex_unlock(&peer->mailbox);
         json_object_put(out);
     }
 }
 
+/* One pass over every peer inside one read snapshot. Statements end with the pass: on a pooled
+ * connection they must not outlive the transaction. */
 static void live_tick(Worker *w, LivePeer *peers, Id now)
 {
-    if (!w->versions && !(w->versions=sql(w->db,"SELECT coalesce((SELECT version FROM live_workspace_versions WHERE id=?),0),"
+    if (!(w->versions=sql(w->db,"SELECT coalesce((SELECT version FROM live_workspace_versions WHERE id=?),0),"
             "coalesce((SELECT version FROM live_user_versions WHERE id=?),0)","ii",(Id)0,(Id)0)))
         return;
-    Id current=number(w->db,"PRAGMA data_version","");
     for (LivePeer *peer=peers;peer;peer=peer->next)
-        advance(w,peer,now,current);
+        advance(w,peer,now);
+    sqlite3_finalize(w->versions);
+    w->versions=NULL;
     send_typing(w->db,peers,&w->typists,&w->typist_capacity,now);
     /* ponytail: linear scans, fine for the handful of workspaces one instance serves. */
     for (size_t i=0;i<w->space_count;) {
@@ -564,27 +583,72 @@ static void live_tick(Worker *w, LivePeer *peers, Id now)
     }
 }
 
+/* Publishes each peer's waiting frames. A full queue keeps them, and the peer's newer snapshots
+ * replace them, until the next pass. False means something is still waiting. */
+static bool flush(bare_server *server, LivePeer *peers)
+{
+    for (LivePeer *peer=peers;peer;peer=peer->next) {
+        char *frames[]={peer->frame,peer->typing_frame};
+        for (size_t i=0;i<2;i++) {
+            if (!*frames[i]) continue;
+            bare_status status=server ? bare_server_publish(server,(bare_str){peer->topic,strlen(peer->topic)},
+                BARE_WS_TEXT,(bare_str){frames[i],strlen(frames[i])}) : BARE_BUSY;
+            if (status==BARE_BUSY || status==BARE_CANCELLED) return false;
+            *frames[i]=0;
+        }
+    }
+    return true;
+}
+
+static bool live_pass(LiveUpdates *live, Worker *w, LivePeer *peers)
+{
+    bare_tx *tx;
+    if (bare_tx_begin_read(live->app->db,NULL,&tx)!=BARE_OK) return false;
+    w->db=bare_tx_sqlite(tx);
+    live_tick(w,peers,time(NULL));
+    w->db=NULL;
+    bare_tx_rollback(tx);
+    return flush(atomic_load(&live->server),peers);
+}
+
 static void worker_close(Worker *w)
 {
     for (size_t i=0;i<w->space_count;i++) free(w->spaces[i].channels);
     free(w->spaces);
     free(w->typists);
-    sqlite3_finalize(w->versions);
-    chat_close(w->db);
 }
+
+/* Commits on app->db wake the worker. The fallback pass expires typing indicators (6 s),
+ * sessions and meetings, and picks up writes from other processes such as the CLI: a second
+ * keeps those within the old 200 ms poll's order of magnitude for one cheap pass per second.
+ * After a pass the worker waits 50 ms so a burst of commits costs one pass, not one each:
+ * at most 20 frames a second per socket, as many passes holding a pooled connection. */
+enum { FALLBACK_MS = 1000, COALESCE_MS = 50 };
 
 static void *live_worker(void *context)
 {
     LiveUpdates *live=context;
     Worker w={0};
     LivePeer *peers=NULL;
-    while (!atomic_load(&live->stopping)) {
+    bool waiting=false;
+    pthread_mutex_lock(&live->lock);
+    while (!live->stopping) {
+        if (!waiting && !live->woken) {
+            struct timespec until;
+            clock_gettime(CLOCK_MONOTONIC,&until);
+            until.tv_sec+=FALLBACK_MS/1000;
+            (void)pthread_cond_timedwait(&live->changed,&live->lock,&until);
+            if (live->stopping) break;
+        }
+        live->woken=false;
+        pthread_mutex_unlock(&live->lock);
         accept_peers(live,&peers);
         purge(&peers,false);
-        if (peers && !w.db && (w.db=chat_db(live->app))) sqlite3_busy_timeout(w.db,50);
-        if (peers && w.db) live_tick(&w,peers,time(NULL));
-        nanosleep(&(struct timespec){.tv_nsec=200000000},NULL);
+        waiting=peers && !live_pass(live,&w,peers);
+        nanosleep(&(struct timespec){.tv_nsec=COALESCE_MS*1000000L},NULL);
+        pthread_mutex_lock(&live->lock);
     }
+    pthread_mutex_unlock(&live->lock);
     accept_peers(live,&peers);
     purge(&peers,true);
     worker_close(&w);
@@ -597,8 +661,24 @@ bool live_start(app_state *app)
     if (!live) return false;
     live->app=app;
     atomic_init(&live->pending,NULL);
-    atomic_init(&live->stopping,false);
-    if (pthread_create(&live->worker,NULL,live_worker,live)) {
+    atomic_init(&live->server,NULL);
+    atomic_init(&live->topics,1);
+    pthread_condattr_t monotonic;
+    bool ready=!pthread_condattr_init(&monotonic);
+    if (ready) {
+        ready=!pthread_condattr_setclock(&monotonic,CLOCK_MONOTONIC) && !pthread_cond_init(&live->changed,&monotonic);
+        pthread_condattr_destroy(&monotonic);
+    }
+    if (ready && pthread_mutex_init(&live->lock,NULL)) {
+        pthread_cond_destroy(&live->changed);
+        ready=false;
+    }
+    if (ready && pthread_create(&live->worker,NULL,live_worker,live)) {
+        pthread_mutex_destroy(&live->lock);
+        pthread_cond_destroy(&live->changed);
+        ready=false;
+    }
+    if (!ready) {
         free(live);
         return false;
     }
@@ -606,12 +686,18 @@ bool live_start(app_state *app)
     return true;
 }
 
+/* Call after bare_server_stop and before bare_server_destroy: the worker publishes until joined. */
 void live_stop(app_state *app)
 {
     LiveUpdates *live=app->live;
     if (!live) return;
-    atomic_store(&live->stopping,true);
+    pthread_mutex_lock(&live->lock);
+    live->stopping=true;
+    pthread_cond_signal(&live->changed);
+    pthread_mutex_unlock(&live->lock);
     pthread_join(live->worker,NULL);
+    pthread_mutex_destroy(&live->lock);
+    pthread_cond_destroy(&live->changed);
     free(live);
     app->live=NULL;
 }
