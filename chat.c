@@ -108,16 +108,16 @@ static void inline_markup(Buffer *b, const char *p, const char *limit, const Con
         if (mention_stop && mention_stop <= limit) {
             Id user=!strncmp(mention_label+2,"user:",5) && (*mentions)++ < MARKUP_MENTIONS ?
                 strtoll(mention_label+7,NULL,10) : 0;
-            sqlite3_stmt *contact=user ? mention_contact(c,user,prefer) : NULL;
-            bool visible=contact && sqlite3_step(contact)==SQLITE_ROW;
+            Json *name=user ? mention_name(c,user,prefer) : NULL;
+            bool visible=name!=NULL;
             if (visible)
                 buf(b,"<button type=\"button\" class=\"mention\" data-do=\"mention-profile\" data-user=\"%lld\" aria-haspopup=\"dialog\">@",
                     user);
             else
                 buf(b,"<span class=\"mention\">@");
-            if (visible) escape(b,col(contact,0));
+            if (visible) escape(b,json_object_get_string(name));
             else escape_slice(b,p+2,(size_t)(mention_label-p-2));
-            sqlite3_finalize(contact);
+            json_object_put(name);
             buf(b,visible ? "</button>" : "</span>");
             p=mention_stop;
             continue;
@@ -598,7 +598,6 @@ static const char *const projection =
     "END quote_name,"
     "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id) replies,"
     "EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?2) saved,"
-    "EXISTS(SELECT 1 FROM message_links l WHERE l.message_id=m.id) linked,"
     "EXISTS(SELECT 1 FROM pinned_messages p WHERE p.message_id=m.id) pinned,"
     "(SELECT archived IS NULL FROM channels WHERE id=m.channel_id) pinnable,"
     "(SELECT kind='dm' FROM channels WHERE id=m.channel_id) direct,"
@@ -626,12 +625,8 @@ static void reaction_button(Buffer *b, const char *emoji, const char *css, bool 
     buf(b,"</button>");
 }
 
-static Json *message_reactions(Buffer *b, const Context *c, Id id, bool joined)
+static void message_reactions(Buffer *b, Json *react, bool joined)
 {
-    Json *react = rows(c->db,
-                       "SELECT emoji,count(*) total,max(user_id=?) mine FROM reactions WHERE message_id=? "
-                       "GROUP BY emoji ORDER BY count(*) DESC,emoji",
-                       "ii", c->actor->id, id);
     if (json_object_array_length(react)) {
         buf(b, "<div class=\"reactions\">");
         for (size_t i = 0; i < json_object_array_length(react); i++) {
@@ -640,7 +635,6 @@ static Json *message_reactions(Buffer *b, const Context *c, Id id, bool joined)
         }
         buf(b, "</div>");
     }
-    return react;
 }
 
 static void reaction_scope(Buffer *b, const Context *c, Json *message)
@@ -667,7 +661,8 @@ static void quick_reactions(Buffer *b, Json *prefs, Json *react)
     buf(b,"</div>");
 }
 
-static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, bool joined, bool call_summary, Json *react)
+static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, bool joined, bool manage, bool call_summary,
+                            Json *react)
 {
     bool deleted=val(m,"deleted_at")>0;
     bool quick = !deleted && joined && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"));
@@ -694,7 +689,7 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
     for (size_t i = 0; !deleted && i < sizeof(actions) / sizeof(*actions); i++) {
         if ((!joined && i != 2) || (i >= 3 && call_summary) ||
             (i == 3 && (author != c->actor->id || deadline<=time(NULL))) ||
-            (i == 4 && author != c->actor->id && !channel_manage(c)))
+            (i == 4 && author != c->actor->id && !manage))
             continue;
         bool saved = i == 2 && val(m, "saved");
         buf(b, "<button type=\"button\" class=\"%s\" data-action=\"%s\"",
@@ -724,7 +719,7 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
     buf(b,"</div>");
 }
 
-static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, bool joined)
+static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, bool joined, bool manage)
 {
     const app_state *app=bare_request_app_context(c->req);
     const char *room=str(message,"call_room");
@@ -768,11 +763,11 @@ static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, b
         buf(b,"<span>Join call</span></button>");
     }
     buf(b,"</div>");
-    Json *react = message_reactions(b,c,id,joined);
+    Json *react = item(message,"reactions");
+    message_reactions(b,react,joined);
     buf(b,"</div>");
-    message_actions(b,message,c,prefs,joined,true,react);
+    message_actions(b,message,c,prefs,joined,manage,true,react);
     buf(b,"</article>");
-    json_object_put(react);
 }
 
 static void reply_count(Buffer *b, Id replies)
@@ -783,7 +778,8 @@ static void reply_count(Buffer *b, Id replies)
     buf(b,"<span>%lld %s</span></button>",replies,replies==1 ? "reply" : "replies");
 }
 
-static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json *prefs, bool joined)
+/* m carries its page-wide "reactions", "files" and "links" rows (see page_rows). */
+static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json *prefs, bool joined, bool manage)
 {
     Id id=val(m,"id");
     if (val(m,"deleted_at")) {
@@ -796,12 +792,12 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         buf(b," deleted this message.</div>");
         reply_count(b,val(m,"replies"));
         buf(b,"</div>");
-        message_actions(b,m,c,prefs,joined,false,NULL);
+        message_actions(b,m,c,prefs,joined,manage,false,NULL);
         buf(b,"</article>");
         return;
     }
     if (!strcmp(str(m,"system_event"),"call_started")) {
-        call_card(b,m,c,prefs,joined);
+        call_card(b,m,c,prefs,joined,manage);
         return;
     }
     const char *who = str(m, "name"), *body = str(m, "body");
@@ -879,9 +875,8 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     } else message_markup(b,conversion ? "New members can see the conversation’s history." : body,c,flag(prefs,"show_display"));
     clear(&resolved);
     buf(b, "</div>");
-    if (flag(m,"linked") && (!item(prefs,"link_previews") || flag(prefs,"link_previews")))
-        render_link_cards(b,db,id);
-    Json *files = rows(db, "SELECT public_id,name,mime,size FROM files WHERE message_id=? ORDER BY id", "i", id);
+    render_link_cards(b,item(m,"links"));
+    Json *files = item(m,"files");
     for (size_t i = 0; i < json_object_array_length(files); i++) {
         Json *file = json_object_array_get_idx(files, i);
         const char *f = str(file, "public_id");
@@ -921,13 +916,12 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         icon(b,"download");
         buf(b,"</a></div>");
     }
-    json_object_put(files);
-    Json *react = message_reactions(b,c,id,joined);
+    Json *react = item(m,"reactions");
+    message_reactions(b,react,joined);
     reply_count(b,val(m,"replies"));
     buf(b, "</div>");
-    message_actions(b,m,c,prefs,joined,false,react);
+    message_actions(b,m,c,prefs,joined,manage,false,react);
     buf(b, "</article>");
-    json_object_put(react);
 }
 
 static Json *timeline_rows(const Context *c, Id thread, Id display, Id created, Id id,
@@ -942,6 +936,22 @@ static Json *timeline_rows(const Context *c, Id thread, Id display, Id created, 
                         : rows(c->db,statement.data,"iiiii",display,c->actor->id,c->channel,created,id);
     clear(&statement);
     return result;
+}
+
+/* Hand each message on the page its rows of one page-wide query under key, in query order. */
+static void page_rows(Json *pages[2], const char *key, Json *found)
+{
+    for (size_t side=0;side<2;side++)
+        for (size_t i=0;pages[side] && i<json_object_array_length(pages[side]);i++) {
+            Json *m=json_object_array_get_idx(pages[side],i), *list=json_object_new_array();
+            /* ponytail: messages x rows scan; a page holds at most 82 messages. */
+            for (size_t j=0;j<json_object_array_length(found);j++) {
+                Json *row=json_object_array_get_idx(found,j);
+                if (val(row,"message_id")==val(m,"id")) json_object_array_add(list,json_object_get(row));
+            }
+            add(m,key,list);
+        }
+    json_object_put(found);
 }
 
 static void timeline_cursor(Buffer *b, Json *message, bool newer)
@@ -989,8 +999,26 @@ bare_response *timeline(bare_request *r)
     Json *newer=after || anchored ? timeline_rows(&c,thread,display,created,bound,true,anchored ? 21 : 41) : NULL;
     Id latest=number(c.db,"SELECT coalesce(max(id),0) FROM messages WHERE channel_id=?","i",c.channel);
     Id revision=number(c.db,"SELECT revision FROM channels WHERE id=?","i",c.channel);
-    Buffer b={0}, cards[2][40]={0};
+    Buffer b={0}, cards[2][40]={0}, ids={0};
     Json *pages[]={older,newer};
+    buf(&ids,"[0");
+    for (size_t side=0;side<2;side++)
+        for (size_t i=0;pages[side] && i<json_object_array_length(pages[side]);i++)
+            buf(&ids,",%lld",val(json_object_array_get_idx(pages[side],i),"id"));
+    buf(&ids,"]");
+    const char *page=ids.failed ? "[]" : ids.data;
+    page_rows(pages,"reactions",rows(c.db,"SELECT message_id,emoji,count(*) total,max(user_id=?) mine FROM reactions "
+        "WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id,emoji ORDER BY message_id,count(*) DESC,emoji",
+        "is",c.actor->id,page));
+    page_rows(pages,"files",rows(c.db,"SELECT message_id,public_id,name,mime,size FROM files "
+        "WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY id","s",page));
+    page_rows(pages,"links",!item(prefs,"link_previews") || flag(prefs,"link_previews") ?
+        rows(c.db,"SELECT ml.message_id,p.id,p.url,p.host,p.title,p.description,p.icon IS NOT NULL AS icon FROM message_links ml "
+            "JOIN link_cards p ON p.id=ml.link_id WHERE ml.message_id IN (SELECT value FROM json_each(?)) "
+            "AND (p.title<>'' OR p.description<>'') ORDER BY ml.rowid","s",page) : json_object_new_array());
+    clear(&ids);
+    bool manage=channel_manage(&c);
+    c.mentions=json_object_new_object();
     size_t count[2]={0}, payload=0, cap=anchored ? 20 : 40;
     bool more[2]={false};
     for (size_t side=0;side<2;side++) {
@@ -998,7 +1026,7 @@ bare_response *timeline(bare_request *r)
         size_t total=json_object_array_length(pages[side]);
         for (; count[side]<total && count[side]<cap; count[side]++) {
             Buffer *card=&cards[side][count[side]];
-            message_card(card,c.db,json_object_array_get_idx(pages[side],count[side]),&c,prefs,joined);
+            message_card(card,c.db,json_object_array_get_idx(pages[side],count[side]),&c,prefs,joined,manage);
             if (card->failed || payload+card->len>(anchored ? 350000u*(side+1) : 740000u))
                 break;
             payload+=card->len;
@@ -1031,6 +1059,7 @@ bare_response *timeline(bare_request *r)
         json_object_put(pages[side]);
     }
     json_object_put(prefs);
+    json_object_put(c.mentions);
     buf(&b,"</div>");
     run_sql(c.db,"COMMIT","");
     if (!thread && latest && (!bound || first_unread) && !day && strcmp(query(r,"read"),"0") &&

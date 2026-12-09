@@ -42,11 +42,20 @@ static bool group_mention(sqlite3 *db, Id channel, Id sender, Id message, Id gro
     "JOIN channels shared ON shared.id=mine.channel_id JOIN channel_members theirs " \
     "ON theirs.channel_id=shared.id AND theirs.user_id=u.id WHERE mine.user_id=?4 AND shared.workspace_id=?1))"
 
-sqlite3_stmt *mention_contact(const Context *c, Id user, bool prefer)
+/* A visible mentioned user's name as a new reference, or NULL; c->mentions caches answers for one request. */
+Json *mention_name(const Context *c, Id user, bool prefer)
 {
-    return sql(c->db,"SELECT " CHAT_USER_NAME("u","?5") " FROM workspace_people u "
+    char key[32];
+    snprintf(key,sizeof(key),"%lld:%d",user,prefer);
+    Json *name=NULL;
+    if (c->mentions && json_object_object_get_ex(c->mentions,key,&name)) return json_object_get(name);
+    sqlite3_stmt *s=sql(c->db,"SELECT " CHAT_USER_NAME("u","?5") " FROM workspace_people u "
         "WHERE u.workspace_id=?1 AND u.id=?2 AND " VISIBLE_CONTACT,
         "iiiii",c->workspace,user,(Id)!strcmp(c->role,"guest"),c->actor->id,(Id)prefer);
+    if (s && sqlite3_step(s)==SQLITE_ROW) name=json_object_new_string(col(s,0));
+    sqlite3_finalize(s);
+    if (c->mentions) json_object_object_add(c->mentions,key,json_object_get(name));
+    return name;
 }
 
 static Id named_recipient(sqlite3 *db, Id ws, const char *name, Id actor, bool guest)
@@ -88,10 +97,10 @@ void mention_text_preview(Json *row,const char *field,const Context *c,bool pref
         if (end) {
             /* Same cap as resolve_mentions: later tokens show their stored label without a query. */
             Id id=!strncmp(label_end+2,"user:",5) && lookups++<64 ? strtoll(label_end+7,NULL,10) : 0;
-            sqlite3_stmt *contact=id ? mention_contact(c,id,prefer) : NULL;
-            if (contact && sqlite3_step(contact)==SQLITE_ROW) buf(&b,"@%s",col(contact,0));
+            Json *name=id ? mention_name(c,id,prefer) : NULL;
+            if (name) buf(&b,"@%s",json_object_get_string(name));
             else buf(&b,"@%.*s",(int)(label_end-text-2),text+2);
-            sqlite3_finalize(contact);
+            json_object_put(name);
             text=end;
         } else {
             const char *next=strchr(text+1,'@');

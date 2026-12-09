@@ -27,6 +27,7 @@ typedef struct {
     Id workspace, channel;
     char workspace_key[11];
     const char *role;
+    Json *mentions; /* optional per-request cache of mention_name answers */
 } Context;
 typedef struct {
     char *data;
@@ -123,7 +124,7 @@ Json *workspace_update(const Context *, Id channel);
 const char *mention_end(const char *, const char **);
 bool resolve_mentions(sqlite3 *, Id, Id, const char *, Buffer *);
 void mention_text_preview(Json *,const char *,const Context *,bool);
-sqlite3_stmt *mention_contact(const Context *, Id, bool);
+Json *mention_name(const Context *, Id, bool);
 void message_markup(Buffer *,const char *,const Context *,bool);
 void profile_markup(Buffer *,const char *,const Context *,bool);
 bool markup_fence(const char *, const char *, size_t *);
@@ -152,7 +153,7 @@ bool slack_request(const char *,const char *,const char *,bool,Buffer *);
 Id register_link(sqlite3 *,const char *);
 bool save_message_links(sqlite3 *,Id,const char *);
 void *link_worker(void *);
-void render_link_cards(Buffer *,sqlite3 *,Id);
+void render_link_cards(Buffer *,Json *);
 bare_response *link_icon(bare_request *);
 bare_response *channel_resources(bare_request *);
 bare_response *files_overview(bare_request *);
