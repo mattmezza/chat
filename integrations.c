@@ -1,13 +1,10 @@
 #include "chat.h"
 #include "contracts.gen.h"
-#include <arpa/inet.h>
-#include <curl/curl.h>
+#include "bare_http_client.h"
 #include <openssl/hmac.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <time.h>
 
 bool message_delivery(sqlite3 *db, Id ws, Id id)
@@ -87,109 +84,53 @@ bare_response *webhook(bare_request *r)
     return reply(r, out, 201);
 }
 
-static bool public_ip(const struct curl_sockaddr *a)
-{
-    if (a->family == AF_INET) {
-        struct sockaddr_in address;
-        memcpy(&address, &a->addr, sizeof(address));
-        uint32_t ip = ntohl(address.sin_addr.s_addr);
-        unsigned first = ip >> 24, second = (ip >> 16) & 255;
-        return first > 0 && first < 224 && first != 10 && first != 127 && !(first == 169 && second == 254) &&
-               !(first == 172 && second >= 16 && second <= 31) &&
-               !(first == 192 && (second == 168 || second == 0)) &&
-               !(first == 100 && second >= 64 && second <= 127) &&
-               !(first == 198 && (second == 18 || second == 19));
-    }
-    if (a->family == AF_INET6) {
-        struct sockaddr_in6 address;
-        memcpy(&address, &a->addr, sizeof(address));
-        /* Global unicast only. Exclude transition and documentation space. */
-        const unsigned char *b = address.sin6_addr.s6_addr;
-        return (b[0] & 0xe0) == 0x20 && !(b[0] == 0x20 && b[1] == 0x02) &&
-               !(b[0] == 0x20 && b[1] == 0x01 && (b[2] == 0 || (b[2] == 0x0d && b[3] == 0xb8)));
-    }
-    return false;
-}
-
-curl_socket_t open_public(void *context, curlsocktype purpose, struct curl_sockaddr *address)
-{
-    (void)context;
-    (void)purpose;
-    return public_ip(address) ? socket(address->family, address->socktype, address->protocol) : CURL_SOCKET_BAD;
-}
-
-static size_t discard(char *bytes, size_t size, size_t count, void *opaque)
-{
-    (void)bytes;
-    size_t *total = opaque, length = size * count;
-    if (*total + length > 65536)
-        return 0;
-    *total += length;
-    return length;
-}
-
-static size_t capture(char *bytes,size_t size,size_t count,void *opaque)
-{
-    Buffer *out=opaque;
-    size_t length=size*count;
-    if (length+out->len>64000 || memchr(bytes,0,length)) return 0;
-    buf(out,"%.*s",(int)length,bytes);
-    return out->failed?0:length;
-}
-
 static bool send_hook(const char *endpoint,const char *secret,const char *payload,Id id,bool slack,Buffer *response)
 {
-    CURL *curl = curl_easy_init();
-    if (!curl)
-        return false;
     unsigned char mac[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
-    char signature[96], delivery[80];
+    char signature[80], delivery[32];
     Buffer signed_body={0};
     if (slack) {
         Id timestamp=time(NULL);
-        strcpy(signature,"X-Slack-Signature: v0=");
-        snprintf(delivery,sizeof(delivery),"X-Slack-Request-Timestamp: %lld",timestamp);
+        snprintf(delivery,sizeof(delivery),"%lld",timestamp);
         buf(&signed_body,"v0:%lld:%s",timestamp,payload);
-    } else {
-        strcpy(signature,"X-Chat-Signature: sha256=");
-        snprintf(delivery,sizeof(delivery),"X-Chat-Delivery: %lld",id);
-    }
+    } else
+        snprintf(delivery,sizeof(delivery),"%lld",id);
     const char *signed_value=signed_body.data?signed_body.data:payload;
     HMAC(EVP_sha256(),secret,(int)strlen(secret),(const unsigned char *)signed_value,strlen(signed_value),mac,&len);
     clear(&signed_body);
-    size_t offset = strlen(signature);
+    size_t offset = (size_t)snprintf(signature,sizeof(signature),slack?"v0=":"sha256=");
     for (unsigned i = 0; i < len && offset + 2 < sizeof(signature); i++, offset += 2)
         snprintf(signature + offset, 3, "%02x", mac[i]);
-    struct curl_slist *headers = NULL;
-    headers = curl_slist_append(headers,response ? "Content-Type: application/x-www-form-urlencoded" : "Content-Type: application/json");
-    headers = curl_slist_append(headers, signature);
-    headers = curl_slist_append(headers, delivery);
-    size_t total = 0;
-    curl_easy_setopt(curl, CURLOPT_URL, endpoint);
+    const bare_header headers[] = {
+        {"Content-Type", response ? "application/x-www-form-urlencoded" : "application/json"},
+        {slack ? "X-Slack-Signature" : "X-Chat-Signature", signature},
+        {slack ? "X-Slack-Request-Timestamp" : "X-Chat-Delivery", delivery},
+    };
+    /* A slash reply is kept for the channel; a webhook's body only needs reading far enough to finish. */
+    size_t capacity = response ? 64000 : 512;
+    char *body = malloc(capacity);
+    if (!body) return false;
     const char *trust = getenv("CHAT_WEBHOOK_CA_FILE");
-    if (trust && *trust)
-        curl_easy_setopt(curl, CURLOPT_CAINFO, trust);
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-    curl_easy_setopt(curl, CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
-    curl_easy_setopt(curl, CURLOPT_PROXY, "");
-    curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, open_public);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload);
-    /* A slash command (id 0) holds a request worker while it waits. */
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, id ? 2200L : 1000L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, id ? 4800L : 3000L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,response?capture:discard);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA,response?(void *)response:(void *)&total);
-    long code = 0;
-    CURLcode status = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-    bool delivered = status == CURLE_OK && code >= 200 && code < 300;
+    bare_public_request request = {
+        .method = BARE_POST, .url = endpoint, .require_https = true, .any_port = true,
+        .headers = headers, .header_count = 3, .body = {payload, strlen(payload)},
+        .buffer = body, .max_bytes = capacity, .truncate = !response,
+        /* A slash command (id 0) holds a request worker while it waits. */
+        .connect_ms = id ? 2200 : 1000, .timeout_ms = id ? 4800 : 3000,
+        .ca_file = trust && *trust ? trust : NULL,
+    };
+    bare_public_response answer = {0};
+    bare_status status = bare_public_fetch(&request, &answer);
+    bool delivered = status == BARE_OK && answer.status >= 200 && answer.status < 300 &&
+        !(response && memchr(answer.body.data, 0, answer.body.len));
+    if (delivered && response) {
+        buf(response, "%.*s", (int)answer.body.len, answer.body.data);
+        delivered = !response->failed;
+    }
+    free(body);
     if (!delivered)
-        fprintf(stderr, "chat webhook delivery %lld: %s (HTTP %ld)\n", id, curl_easy_strerror(status), code);
+        fprintf(stderr, "chat webhook delivery %lld: status %d (HTTP %d)\n", id, (int)status, answer.status);
     return delivered;
 }
 

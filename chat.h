@@ -163,7 +163,6 @@ bare_response *slack_api(bare_request *);
 bare_response *slack_hook(bare_request *);
 bare_response *slash_command(bare_request *);
 bare_response *slash_response(bare_request *);
-curl_socket_t open_public(void *,curlsocktype,struct curl_sockaddr *);
 bool public_url(const char *);
 bool slack_request(const char *,const char *,const char *,bool,Buffer *);
 Id register_link(sqlite3 *,const char *);
