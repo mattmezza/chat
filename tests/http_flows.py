@@ -268,6 +268,8 @@ def run(base, database):
                                        "WHERE m.body='Planted in their DM'").fetchone()
     assert name=="slack-D003" and created<=time.time(), (name,created)
     assert b"Imported</small>" in member.call(f"{endpoint}/c/{copy}/timeline")
+    with sqlite3.connect(database) as conn:  # as if the import stopped after a batch, before its thread pass
+        conn.execute("UPDATE messages SET thread_id=NULL WHERE body='Imported reply'")
     again=owner.call(endpoint+"/import",fixture("owner@example.test","guest@example.test"),mime="application/zip")
     assert again["messages"]==0, again
     channels=owner.call(endpoint+"/state")["channels"]
@@ -397,9 +399,19 @@ def run(base, database):
     owner.call(chat+"/meeting/start",{"mode":"voice"},code=503)
     outsider.call(chat+"/meeting/start",{"mode":"voice"},code=401)
 
+    bulk=io.BytesIO()  # spans several import batches and retention chunks
+    with zipfile.ZipFile(bulk,"w") as archive:
+        archive.writestr("users.json",json.dumps([{"id":"U123","profile":{"email":"owner@example.test"}}]))
+        archive.writestr("imported/2025-01-04.json",json.dumps([{"type":"message","user":"U123","ts":f"1735950000.{i}",
+                                                                   "text":f"Bulk import {i}"} for i in range(1200)]))
+    assert owner.call(endpoint+"/import",bulk.getvalue(),mime="application/zip")=={"messages":1200,"skipped":0}
     owner.settings(ws,"retention",{"days":1})
     assert b"Imported root" not in owner.call(f"{endpoint}/c/{imported_id}/timeline")
     assert any(row["action"]=="retention.applied" for row in owner.call(endpoint+"/insights/audit")["events"])
+    with sqlite3.connect(database) as conn:
+        assert not conn.execute("SELECT count(*) FROM messages WHERE body LIKE 'Bulk import %'").fetchone()[0]
+        expired=sum(int(detail.split()[0]) for detail, in conn.execute("SELECT detail FROM audit WHERE action='retention.applied'"))
+    assert expired>=1200, expired
     with sqlite3.connect(database) as conn:
         conn.execute("INSERT INTO users(email,name,initials) VALUES('last@example.test','Zola Zebra','ZZ')")
         last=conn.execute("SELECT max(id) FROM users").fetchone()[0]

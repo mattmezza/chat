@@ -236,11 +236,13 @@ void *chat_maintenance(void *app)
         if (db) {
             deliver(db);
             storage_collect(app, db);
-            if (tick++ % 15 == 0 && run_sql(db, "BEGIN IMMEDIATE", "")) {
+            if (tick % 15 == 0) {
                 Json *workspaces = rows(db, "SELECT id FROM workspaces WHERE retention>0", "");
                 for (size_t i = 0; i < json_object_array_length(workspaces); i++)
                     retention(db, val(json_object_array_get_idx(workspaces, i), "id"));
                 json_object_put(workspaces);
+            }
+            if (tick++ % 15 == 0 && run_sql(db, "BEGIN IMMEDIATE", "")) {
                 run_sql(db, "UPDATE users SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
                     "WHERE status_until<=unixepoch()", "");
                 run_sql(db, "UPDATE workspace_profiles SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
