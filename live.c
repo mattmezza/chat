@@ -20,9 +20,45 @@ typedef struct live_peer {
     Id main_count, main_user, thread_count, thread_user, typing_channel, typing_thread;
     bool typing_allowed;
     Id channel, workspace_version, user_version, data_version, expires, meeting_cursor, meeting_revision;
-    char cursor[17];
+    char cursor[17], role[8];
     bool denied;
+    /* The user's own state, reloaded by refresh() only when the user's version, the watched
+     * channel or the workspace's channel access rules (Space.access) change. */
+    WorkspaceUpdate update;
+    struct { Id channel, last_id, manager; } *joined;
+    size_t joined_count, joined_capacity;
+    uint64_t access;
+    Id refreshes;
 } LivePeer;
+
+/* Channel rows every member of a workspace shares at one live_workspace_versions value. */
+typedef struct {
+    Id id, revision;
+    uint64_t stamp;
+    bool archived;
+    char room[65];
+} SpaceChannel;
+
+typedef struct {
+    Id workspace, version, profile, minutes;
+    uint64_t access;
+    SpaceChannel *channels;
+    size_t count;
+} Space;
+
+typedef struct {
+    Id workspace, channel, thread, user;
+} Typist;
+
+/* State of the database worker between ticks. */
+typedef struct {
+    sqlite3 *db;
+    sqlite3_stmt *versions;
+    Space *spaces;
+    size_t space_count, space_capacity;
+    Typist *typists;
+    size_t typist_capacity;
+} Worker;
 
 struct live_updates {
     const app_state *app;
@@ -45,25 +81,34 @@ static void send_frame(bare_ws *socket, bare_str frame)
         (void)bare_ws_close(socket, 1013);
 }
 
-static void socket_open(bare_ws *socket, void *context)
+static LivePeer *peer_new(Id workspace, Id user, const char *session, const char *meeting)
 {
-    LiveSocket *client=context;
     LivePeer *peer=calloc(1,sizeof(*peer));
     if (!peer || pthread_mutex_init(&peer->mailbox,NULL)) {
         free(peer);
-        (void)bare_ws_close(socket,1013);
-        return;
+        return NULL;
     }
-    peer->workspace=client->workspace;
-    peer->user=client->user;
-    memcpy(peer->session,client->session,sizeof(peer->session));
-    memcpy(peer->meeting,client->meeting,sizeof(peer->meeting));
+    peer->workspace=workspace;
+    peer->user=user;
+    snprintf(peer->session,sizeof(peer->session),"%s",session);
+    snprintf(peer->meeting,sizeof(peer->meeting),"%s",meeting);
     peer->meeting_cursor=-1;
     peer->meeting_revision=-1;
     peer->channel=-1;
     atomic_init(&peer->watch,-1);
     atomic_init(&peer->thread,0);
     atomic_init(&peer->closed,false);
+    return peer;
+}
+
+static void socket_open(bare_ws *socket, void *context)
+{
+    LiveSocket *client=context;
+    LivePeer *peer=peer_new(client->workspace,client->user,client->session,client->meeting);
+    if (!peer) {
+        (void)bare_ws_close(socket,1013);
+        return;
+    }
     client->peer=peer;
     peer->next=atomic_load(&client->live->pending);
     while (!atomic_compare_exchange_weak(&client->live->pending,&peer->next,peer)) {}
@@ -182,39 +227,128 @@ static void publish(LivePeer *peer, const char *frame)
     pthread_mutex_unlock(&peer->mailbox);
 }
 
-static bool snapshot(sqlite3 *db, LivePeer *peer, Id channel, Id now)
+static bool grow(void **items, size_t *capacity, size_t count, size_t size)
+{
+    if (count<*capacity) return true;
+    size_t next=*capacity ? *capacity*2 : 32;
+    void *larger=realloc(*items,next*size);
+    if (!larger) return false;
+    *items=larger;
+    *capacity=next;
+    return true;
+}
+
+/* ponytail: loads every channel of the workspace once per version, DMs included; restrict it
+ * to channels joined by connected peers if workspaces reach hundreds of thousands of DMs. */
+static Space *load_space(Worker *w, Id workspace, Id version)
+{
+    Space *space=NULL;
+    for (size_t i=0;i<w->space_count && !space;i++)
+        if (w->spaces[i].workspace==workspace) space=&w->spaces[i];
+    if (space && space->version==version) return space;
+    sqlite3_stmt *s=sql(w->db,"SELECT c.id,c.revision,c.kind,c.name,c.topic,c.archived IS NOT NULL,c.members_only,"
+        "coalesce(r.id,'') FROM channels c LEFT JOIN rooms r ON r.channel_id=c.id AND r.ended IS NULL AND r.ready=1 "
+        "WHERE c.workspace_id=? ORDER BY c.id","i",workspace);
+    SpaceChannel *rows=NULL;
+    size_t count=0, capacity=0;
+    uint64_t access=0;
+    int status=s ? SQLITE_ROW : SQLITE_ERROR;
+    while (s && (status=sqlite3_step(s))==SQLITE_ROW) {
+        if (!grow((void **)&rows,&capacity,count,sizeof(*rows))) break;
+        SpaceChannel *row=&rows[count++];
+        row->id=sqlite3_column_int64(s,0);
+        row->revision=sqlite3_column_int64(s,1);
+        row->archived=sqlite3_column_int(s,5);
+        row->stamp=channel_stamp(row->id,row->revision,col(s,2),col(s,3),col(s,4));
+        snprintf(row->room,sizeof(row->room),"%s",col(s,7));
+        /* What decides a user's access, joined list and activity, not revisions or names. */
+        access=joined_stamp(access,channel_stamp(row->id,row->archived*2+sqlite3_column_int(s,6),col(s,2),"",""),0,0);
+    }
+    sqlite3_finalize(s);
+    if (status!=SQLITE_DONE || (!space && !grow((void **)&w->spaces,&w->space_capacity,w->space_count,sizeof(*space)))) {
+        free(rows);
+        return NULL;
+    }
+    if (!space) space=&w->spaces[w->space_count++];
+    else free(space->channels);
+    *space=(Space){.workspace=workspace,.version=version,.access=access,.channels=rows,.count=count,
+        .profile=number(w->db,"SELECT version FROM workspace_profile_versions WHERE workspace_id=?","i",workspace),
+        .minutes=number(w->db,"SELECT message_edit_minutes FROM workspaces WHERE id=?","i",workspace)};
+    return space;
+}
+
+static int by_id(const void *key, const void *row)
+{
+    Id id=*(const Id *)key, other=((const SpaceChannel *)row)->id;
+    return id<other ? -1 : id>other;
+}
+
+/* Reloads everything that belongs to this user, starting with the session itself. */
+static bool refresh(sqlite3 *db, LivePeer *peer, const Space *space, Id channel, Id now)
 {
     sqlite3_stmt *session=sql(db,
         "SELECT s.expires,m.role FROM sessions s LEFT JOIN members m ON m.workspace_id=? AND m.user_id=s.user_id "
         "WHERE s.token=? AND s.user_id=? AND s.expires>?",
         "isii",peer->workspace,peer->session,peer->user,now);
     int found=session ? sqlite3_step(session) : SQLITE_ERROR;
-    bool published=false;
+    bool done=false;
     if (found==SQLITE_DONE || (found==SQLITE_ROW && !*col(session,1))) {
         publish(peer,found==SQLITE_DONE ? "{\"access\":401}" : "{\"access\":403}");
         peer->denied=true;
-        published=true;
+        done=true;
     } else if (found==SQLITE_ROW) {
-        const Actor actor={.id=peer->user};
-        const Context c={.db=db,.actor=&actor,.workspace=peer->workspace,.role=col(session,1)};
-        Json *update=workspace_update(&c,channel);
-        if (update) {
-            const char *cursor=str(update,"cursor");
-            if (peer->channel!=channel || strcmp(peer->cursor,cursor)) {
-                publish(peer,json_object_to_json_string_ext(update,JSON_C_TO_STRING_PLAIN));
-                snprintf(peer->cursor,sizeof(peer->cursor),"%s",cursor);
-            }
-            peer->typing_allowed=flag(update,"channel_available") && number(db,
+        snprintf(peer->role,sizeof(peer->role),"%s",col(session,1));
+        sqlite3_stmt *s=joined_channels(db,peer->user,peer->workspace);
+        size_t count=0;
+        int status=s ? SQLITE_ROW : SQLITE_ERROR;
+        while (s && (status=sqlite3_step(s))==SQLITE_ROW) {
+            if (!grow((void **)&peer->joined,&peer->joined_capacity,count,sizeof(*peer->joined))) break;
+            peer->joined[count].channel=sqlite3_column_int64(s,0);
+            peer->joined[count].last_id=sqlite3_column_int64(s,1);
+            peer->joined[count++].manager=sqlite3_column_int64(s,2);
+        }
+        sqlite3_finalize(s);
+        if (status==SQLITE_DONE) {
+            const Actor actor={.id=peer->user};
+            const Context c={.db=db,.actor=&actor,.workspace=peer->workspace,.role=peer->role};
+            peer->joined_count=count;
+            peer->update.channel=channel;
+            workspace_personal(&c,&peer->update);
+            peer->typing_allowed=peer->update.available && number(db,
                 "SELECT 1 FROM channel_members cm JOIN channels c ON c.id=cm.channel_id "
                 "WHERE cm.channel_id=? AND cm.user_id=? AND c.archived IS NULL","ii",channel,peer->user);
             peer->expires=sqlite3_column_int64(session,0);
-            peer->channel=channel;
-            json_object_put(update);
-            published=true;
+            peer->access=space->access;
+            peer->refreshes++;
+            done=true;
         }
     }
     sqlite3_finalize(session);
-    return published;
+    return done;
+}
+
+/* Folds the shared channel stamps into the user's update in memory and publishes it if it moved. */
+static void compose(LivePeer *peer, const Space *space, Id channel)
+{
+    WorkspaceUpdate *u=&peer->update;
+    uint64_t stamp=sidebar_stamp(peer->role,space->profile,space->minutes);
+    for (size_t i=0,at=0;i<peer->joined_count;i++) {
+        while (at<space->count && space->channels[at].id<peer->joined[i].channel) at++;
+        if (at<space->count && space->channels[at].id==peer->joined[i].channel && !space->channels[at].archived)
+            stamp=joined_stamp(stamp,space->channels[at].stamp,peer->joined[i].last_id,peer->joined[i].manager);
+    }
+    snprintf(u->workspace,sizeof(u->workspace),"%016llx",(unsigned long long)stamp);
+    const SpaceChannel *row=u->available ? bsearch(&channel,space->channels,space->count,sizeof(*row),by_id) : NULL;
+    u->revision=row ? row->revision : 0;
+    snprintf(u->room,sizeof(u->room),"%s",row ? row->room : "");
+    workspace_cursor(u);
+    if (peer->channel!=channel || strcmp(peer->cursor,u->cursor)) {
+        Json *frame=workspace_json(u);
+        publish(peer,json_object_to_json_string_ext(frame,JSON_C_TO_STRING_PLAIN));
+        json_object_put(frame);
+        memcpy(peer->cursor,u->cursor,sizeof(peer->cursor));
+    }
+    peer->channel=channel;
 }
 
 static void advance_meeting(sqlite3 *db, LivePeer *peer, Id now)
@@ -246,12 +380,15 @@ static void advance_meeting(sqlite3 *db, LivePeer *peer, Id now)
     sqlite3_finalize(stmt);
 }
 
-static void advance(sqlite3_stmt *versions, LivePeer *peer, Id now, Id current)
+/* A peer whose versions did not move costs nothing; a workspace write costs one shared
+ * channel load per workspace and an in-memory fold per peer; only a user's own writes,
+ * a channel switch or a change to channel access rules run that user's queries again. */
+static void advance(Worker *w, LivePeer *peer, Id now, Id current)
 {
     if (peer->denied) return;
     if (*peer->meeting) {
         if (current!=peer->data_version || now>=peer->expires) {
-            advance_meeting(sqlite3_db_handle(versions),peer,now);
+            advance_meeting(w->db,peer,now);
             peer->data_version=current;
         }
         return;
@@ -259,19 +396,22 @@ static void advance(sqlite3_stmt *versions, LivePeer *peer, Id now, Id current)
     Id channel=atomic_load(&peer->watch);
     if (channel<0 || (channel==peer->channel && current && current==peer->data_version && now<peer->expires))
         return;
-    sqlite3_bind_int64(versions,1,peer->workspace);
-    sqlite3_bind_int64(versions,2,peer->user);
-    if (sqlite3_step(versions)==SQLITE_ROW) {
-        Id workspace=sqlite3_column_int64(versions,0), user=sqlite3_column_int64(versions,1);
-        bool dirty=channel!=peer->channel || now>=peer->expires ||
-            workspace!=peer->workspace_version || user!=peer->user_version;
-        if (!dirty || snapshot(sqlite3_db_handle(versions),peer,channel,now)) {
-            peer->workspace_version=workspace;
-            peer->user_version=user;
-            peer->data_version=current;
-        }
+    sqlite3_bind_int64(w->versions,1,peer->workspace);
+    sqlite3_bind_int64(w->versions,2,peer->user);
+    bool found=sqlite3_step(w->versions)==SQLITE_ROW;
+    Id workspace=found ? sqlite3_column_int64(w->versions,0) : 0, user=found ? sqlite3_column_int64(w->versions,1) : 0;
+    sqlite3_reset(w->versions);
+    if (!found) return;
+    bool personal=channel!=peer->channel || now>=peer->expires || user!=peer->user_version;
+    if (personal || workspace!=peer->workspace_version) {
+        Space *space=load_space(w,peer->workspace,workspace);
+        if (!space) return;
+        if ((personal || space->access!=peer->access) && !refresh(w->db,peer,space,channel,now)) return;
+        if (!peer->denied) compose(peer,space,channel);
     }
-    sqlite3_reset(versions);
+    peer->workspace_version=workspace;
+    peer->user_version=user;
+    peer->data_version=current;
 }
 
 static void purge(LivePeer **head, bool all)
@@ -281,6 +421,7 @@ static void purge(LivePeer **head, bool all)
         if (all || atomic_load(&peer->closed)) {
             *link=peer->next;
             pthread_mutex_destroy(&peer->mailbox);
+            free(peer->joined);
             free(peer);
         } else link=&peer->next;
     }
@@ -296,10 +437,6 @@ static void accept_peers(LiveUpdates *live, LivePeer **head)
         pending=next;
     }
 }
-
-typedef struct {
-    Id workspace, channel, thread, user;
-} Typist;
 
 static int typing_order(const void *right,const void *left)
 {
@@ -406,40 +543,51 @@ static void send_typing(sqlite3 *db,LivePeer *peers,Typist **storage,size_t *cap
     }
 }
 
+static void live_tick(Worker *w, LivePeer *peers, Id now)
+{
+    if (!w->versions && !(w->versions=sql(w->db,"SELECT coalesce((SELECT version FROM live_workspace_versions WHERE id=?),0),"
+            "coalesce((SELECT version FROM live_user_versions WHERE id=?),0)","ii",(Id)0,(Id)0)))
+        return;
+    Id current=number(w->db,"PRAGMA data_version","");
+    for (LivePeer *peer=peers;peer;peer=peer->next)
+        advance(w,peer,now,current);
+    send_typing(w->db,peers,&w->typists,&w->typist_capacity,now);
+    /* ponytail: linear scans, fine for the handful of workspaces one instance serves. */
+    for (size_t i=0;i<w->space_count;) {
+        bool used=false;
+        for (LivePeer *peer=peers;peer && !used;peer=peer->next) used=peer->workspace==w->spaces[i].workspace;
+        if (used) i++;
+        else {
+            free(w->spaces[i].channels);
+            w->spaces[i]=w->spaces[--w->space_count];
+        }
+    }
+}
+
+static void worker_close(Worker *w)
+{
+    for (size_t i=0;i<w->space_count;i++) free(w->spaces[i].channels);
+    free(w->spaces);
+    free(w->typists);
+    sqlite3_finalize(w->versions);
+    chat_close(w->db);
+}
+
 static void *live_worker(void *context)
 {
     LiveUpdates *live=context;
-    sqlite3 *db=NULL;
-    sqlite3_stmt *versions=NULL;
+    Worker w={0};
     LivePeer *peers=NULL;
-    Typist *typists=NULL;
-    size_t capacity=0;
     while (!atomic_load(&live->stopping)) {
         accept_peers(live,&peers);
         purge(&peers,false);
-        if (peers && !versions) {
-            db=chat_db(live->app);
-            versions=sql(db,"SELECT coalesce((SELECT version FROM live_workspace_versions WHERE id=?),0),"
-                "coalesce((SELECT version FROM live_user_versions WHERE id=?),0)","ii",(Id)0,(Id)0);
-            if (!versions) {
-                chat_close(db);
-                db=NULL;
-            } else sqlite3_busy_timeout(db,50);
-        }
-        if (peers && versions) {
-            Id current=number(db,"PRAGMA data_version","");
-            Id now=time(NULL);
-            for (LivePeer *peer=peers;peer;peer=peer->next)
-                advance(versions,peer,now,current);
-            send_typing(db,peers,&typists,&capacity,now);
-        }
+        if (peers && !w.db && (w.db=chat_db(live->app))) sqlite3_busy_timeout(w.db,50);
+        if (peers && w.db) live_tick(&w,peers,time(NULL));
         nanosleep(&(struct timespec){.tv_nsec=200000000},NULL);
     }
     accept_peers(live,&peers);
     purge(&peers,true);
-    free(typists);
-    sqlite3_finalize(versions);
-    chat_close(db);
+    worker_close(&w);
     return NULL;
 }
 

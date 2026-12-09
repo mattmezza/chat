@@ -120,7 +120,20 @@ void chat_jobs(const app_state *);
 bool live_start(app_state *);
 void live_stop(app_state *);
 bare_response *live_connect(bare_request *);
-Json *workspace_update(const Context *, Id channel);
+/* One live or /changes update; workspace is the sidebar stamp /state reports as sync_stamp. */
+typedef struct {
+    char workspace[17], counts[17], cursor[17], room[65];
+    Id channel, revision, unread, activity;
+    uint64_t scheduled;
+    bool available;
+} WorkspaceUpdate;
+uint64_t channel_stamp(Id, Id, const char *, const char *, const char *);
+uint64_t sidebar_stamp(const char *, Id, Id);
+uint64_t joined_stamp(uint64_t, uint64_t, Id, Id);
+sqlite3_stmt *joined_channels(sqlite3 *, Id user, Id workspace);
+void workspace_personal(const Context *, WorkspaceUpdate *);
+void workspace_cursor(WorkspaceUpdate *);
+Json *workspace_json(const WorkspaceUpdate *);
 const char *mention_end(const char *, const char **);
 bool resolve_mentions(sqlite3 *, Id, Id, const char *, Buffer *);
 void mention_text_preview(Json *,const char *,const Context *,bool);

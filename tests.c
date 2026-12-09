@@ -6,9 +6,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-/* ponytail: include the sources to reach their static parsers; app-test links without these objects. */
+/* ponytail: include the sources to reach their statics; app-test links without these objects. */
 #include "chat.c"
 #include "links.c"
+#include "live.c"
 
 static double cpu_ms(void)
 {
@@ -62,6 +63,58 @@ static void untrusted_text(void)
 static bool contains(bare_str body, const char *needle)
 {
     return body.data && memmem(body.data, body.len, needle, strlen(needle)) != NULL;
+}
+
+/* A write runs a peer's own queries again only when that user's version moved, and publishes
+ * the same frame /changes returns. A revoked session still closes the live channel. */
+static void live_scope(const app_state *state)
+{
+    sqlite3 *db = chat_db(state), *writer = chat_db(state);
+    assert(sqlite3_exec(writer,
+        "INSERT INTO organizations VALUES(2,'Elsewhere');"
+        "INSERT INTO workspaces(id,org_id,name,slug) VALUES(2,2,'Elsewhere','elsewhere');"
+        "INSERT INTO members(workspace_id,user_id,role,seen) VALUES(2,6,'member',0);"
+        "INSERT INTO channels(id,workspace_id,name,topic,kind,created_by) VALUES(90,2,'lobby','','public',6);"
+        "INSERT INTO channel_members VALUES(90,6,0);"
+        "INSERT INTO sessions VALUES('live-1',1,'x',unixepoch()+60),('live-5',5,'x',unixepoch()+60),"
+        "('live-6',6,'x',unixepoch()+60);", NULL, NULL, NULL) == SQLITE_OK);
+    /* User 1 watches channel 1; user 5 is in workspace 1 but not channel 1; user 6 is elsewhere. */
+    LivePeer *one = peer_new(1, 1, "live-1", ""), *five = peer_new(1, 5, "live-5", ""),
+             *six = peer_new(2, 6, "live-6", "");
+    assert(one && five && six);
+    atomic_store(&one->watch, 1);
+    atomic_store(&five->watch, 2);
+    atomic_store(&six->watch, 90);
+    one->next = five;
+    five->next = six;
+    Worker w = {.db = db};
+    live_tick(&w, one, time(NULL));
+    for (LivePeer *p = one; p; p = p->next) {
+        assert(p->refreshes == 1 && strstr(p->frame, "\"cursor\""));
+        p->frame[0] = 0;
+    }
+
+    assert(run_sql(writer, "INSERT INTO messages(channel_id,user_id,body) VALUES(1,2,'Live scope')", ""));
+    live_tick(&w, one, time(NULL));
+    assert(one->refreshes == 1 && five->refreshes == 1 && six->refreshes == 1);
+    assert(!five->frame[0] && !six->frame[0]);
+    const Actor actor = {.id = 1};
+    const Context c = {.db = writer, .actor = &actor, .workspace = 1, .role = "owner"};
+    Json *expected = workspace_update(&c, 1);
+    assert(expected && !strcmp(one->frame, json_object_to_json_string_ext(expected, JSON_C_TO_STRING_PLAIN)));
+    json_object_put(expected);
+
+    assert(run_sql(writer, "INSERT INTO channel_reads VALUES(2,5,5)", ""));
+    live_tick(&w, one, time(NULL));
+    assert(one->refreshes == 1 && five->refreshes == 2 && six->refreshes == 1);
+
+    assert(run_sql(writer, "DELETE FROM sessions WHERE token='live-1'", ""));
+    live_tick(&w, one, time(NULL));
+    assert(one->denied && !strcmp(one->frame, "{\"access\":401}") && six->refreshes == 1);
+
+    purge(&one, true);
+    chat_close(writer);
+    worker_close(&w);
 }
 
 int main(void)
@@ -133,6 +186,7 @@ int main(void)
     assert(bare_test_request(&app, &input, &out) == BARE_OK && out.code == 403);
     bare_test_response_destroy(&out);
 #endif
+    live_scope(&state);
     assert(bare_db_close(state.db) == BARE_OK);
     unlink(path);
     return 0;

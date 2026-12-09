@@ -372,73 +372,110 @@ static Id profile_version(const Context *c)
     return number(c->db,"SELECT version FROM workspace_profile_versions WHERE workspace_id=?","i",c->workspace);
 }
 
+/* The sidebar stamp folds each joined channel's own stamp, so the live worker computes
+ * channel stamps once per workspace version and folds them per user without SQL. */
+uint64_t channel_stamp(Id id, Id revision, const char *kind, const char *name, const char *topic)
+{
+    uint64_t stamp=change_number(change_number(UINT64_C(14695981039346656037),id),revision);
+    return change_text(change_text(change_text(stamp,kind),name),topic);
+}
+
+uint64_t sidebar_stamp(const char *role, Id profile, Id minutes)
+{
+    return change_number(change_number(change_text(UINT64_C(14695981039346656037),role),profile),minutes);
+}
+
+uint64_t joined_stamp(uint64_t stamp, uint64_t channel, Id last_id, Id manager)
+{
+    return change_number(change_number(change_number(stamp,(Id)channel),last_id),manager);
+}
+
+/* id, last read, manager, revision, kind, name, topic of the user's visible joined channels. */
+sqlite3_stmt *joined_channels(sqlite3 *db, Id user, Id workspace)
+{
+    return sql(db,"SELECT c.id,cr.last_id,cm.manager,c.revision,c.kind,c.name,c.topic FROM channel_members cm "
+        "JOIN channels c ON c.id=cm.channel_id LEFT JOIN hidden_dms h ON h.channel_id=c.id AND h.user_id=?1 "
+        "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?1 "
+        "WHERE cm.user_id=?1 AND c.workspace_id=?2 AND c.archived IS NULL AND h.user_id IS NULL ORDER BY cm.channel_id",
+        "ii",user,workspace);
+}
+
 static bool workspace_stamp(const Context *c, char out[17])
 {
-    sqlite3_stmt *s=sql(c->db,
-        "SELECT c.id,c.revision,cr.last_id,cm.user_id,cm.manager,c.kind,c.name,c.topic "
-        "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
-        "LEFT JOIN hidden_dms h ON h.channel_id=c.id AND h.user_id=?1 "
-        "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?1 "
-        "WHERE c.workspace_id=?2 AND c.archived IS NULL AND h.user_id IS NULL AND cm.user_id IS NOT NULL ORDER BY c.id",
-        "ii",c->actor->id,c->workspace);
+    sqlite3_stmt *s=joined_channels(c->db,c->actor->id,c->workspace);
     if (!s) return false;
-    uint64_t stamp=change_text(UINT64_C(14695981039346656037),c->role);
-    stamp=change_number(stamp,profile_version(c));
-    stamp=change_number(stamp,number(c->db,"SELECT message_edit_minutes FROM workspaces WHERE id=?","i",c->workspace));
+    uint64_t stamp=sidebar_stamp(c->role,profile_version(c),
+        number(c->db,"SELECT message_edit_minutes FROM workspaces WHERE id=?","i",c->workspace));
     int status;
-    while ((status=sqlite3_step(s))==SQLITE_ROW) {
-        for (int i=0;i<5;i++) stamp=change_number(stamp,sqlite3_column_int64(s,i));
-        for (int i=5;i<8;i++) stamp=change_text(stamp,col(s,i));
-    }
+    while ((status=sqlite3_step(s))==SQLITE_ROW)
+        stamp=joined_stamp(stamp,channel_stamp(sqlite3_column_int64(s,0),sqlite3_column_int64(s,3),
+            col(s,4),col(s,5),col(s,6)),sqlite3_column_int64(s,1),sqlite3_column_int64(s,2));
     sqlite3_finalize(s);
     snprintf(out,17,"%016llx",(unsigned long long)stamp);
     return status==SQLITE_DONE;
 }
 
-Json *workspace_update(const Context *c, Id channel)
+/* The user's own part of an update: access to and scheduled messages in u->channel, and activity. */
+void workspace_personal(const Context *c, WorkspaceUpdate *u)
 {
-    char workspace[17];
-    if (!workspace_stamp(c,workspace)) return NULL;
-    Id scope=0, revision=0;
-    char room[65]="";
-    uint64_t scheduled=0;
-    bool available=channel && channel_access(c->db,channel,c->actor->id,&scope,NULL) && scope==c->workspace;
-    if (available) {
-        revision=number(c->db,"SELECT revision FROM channels WHERE id=?","i",channel);
-        sqlite3_stmt *active=sql(c->db,"SELECT id FROM rooms WHERE channel_id=? AND ended IS NULL AND ready=1","i",channel);
-        if (active && sqlite3_step(active)==SQLITE_ROW) snprintf(room,sizeof(room),"%s",col(active,0));
-        sqlite3_finalize(active);
-        sqlite3_stmt *s=sql(c->db,"SELECT id,generation,state FROM scheduled_messages "
-            "WHERE user_id=? AND channel_id=? AND state<>'sent' ORDER BY id","ii",c->actor->id,channel);
-        if (s) {
-            while (sqlite3_step(s)==SQLITE_ROW) {
-                scheduled=change_number(scheduled,sqlite3_column_int64(s,0));
-                scheduled=change_number(scheduled,sqlite3_column_int64(s,1));
-                scheduled=change_text(scheduled,col(s,2));
-            }
-        }
-        sqlite3_finalize(s);
+    Id scope=0;
+    u->available=u->channel && channel_access(c->db,u->channel,c->actor->id,&scope,NULL) && scope==c->workspace;
+    u->scheduled=0;
+    sqlite3_stmt *s=u->available ? sql(c->db,"SELECT id,generation,state FROM scheduled_messages "
+        "WHERE user_id=? AND channel_id=? AND state<>'sent' ORDER BY id","ii",c->actor->id,u->channel) : NULL;
+    while (s && sqlite3_step(s)==SQLITE_ROW) {
+        u->scheduled=change_number(u->scheduled,sqlite3_column_int64(s,0));
+        u->scheduled=change_number(u->scheduled,sqlite3_column_int64(s,1));
+        u->scheduled=change_text(u->scheduled,col(s,2));
     }
+    sqlite3_finalize(s);
+    Json *counts=json_object_new_object();
+    u->unread=activity_counts(c,counts,false);
+    snprintf(u->counts,sizeof(u->counts),"%s",str(counts,"activity_counts_version"));
+    json_object_put(counts);
+    u->activity=activity_latest(c->db,c->actor->id);
+}
+
+void workspace_cursor(WorkspaceUpdate *u)
+{
+    uint64_t stamp=change_text(change_text(u->scheduled,u->workspace),u->room);
+    stamp=change_number(change_number(change_number(change_number(stamp,u->channel),u->revision),u->unread),u->available);
+    stamp=change_number(stamp,u->activity);
+    stamp=change_text(stamp,u->counts);
+    snprintf(u->cursor,sizeof(u->cursor),"%016llx",(unsigned long long)stamp);
+}
+
+Json *workspace_json(const WorkspaceUpdate *u)
+{
+    char schedule[17];
+    snprintf(schedule,sizeof(schedule),"%016llx",(unsigned long long)u->scheduled);
     Json *out=json_object_new_object();
-    Id unread=activity_counts(c,out,false);
-    Id activity=activity_latest(c->db,c->actor->id);
-    char schedule[17], cursor[17];
-    snprintf(schedule,sizeof(schedule),"%016llx",(unsigned long long)scheduled);
-    uint64_t stamp=change_text(change_text(scheduled,workspace),room);
-    stamp=change_number(change_number(change_number(change_number(stamp,channel),revision),unread),available);
-    stamp=change_number(stamp,activity);
-    stamp=change_text(stamp,str(out,"activity_counts_version"));
-    snprintf(cursor,sizeof(cursor),"%016llx",(unsigned long long)stamp);
-    add_text(out,"cursor",cursor);
-    add_text(out,"workspace",workspace);
-    add_int(out,"channel",channel);
-    add(out,"channel_available",json_object_new_boolean(available));
-    add_int(out,"channel_revision",revision);
-    add_text(out,"room",room);
+    add_text(out,"activity_counts_version",u->counts);
+    add_text(out,"cursor",u->cursor);
+    add_text(out,"workspace",u->workspace);
+    add_int(out,"channel",u->channel);
+    add(out,"channel_available",json_object_new_boolean(u->available));
+    add_int(out,"channel_revision",u->revision);
+    add_text(out,"room",u->room);
     add_text(out,"scheduled",schedule);
-    add_int(out,"unread",unread);
-    add_int(out,"activity",activity);
+    add_int(out,"unread",u->unread);
+    add_int(out,"activity",u->activity);
     return out;
+}
+
+static Json *workspace_update(const Context *c, Id channel)
+{
+    WorkspaceUpdate u={.channel=channel};
+    if (!workspace_stamp(c,u.workspace)) return NULL;
+    workspace_personal(c,&u);
+    if (u.available) {
+        u.revision=number(c->db,"SELECT revision FROM channels WHERE id=?","i",channel);
+        sqlite3_stmt *active=sql(c->db,"SELECT id FROM rooms WHERE channel_id=? AND ended IS NULL AND ready=1","i",channel);
+        if (active && sqlite3_step(active)==SQLITE_ROW) snprintf(u.room,sizeof(u.room),"%s",col(active,0));
+        sqlite3_finalize(active);
+    }
+    workspace_cursor(&u);
+    return workspace_json(&u);
 }
 
 bare_response *workspace_changes(bare_request *r)

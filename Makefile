@@ -107,7 +107,7 @@ $(BUILD)/supersimplechat: $(BUILD)/main.o $(OBJECTS) $(BARE_LIB)
 $(BUILD)/app: $(BUILD)/supersimplechat
 	ln -sfn supersimplechat $@
 
-$(BUILD)/app-test: $(BUILD)/tests.o $(filter-out $(BUILD)/chat.o $(BUILD)/links.o,$(OBJECTS)) $(BARE_LIB)
+$(BUILD)/app-test: $(BUILD)/tests.o $(filter-out $(BUILD)/chat.o $(BUILD)/links.o $(BUILD)/live.o,$(OBJECTS)) $(BARE_LIB)
 	$(CC) $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 check: $(BUILD)/app
