@@ -131,6 +131,7 @@ def test_remote_storage(env, endpoint, curl, ws, channel, chat, user, local, rem
             assert len(file_id) == 32 and blob != file_id
             assert subprocess.check_output(curl + [endpoint + "/" + blob]) == data
             assert owner.call(f"/files/{file_id}", headers={"Range":"bytes=3-11"}, code=206) == data[3:12]
+            owner.call(f"/files/{file_id}", headers={"If-None-Match":f'"{blob}"'}, code=304)
             Client(base).call(f"/files/{file_id}", code=401)
         with zipfile.ZipFile(io.BytesIO(owner.call(f"/w/{ws}/export"))) as export:
             assert export.read(f"attachments/{files[0][0]}") == local

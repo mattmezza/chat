@@ -8,22 +8,11 @@ chat.example.com {
     # Slack-compatible hook URLs carry their secret in the path.
     @hook_secrets path /hooks/slack/* /hooks/slash/*
     log_skip @hook_secrets
-    @integration_client {
-        method POST
-        path /api/* /hooks/*
-        header !Origin
-        header !Cookie
-    }
-    handle @integration_client {
-        reverse_proxy 127.0.0.1:8080 {
-            header_up Origin https://chat.example.com
-        }
-    }
     reverse_proxy 127.0.0.1:8080
 }
 ```
 
-Only add the machine-client Origin rule on endpoints that require an independent bot or webhook credential. The rule above doesn’t change requests containing a browser Origin or session cookie. `encode` compresses pages, styles and scripts. If you enable access logs, keep `log_skip`, because Slack-compatible hook URLs carry their token in the path. On nginx, turn on `gzip` for `text/css`, `application/javascript` and `application/json`, and set `access_log off` for `/hooks/slack/` and `/hooks/slash/`.
+Bots and webhooks need no proxy rule: their routes accept requests without an Origin or cookie and check the integration token. `encode` compresses pages, styles and scripts. If you enable access logs, keep `log_skip`, because Slack-compatible hook URLs carry their token in the path. On nginx, turn on `gzip` for `text/css`, `application/javascript` and `application/json`, set `access_log off` for `/hooks/slack/` and `/hooks/slash/`, and send `proxy_set_header X-Forwarded-For $remote_addr;`.
 
 | Setting | Purpose |
 | --- | --- |
@@ -31,6 +20,7 @@ Only add the machine-client Origin rule on endpoints that require an independent
 | `BARE_HOST` | Public hostname, such as `chat.example.com`. |
 | `BARE_ORIGIN` | Exact public origin, such as `https://chat.example.com`. |
 | `BARE_STANDALONE` | Set to `1` for a public origin or when publishing a container port. |
+| `SSC_TRUSTED_PROXIES` | Comma-separated proxy addresses whose `X-Forwarded-For` gives the visitor's address for sign-in limits. Defaults to `127.0.0.1,::1`. List the proxy's numeric address when it runs on another host or container. Without it, attempts through that proxy are limited per account only. |
 | `BARE_DB` | Writable SQLite path, such as `/var/lib/supersimplechat/supersimplechat.db`. Keep SQLite and its sidecars on local storage. |
 | `SSC_UPLOAD_DIR` | Private writable transfer directory. S3-only mode requires tmpfs and defaults to `/dev/shm/supersimplechat-<uid>`. |
 | `SSC_UPLOAD_MAX_BYTES` | Defaults to 32 MiB (`33554432`). Allowed range is `1` to `67100672` bytes. Allow another 8 KiB in the proxy for the multipart envelope. |

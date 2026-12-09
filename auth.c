@@ -276,9 +276,8 @@ bare_response *home(bare_request *r)
     const char *screen = param(r, "screen"), *selection = param(r, "selection");
     if (*key && !workspace_route_exists(screen, selection)) return problem(r, 404, "Page unavailable.");
 #endif
-    bare_status access = chat_authorize(r, BARE_SESSION);
-    if (access != BARE_OK) {
-        if (access != BARE_UNAUTHENTICATED) return problem(r, 503, "Super Simple Chat is temporarily unavailable.");
+    /* An optional-session route: bare ran chat_authorize and continues without an actor when signed out. */
+    if (!bare_request_actor(r)) {
 #ifdef APP_HTML
         if (*key && !strcmp(screen,"preferences") && bare_htmx_fragment(r))
             return problem(r,401,"Please sign in.");
@@ -593,10 +592,10 @@ static bool onboarding(sqlite3 *db, Id user, const char *name)
 #define COUNT_ATTEMPT "INSERT INTO sign_in_limits(key,bucket) VALUES(?,unixepoch()/300) " \
     "ON CONFLICT(key,bucket) DO UPDATE SET attempts=attempts+1"
 
-/* A peer on loopback or a private network is a reverse proxy or an internal client. */
-static bool private_peer(bare_request *r)
+/* A client on loopback or a private network is an internal client or a proxy missing from CHAT_TRUSTED_PROXIES. */
+static bool private_client(bare_request *r)
 {
-    const char *peer=request_string(r,bare_request_peer(r));
+    const char *peer=request_string(r,bare_request_client_ip(r));
     unsigned char a[16];
     if (!*peer) return true;
     if (inet_pton(AF_INET,peer,a)==1)
@@ -611,11 +610,11 @@ static bool count_attempt(sqlite3 *db, bare_request *r, const char *email, const
     snprintf(normalized,sizeof(normalized),"%s:%s",scope,email);
     for (char *cursor=normalized; *cursor; ++cursor) *cursor=(char)tolower((unsigned char)*cursor);
     sha(normalized,account);
-    /* Behind a reverse proxy every request has the proxy's address, and one shared network bucket would let
-     * a single client block every sign-in. Count those attempts per account only.
-     * ponytail: per-client network buckets need the proxy's client address (bare trusted proxies). */
-    bool shared=private_peer(r);
-    snprintf(normalized,sizeof(normalized),"%s:network:%s",scope,request_string(r,bare_request_peer(r)));
+    /* Behind a trusted proxy the client address comes from X-Forwarded-For. An unlisted proxy gives every
+     * request its own address, and one shared network bucket would let a single client block every sign-in:
+     * count those attempts per account only. */
+    bool shared=private_client(r);
+    snprintf(normalized,sizeof(normalized),"%s:network:%s",scope,request_string(r,bare_request_client_ip(r)));
     sha(normalized,network);
     if (!run_sql(db,"BEGIN IMMEDIATE","")) return false;
     bool mail=!strcmp(scope,"mail");

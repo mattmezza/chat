@@ -103,17 +103,6 @@ chat.example.com {
     # Slack-compatible hook URLs carry their secret in the path.
     @hook_secrets path /hooks/slack/* /hooks/slash/*
     log_skip @hook_secrets
-    @integration_client {
-        method POST
-        path /api/* /hooks/*
-        header !Origin
-        header !Cookie
-    }
-    handle @integration_client {
-        reverse_proxy 127.0.0.1:8080 {
-            header_up Origin https://chat.example.com
-        }
-    }
     reverse_proxy 127.0.0.1:8080
 }
 ```
@@ -121,6 +110,7 @@ chat.example.com {
 | Setting | Example or purpose |
 | --- | --- |
 | `BARE_DB` | `/var/lib/supersimplechat/supersimplechat.db` |
+| `SSC_TRUSTED_PROXIES` | Proxy addresses whose `X-Forwarded-For` identifies visitors for sign-in limits. Defaults to `127.0.0.1,::1`. |
 | `SSC_WORKSPACE_KEY` | Optional startup check for a dedicated workspace database. Set it to the ten-character key in the workspace URL. |
 | `SSC_RESTORE_DRILL` | Set to `1` on a private restored instance to pause scheduled work, notification delivery, object cleanup, call reconciliation, and link fetching. |
 | `BARE_LISTEN` | `127.0.0.1:8080` |
@@ -383,7 +373,7 @@ uv run --no-project --with websockets python tests/write_benchmark.py
 
 ## Build and test
 
-On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses the [bare framework revision with Alpine CSP support](https://github.com/mattmezza/bare/tree/e19a30915ee937e39eaf66e78021f151d43d9514). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
+On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.8.0](https://github.com/mattmezza/bare/tree/4dc8e3cc3f8d9af23d02f853290bd37f3e0182f3). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
 
 ```sh
 make -j4 test

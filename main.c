@@ -103,21 +103,26 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     }
     bool drill=!strcmp(setting("CHAT_RESTORE_DRILL","0"),"1");
     if (drill) fputs("Restore drill mode is active. Background work is paused.\n",stderr);
-    pthread_t maintenance;
-    bool maintained = !drill && pthread_create(&maintenance, NULL, chat_maintenance, app->context) == 0;
-    pthread_t calls;
     const app_state *state=app->context;
-    bool call_worker=!drill && state->call_control && pthread_create(&calls,NULL,meeting_maintenance,app->context)==0;
-    pthread_t link_thread;
-    bool links=!drill && strcmp(setting("CHAT_LINK_FETCH","1"),"0") &&
-        pthread_create(&link_thread,NULL,link_worker,app->context)==0;
+    bare_worker_task tasks[6] = {
+        {"schedule", 2000, chat_schedule}, {"deliveries", 2000, chat_deliveries},
+        {"storage-gc", 2000, chat_storage_gc}, {"cleanup", 30000, chat_cleanup},
+    };
+    size_t task_count=4;
+    if (state->call_control) tasks[task_count++]=(bare_worker_task){"meetings", 2000, meeting_task};
+    if (strcmp(setting("CHAT_LINK_FETCH","1"),"0")) tasks[task_count++]=(bare_worker_task){"link-previews", 1000, link_task};
+    const bare_workers_options background = {.context = app->context, .db = state->db,
+        .handlers = chat_job_handlers, .handler_count = chat_job_handler_count, .job_threads = 2,
+        .lease_seconds = 120, .tasks = tasks, .task_count = task_count};
+    bare_workers *workers = NULL;
+    if (!drill && bare_workers_start(&background, &workers) != BARE_OK)
+        fputs("Background work is unavailable.\n", stderr);
     printf("listening %s://%s\n", options->tls_certificate ? "https" : "http", bare_server_address(server));
     fflush(stdout);
     int received;
     int wait_error = sigwait(&signals, &received);
-    if (maintained) { pthread_cancel(maintenance); pthread_join(maintenance, NULL); }
-    if (links) { pthread_cancel(link_thread); pthread_join(link_thread,NULL); }
-    if (call_worker) { pthread_cancel(calls); pthread_join(calls,NULL); }
+    /* Running handlers finish their current unit; outbound calls have their own timeouts. */
+    while (workers && bare_workers_stop(workers, 5000) == BARE_DEADLINE) {}
     do {
         status = bare_server_stop(server, 5000);
     } while (status == BARE_DEADLINE);
@@ -240,6 +245,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         .host = setting("BARE_HOST", NULL),
         .origin = state->origin,
         .exposure = !strcmp(standalone, "1") ? BARE_STANDALONE : BARE_LOOPBACK_ONLY,
+        .trusted_proxies = setting("CHAT_TRUSTED_PROXIES", "127.0.0.1,::1"),
         .tls_certificate = setting("BARE_TLS_CERT", NULL),
         .tls_private_key = setting("BARE_TLS_KEY", NULL),
         .workers = 8, .max_connections = 2048, .max_inflight = 1280, .max_websockets = 1024,
@@ -288,6 +294,9 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
 
 int main(int argc, char **argv)
 {
+    /* SQLite's memory statistics take one process-wide mutex on every allocation, which queued concurrent
+     * requests behind each other. Nothing reads them. Must precede any other SQLite call. */
+    sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
     if (!import_settings()) return 1;
     const char *default_db=access("supersimplechat.db",F_OK)!=0 && access("chat.db",F_OK)==0 ?
         "chat.db" : "supersimplechat.db";

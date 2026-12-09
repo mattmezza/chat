@@ -1479,16 +1479,24 @@ bare_response *media_read(bare_request *r)
     int fd = backend ? -1 : storage_read(bare_request_app_context(r), r, "", 0, size, sqlite3_column_blob(s, 5));
     sqlite3_finalize(s);
     chat_close(c.db);
-    if (backend)
-        fd = storage_read(bare_request_app_context(r), r, key, backend, size, NULL);
-    if (fd < 0)
-        return problem(r, 503, "Attachment storage is unavailable. Try again.");
     bool download =
         *query(r,"download") || !strcmp(mime,"application/octet-stream") ||
         (!strcmp(mime,"application/pdf") && strcmp(query(r,"preview"),"1"));
-    const bare_file_options options = {.content_type = mime, .attachment = download ? filename : NULL};
-    bare_response *out = bare_file_reply(r, fd, &options);
+    const app_state *app = bare_request_app_context(r);
+    bare_response *out;
+    if (backend == 2) {
+        /* S3 objects never change under a key: it is their ETag, and a range fetches only its window. */
+        char etag[80];
+        snprintf(etag, sizeof(etag), "\"%s\"", key);
+        out = bare_blob_reply(r, &app->s3, (bare_str){key, strlen(key)}, &(bare_blob_reply_options){
+            .size = size, .content_type = mime, .attachment = download ? filename : NULL, .etag = etag});
+    } else {
+        if (backend)
+            fd = storage_read(app, r, key, backend, size, NULL);
+        if (fd < 0)
+            return problem(r, 503, "Attachment storage is unavailable. Try again.");
+        out = bare_file_reply(r, fd, &(bare_file_options){.content_type = mime, .attachment = download ? filename : NULL});
+    }
     bare_response_header(out, "Cache-Control", "private, no-store");
-    bare_response_header(out, "X-Content-Type-Options", "nosniff");
     return out;
 }

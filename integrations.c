@@ -225,50 +225,54 @@ static void deliver(sqlite3 *db)
     json_object_put(pending);
 }
 
-void *chat_maintenance(void *app)
+/* Each kind of upkeep runs on its own worker thread: a slow webhook endpoint delays only other webhooks. */
+void chat_deliveries(void *app, const bare_worker_control *control)
 {
-    /* Cancellation is limited to the wait between batches of operations. */
-    const app_state *state = app;
-    unsigned tick = 0;
-    for (;;) {
-        pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
-        chat_jobs(state);
-        sqlite3 *db = chat_db(app);
-        if (db) {
-            deliver(db);
-            storage_collect(app, db);
-            if (tick % 15 == 0) {
-                Json *workspaces = rows(db, "SELECT id FROM workspaces WHERE retention>0", "");
-                for (size_t i = 0; i < json_object_array_length(workspaces); i++)
-                    retention(db, val(json_object_array_get_idx(workspaces, i), "id"));
-                json_object_put(workspaces);
-            }
-            if (tick++ % 15 == 0 && run_sql(db, "BEGIN IMMEDIATE", "")) {
-                run_sql(db, "UPDATE users SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
-                    "WHERE status_until<=unixepoch()", "");
-                run_sql(db, "UPDATE workspace_profiles SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
-                    "WHERE status_until<=unixepoch()", "");
-                run_sql(db,"DELETE FROM bare_jobs WHERE id IN (SELECT id FROM bare_jobs "
-                    "WHERE state IN('done','failed') AND available_at<unixepoch()-604800 LIMIT 100)","");
-                run_sql(db,"DELETE FROM scheduled_messages WHERE (state='sent' AND due<unixepoch()-604800) OR (state='failed' AND due<unixepoch()-2592000)","");
-                run_sql(db, "DELETE FROM sessions WHERE expires<unixepoch()", "");
-                run_sql(db, "DELETE FROM sign_in_limits WHERE bucket<unixepoch()/300-2", "");
-                run_sql(db, "DELETE FROM invitations WHERE expires<unixepoch()", "");
-                run_sql(db, "DELETE FROM account_tokens WHERE expires<=unixepoch()", "");
-                run_sql(db, "DELETE FROM account_mail_requests WHERE created<unixepoch()-900", "");
-                run_sql(db, "DELETE FROM slash_responses WHERE expires<unixepoch()", "");
-                Id gc=number(db,"SELECT max(link_id) FROM (SELECT link_id FROM link_gc ORDER BY link_id LIMIT 100)","");
-                if (gc && run_sql(db,"DELETE FROM link_cards WHERE id IN (SELECT link_id FROM link_gc WHERE link_id<=?) "
-                    "AND NOT EXISTS(SELECT 1 FROM message_links WHERE link_id=link_cards.id) "
-                    "AND NOT EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=link_cards.id)","i",gc))
-                    run_sql(db,"DELETE FROM link_gc WHERE link_id<=?","i",gc);
-                run_sql(db, "DELETE FROM signals WHERE created<unixepoch()-180", "");
-                run_sql(db, "COMMIT", "");
-            }
-            chat_close(db);
-        }
-        pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
-        struct timespec interval = {.tv_sec = 2};
-        nanosleep(&interval, NULL);
+    (void)control;
+    sqlite3 *db = chat_db(app);
+    if (db) deliver(db);
+    chat_close(db);
+}
+
+void chat_storage_gc(void *app, const bare_worker_control *control)
+{
+    (void)control;
+    sqlite3 *db = chat_db(app);
+    if (db) storage_collect(app, db);
+    chat_close(db);
+}
+
+void chat_cleanup(void *app, const bare_worker_control *control)
+{
+    (void)control;
+    sqlite3 *db = chat_db(app);
+    if (!db) return;
+    /* Retention commits its own batches, so it runs before the cleanup transaction. */
+    Json *workspaces = rows(db, "SELECT id FROM workspaces WHERE retention>0", "");
+    for (size_t i = 0; i < json_object_array_length(workspaces); i++)
+        retention(db, val(json_object_array_get_idx(workspaces, i), "id"));
+    json_object_put(workspaces);
+    if (run_sql(db, "BEGIN IMMEDIATE", "")) {
+        run_sql(db, "UPDATE users SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
+            "WHERE status_until<=unixepoch()", "");
+        run_sql(db, "UPDATE workspace_profiles SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
+            "WHERE status_until<=unixepoch()", "");
+        run_sql(db,"DELETE FROM bare_jobs WHERE id IN (SELECT id FROM bare_jobs "
+            "WHERE state IN('done','failed') AND available_at<unixepoch()-604800 LIMIT 100)","");
+        run_sql(db,"DELETE FROM scheduled_messages WHERE (state='sent' AND due<unixepoch()-604800) OR (state='failed' AND due<unixepoch()-2592000)","");
+        run_sql(db, "DELETE FROM sessions WHERE expires<unixepoch()", "");
+        run_sql(db, "DELETE FROM sign_in_limits WHERE bucket<unixepoch()/300-2", "");
+        run_sql(db, "DELETE FROM invitations WHERE expires<unixepoch()", "");
+        run_sql(db, "DELETE FROM account_tokens WHERE expires<=unixepoch()", "");
+        run_sql(db, "DELETE FROM account_mail_requests WHERE created<unixepoch()-900", "");
+        run_sql(db, "DELETE FROM slash_responses WHERE expires<unixepoch()", "");
+        Id gc=number(db,"SELECT max(link_id) FROM (SELECT link_id FROM link_gc ORDER BY link_id LIMIT 100)","");
+        if (gc && run_sql(db,"DELETE FROM link_cards WHERE id IN (SELECT link_id FROM link_gc WHERE link_id<=?) "
+            "AND NOT EXISTS(SELECT 1 FROM message_links WHERE link_id=link_cards.id) "
+            "AND NOT EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=link_cards.id)","i",gc))
+            run_sql(db,"DELETE FROM link_gc WHERE link_id<=?","i",gc);
+        run_sql(db, "DELETE FROM signals WHERE created<unixepoch()-180", "");
+        run_sql(db, "COMMIT", "");
     }
+    chat_close(db);
 }

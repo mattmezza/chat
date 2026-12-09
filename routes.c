@@ -4,6 +4,7 @@
 #endif
 #include "contracts.gen.h"
 #include "embedded.h"
+#include "bare_middleware.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -28,16 +29,9 @@ static bare_response *asset(bare_request *r)
         name = "manifest.webmanifest";
     if (matching(path, "/offline"))
         name = "offline.html";
-    for (size_t i = 0; i < chat_asset_count; i++) {
-        if (strcmp(name, chat_assets[i].name))
-            continue;
-        bare_response *out = bare_reply(r, 200, chat_assets[i].mime, chat_assets[i].data);
-        size_t length = strlen(name);
-        bool script = length >= 3 && !strcmp(name + length - 3, ".js");
-        bare_response_header(out, "Cache-Control", script ? "no-cache" : "public, max-age=3600");
-        bare_response_header(out, "X-Content-Type-Options", "nosniff");
-        return out;
-    }
+    /* Revalidated by content ETag: a 304 costs one round trip instead of the whole file. */
+    for (size_t i = 0; i < chat_asset_count; i++)
+        if (!strcmp(name, chat_assets[i].name)) return bare_asset_reply(r, &chat_assets[i].asset, false);
     return problem(r, 404, "Asset unavailable.");
 }
 
@@ -45,18 +39,18 @@ static bare_response *css(bare_request *r)
 {
 #ifdef BARE_DEV
     bare_str content = app_dev_css(r);
-#else
-    bare_str content = app_css;
-#endif
     return bare_reply(r, 200, "text/css; charset=utf-8", content);
+#else
+    return bare_asset_reply(r, &app_css_asset, false);
+#endif
 }
 static bare_response *htmx(bare_request *r)
 {
-    return bare_reply(r, 200, "text/javascript; charset=utf-8", app_htmx);
+    return bare_asset_reply(r, &app_htmx_asset, false);
 }
 static bare_response *alpine(bare_request *r)
 {
-    return bare_reply(r, 200, "text/javascript; charset=utf-8", app_alpine);
+    return bare_asset_reply(r, &app_alpine_asset, false);
 }
 #endif
 
@@ -84,35 +78,48 @@ static bare_response *before(bare_request *r, void *unused)
     return NULL;
 }
 
+/* Attachment previews open in a same-origin frame; every other response refuses framing. */
+static bool framed_file(bare_request *r)
+{
+    bare_str path=bare_request_path(r);
+    return path.len>7 && !memcmp(path.data,"/files/",7) && !strcmp(query(r,"preview"),"1");
+}
+
+#define CSP_HEAD "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " \
+    "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors "
+#define CSP_TAIL "; base-uri 'none'; form-action 'self'; worker-src 'self'"
+
+static bool content_policy(bare_request *r, char *buffer, size_t capacity, void *unused)
+{
+    (void)unused;
+    const char *frames=framed_file(r) ? "'self'" : "'none'";
+    bare_str host=bare_request_header(r,"Host");
+    const char *host_chars="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]";
+    const app_state *app=bare_request_app_context(r);
+    const char *call_signal=app->call_signal ? app->call_signal : "";
+    int length;
+    /* Some browsers require the WebSocket scheme explicitly even for this host. */
+    if (host.len && host.len<=261 && !memchr(host.data,0,host.len) &&
+        strspn(request_string(r,host),host_chars)==host.len)
+        length=snprintf(buffer,capacity,CSP_HEAD "%s" CSP_TAIL "; connect-src 'self' ws://%.*s wss://%.*s %s",
+                        frames,(int)host.len,host.data,(int)host.len,host.data,call_signal);
+    else length=snprintf(buffer,capacity,CSP_HEAD "%s" CSP_TAIL,frames);
+    return length>0 && (size_t)length<capacity;
+}
+
+static const bare_security_options security = {
+    .content_security_policy = CSP_HEAD "'none'" CSP_TAIL,
+    .content_security_policy_for = content_policy,
+    .referrer_policy = "same-origin",
+    .permissions_policy = "camera=(self), microphone=(self), display-capture=(self), speaker-selection=(self)",
+};
+
+/* Runs before the security layer, which keeps the headers set here. bare adds nosniff to every response. */
 static void headers(bare_request *r, bare_response *response, void *unused)
 {
     (void)unused;
-    bare_response_header(response, "X-Content-Type-Options", "nosniff");
-    bare_response_header(response, "Referrer-Policy", "same-origin");
+    if (framed_file(r)) bare_response_header(response, "X-Frame-Options", "SAMEORIGIN");
     bare_str path=bare_request_path(r);
-    bool framed_file=path.len>7 && !memcmp(path.data,"/files/",7) && !strcmp(query(r,"preview"),"1");
-    bare_response_header(response,"X-Frame-Options",framed_file ? "SAMEORIGIN" : "DENY");
-    bare_response_header(response, "Permissions-Policy",
-                         "camera=(self), microphone=(self), display-capture=(self), speaker-selection=(self)");
-    char policy[500];
-    snprintf(policy,sizeof(policy),
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors %s; "
-        "base-uri 'none'; form-action 'self'; worker-src 'self'",framed_file ? "'self'" : "'none'");
-    const char *csp=policy;
-    bare_str host=bare_request_header(r,"Host");
-    const char *host_chars="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]";
-    char socket_policy[1200];
-    const app_state *app=bare_request_app_context(r);
-    const char *call_signal=app->call_signal ? app->call_signal : "";
-    /* Some browsers require the WebSocket scheme explicitly even for this host. */
-    if (host.len && host.len<=261 && !memchr(host.data,0,host.len) &&
-        strspn(request_string(r,host),host_chars)==host.len) {
-        snprintf(socket_policy,sizeof(socket_policy),"%s; connect-src 'self' ws://%.*s wss://%.*s %s",
-                 policy,(int)host.len,host.data,(int)host.len,host.data,call_signal);
-        csp=socket_policy;
-    }
-    bare_response_header(response,"Content-Security-Policy",csp);
     if (bare_request_actor(r) || (path.len>=5 && !memcmp(path.data,"/api/",5)) ||
         (path.len>=7 && !memcmp(path.data,"/hooks/",7)))
         bare_response_header(response, "Cache-Control", "private, no-store");
@@ -120,6 +127,9 @@ static void headers(bare_request *r, bare_response *response, void *unused)
 
 #define ROUTE(verb, url, access_mode, call)                                                                    \
     {.method = verb, .path = url, .access = access_mode, .handler = call, .source = BARE_SOURCE}
+/* Bots and webhooks send neither a cookie nor an Origin; their handlers authenticate the token. */
+#define MACHINE(verb, url, call)                                                                               \
+    {.method = verb, .path = url, .access = BARE_PUBLIC, .handler = call, .source = BARE_SOURCE, .machine = true}
 #define FILE_UPLOAD(url, call)                                                                                 \
     {.method = BARE_POST,                                                                                      \
      .path = url,                                                                                              \
@@ -138,10 +148,10 @@ static const bare_route routes[] = {
      .source = BARE_SOURCE},
     ROUTE(BARE_GET, "/openapi.json", BARE_PUBLIC, app_openapi),
 #ifdef APP_HTML
-    ROUTE(BARE_GET, "/", BARE_PUBLIC, home),
-    ROUTE(BARE_GET, "/app/{key}", BARE_PUBLIC, home),
-    ROUTE(BARE_GET, "/app/{key}/{screen}", BARE_PUBLIC, home),
-    ROUTE(BARE_GET, "/app/{key}/{screen}/{selection}", BARE_PUBLIC, home),
+    ROUTE(BARE_GET, "/", BARE_OPTIONAL_SESSION, home),
+    ROUTE(BARE_GET, "/app/{key}", BARE_OPTIONAL_SESSION, home),
+    ROUTE(BARE_GET, "/app/{key}/{screen}", BARE_OPTIONAL_SESSION, home),
+    ROUTE(BARE_GET, "/app/{key}/{screen}/{selection}", BARE_OPTIONAL_SESSION, home),
     ROUTE(BARE_GET, "/login", BARE_PUBLIC, login_page),
     ROUTE(BARE_GET, "/assets/app.css", BARE_PUBLIC, css),
     ROUTE(BARE_GET, "/assets/htmx.js", BARE_PUBLIC, htmx),
@@ -178,14 +188,14 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
     ROUTE(BARE_POST, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
     ROUTE(BARE_GET, "/api/{method}", BARE_PUBLIC, slack_api),
-    ROUTE(BARE_POST, "/api/{method}", BARE_PUBLIC, slack_api),
-    ROUTE(BARE_POST, "/hooks/slack/{token}", BARE_PUBLIC, slack_hook),
-    ROUTE(BARE_POST, "/hooks/slash/{token}", BARE_PUBLIC, slash_response),
+    MACHINE(BARE_POST, "/api/{method}", slack_api),
+    MACHINE(BARE_POST, "/hooks/slack/{token}", slack_hook),
+    MACHINE(BARE_POST, "/hooks/slash/{token}", slash_response),
     ROUTE(BARE_GET, "/api/v1/workspaces/{workspace}/channels", BARE_PUBLIC, bot_channels),
     ROUTE(BARE_GET, "/api/v1/workspaces/{workspace}/channels/{channel}/messages", BARE_PUBLIC, bot_messages),
     {.method=BARE_POST, .path="/api/v1/workspaces/{workspace}/channels/{channel}/messages",
      .access=BARE_PUBLIC, .api=true, .input=&bot_post_input_spec, .output=&message_id_output_spec,
-     .handler=bot_messages, .source=BARE_SOURCE},
+     .handler=bot_messages, .source=BARE_SOURCE, .machine=true},
     ROUTE(BARE_GET, "/notifications/push", BARE_SESSION, push_settings),
     ROUTE(BARE_POST, "/notifications/push", BARE_SESSION, push_settings),
     ROUTE(BARE_GET, "/activity", BARE_SESSION, activity_feed),
@@ -236,12 +246,16 @@ static const bare_route routes[] = {
      .input = &hook_message_input_spec,
      .output = &hook_message_output_spec,
      .handler = webhook,
-     .source = BARE_SOURCE},
+     .source = BARE_SOURCE,
+     .machine = true},
 };
 
 bare_app app_routes(app_state *state)
 {
-    static const bare_layer layer = {.before = before, .after = headers};
+    /* After hooks run last layer first: chat's headers, then bare's security headers. */
+    static bare_layer layers[2];
+    layers[0] = bare_security_headers(&security);
+    layers[1] = (bare_layer){.before = before, .after = headers};
     return (bare_app){.routes = routes,
                       .route_count = sizeof(routes) / sizeof(*routes),
                       .context = state,
@@ -251,7 +265,7 @@ bare_app app_routes(app_state *state)
                       .before = app_dev_prepare,
 #endif
                       .on_error = chat_error,
-                      .layers = &layer,
-                      .layer_count = 1,
+                      .layers = layers,
+                      .layer_count = 2,
                       .protect_session_writes = true};
 }

@@ -232,6 +232,12 @@ def run(base, database):
         asset=next(file for file in files if file["message_id"]==channel_media)
         assert exported.read(f"attachments/{asset['id']}")==b"recording-data"
     assert guest.call(file_url,headers={"Range":"bytes=0-8"},code=206)==b"recording"
+    # Only an attachment preview may be framed, and only by the app itself.
+    for url,frames in [(file_url+("&" if "?" in file_url else "?")+"preview=1","'self'"),(file_url,"'none'")]:
+        with guest.http.open(request.Request(base+url),timeout=15) as response:
+            assert response.headers.get_all("X-Frame-Options")==["SAMEORIGIN" if frames=="'self'" else "DENY"]
+            assert f"frame-ancestors {frames};" in response.headers["Content-Security-Policy"]
+            assert response.headers.get_all("X-Content-Type-Options")==["nosniff"]
     Client(base).call(file_url,code=401)
     guest.call(f"/files/{asset['id']}",code=404)
     private_chat=f"{endpoint}/c/{private}"
@@ -653,6 +659,10 @@ def run(base, database):
     assert deleted_reply["text"]=="Message deleted" and "blocks" not in deleted_reply
     webhook=owner.settings(ws,"integration",{"name":"Slack Webhook","kind":"inbound","channel":general})
     assert outsider.call("/hooks/slack/"+webhook["token"],{"text":"Hello from compatible webhook"})==b"ok"
+    # Integrations send neither a cookie nor an Origin, and need no proxy rule to add one.
+    assert Client(base).call("/hooks/slack/"+webhook["token"],{"text":"Hello without an Origin"},origin=False)==b"ok"
+    assert Client(base).call("/hooks/messages",{"text":"Hook without an Origin"},origin=False,
+                             headers={"Authorization":"Bearer "+webhook["token"]},code=201)
     assert b"Hello from compatible webhook" in owner.call(chat+"/timeline")
     assert owner.call(chat+"/command",{"text":"/unconfigured command"})["handled"] is False
     assert owner.call("/account/appearance",{"theme":"device","font":"default","corner_radius":"full"})["corner_radius"]=="full"
@@ -735,6 +745,14 @@ def run(base, database):
         flood.call("/authenticate/login",{"email":"nobody@example.test","password":"wrong-password"},code=401)
     flood.call("/authenticate/login",{"email":"nobody@example.test","password":"wrong-password"},code=429)
     Client(base).call("/authenticate/login",{"email":"owner@example.test","password":"chat-test-pwd"})
+    # The loopback proxy is trusted by default: a forwarded visitor's full bucket blocks only that visitor.
+    visitor=hashlib.sha256(b"password:network:203.0.113.9").hexdigest()
+    with sqlite3.connect(database) as conn:
+        conn.executemany("INSERT OR REPLACE INTO sign_in_limits(key,bucket,attempts) VALUES(?,?,250)",
+                         [(visitor,bucket),(visitor,bucket+1)])
+    owner_login={"email":"owner@example.test","password":"chat-test-pwd"}
+    Client(base).call("/authenticate/login",owner_login,headers={"X-Forwarded-For":"203.0.113.9"},code=429)
+    Client(base).call("/authenticate/login",owner_login,headers={"X-Forwarded-For":"198.51.100.4"})
     with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]

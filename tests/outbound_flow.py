@@ -22,8 +22,10 @@ from http_flows import Client, app
 with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
     folder=Path(temp)
     network="chat-hooks-"+secrets.token_hex(5)
-    ip="203.0.113.15"
-    subprocess.run(["docker","network","create","--internal","--subnet","203.0.113.0/24",network],check=True,stdout=subprocess.DEVNULL)
+    # Link previews refuse documentation and private ranges, so the isolated fixture network takes a global
+    # block that is not announced on the public Internet. --internal keeps it to this host for the test.
+    ip="6.88.0.15"
+    subprocess.run(["docker","network","create","--internal","--subnet","6.88.0.0/24",network],check=True,stdout=subprocess.DEVNULL)
     stack.callback(subprocess.run,["docker","network","rm",network],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     cert=folder/"cert.pem"
     private=folder/"key.pem"
@@ -171,4 +173,10 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
     assert b"\x89PNG" in client.call(re.search(rb'/link-icons/\d+',timeline)[0].decode())
     client.call("/account/messages",{"link_previews":False})
     assert b"Preview from a public page." not in client.call(room+"/timeline")
+    # Loopback deployments get no Origin from integrations: the hook routes accept them without a proxy rule.
+    inbound=client.settings(ws,"integration",{"name":"Inbound","kind":"inbound","channel":ch})
+    anonymous=Client("http://"+address)
+    assert anonymous.call("/hooks/slack/"+inbound["token"],{"text":"Loopback hook"},origin=False)==b"ok"
+    anonymous.call("/hooks/slack/"+inbound["token"],{"text":"Cookie without Origin"},origin=False,
+                   headers={"Cookie":"session=x"},code=403)
     print("Signed Chat and Slack delivery, slash responses, and link metadata passed")
