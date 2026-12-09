@@ -1401,6 +1401,5 @@ bare_response *media_read(bare_request *r)
         out = bare_file_reply(r, fd, &(bare_file_options){.content_type = mime, .attachment = download ? filename : NULL});
     }
     bare_response_header(out, "Cache-Control", "private, no-store");
-    bare_response_header(out, "X-Content-Type-Options", "nosniff");
     return out;
 }

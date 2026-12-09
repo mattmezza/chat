@@ -224,6 +224,12 @@ def run(base, database):
         asset=next(file for file in files if file["message_id"]==channel_media)
         assert exported.read(f"attachments/{asset['id']}")==b"recording-data"
     assert guest.call(file_url,headers={"Range":"bytes=0-8"},code=206)==b"recording"
+    # Only an attachment preview may be framed, and only by the app itself.
+    for url,frames in [(file_url+("&" if "?" in file_url else "?")+"preview=1","'self'"),(file_url,"'none'")]:
+        with guest.http.open(request.Request(base+url),timeout=15) as response:
+            assert response.headers.get_all("X-Frame-Options")==["SAMEORIGIN" if frames=="'self'" else "DENY"]
+            assert f"frame-ancestors {frames};" in response.headers["Content-Security-Policy"]
+            assert response.headers.get_all("X-Content-Type-Options")==["nosniff"]
     Client(base).call(file_url,code=401)
     guest.call(f"/files/{asset['id']}",code=404)
     private_chat=f"{endpoint}/c/{private}"
