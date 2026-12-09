@@ -294,6 +294,9 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
 
 int main(int argc, char **argv)
 {
+    /* SQLite's memory statistics take one process-wide mutex on every allocation, which queued concurrent
+     * requests behind each other. Nothing reads them. Must precede any other SQLite call. */
+    sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
     if (!import_settings()) return 1;
     const char *default_db=access("supersimplechat.db",F_OK)!=0 && access("chat.db",F_OK)==0 ?
         "chat.db" : "supersimplechat.db";
