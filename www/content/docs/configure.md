@@ -8,22 +8,11 @@ chat.example.com {
     # Slack-compatible hook URLs carry their secret in the path.
     @hook_secrets path /hooks/slack/* /hooks/slash/*
     log_skip @hook_secrets
-    @integration_client {
-        method POST
-        path /api/* /hooks/*
-        header !Origin
-        header !Cookie
-    }
-    handle @integration_client {
-        reverse_proxy 127.0.0.1:8080 {
-            header_up Origin https://chat.example.com
-        }
-    }
     reverse_proxy 127.0.0.1:8080
 }
 ```
 
-Only add the machine-client Origin rule on endpoints that require an independent bot or webhook credential. The rule above doesn’t change requests containing a browser Origin or session cookie. `encode` compresses pages, styles and scripts. If you enable access logs, keep `log_skip`, because Slack-compatible hook URLs carry their token in the path. On nginx, turn on `gzip` for `text/css`, `application/javascript` and `application/json`, set `access_log off` for `/hooks/slack/` and `/hooks/slash/`, and send `proxy_set_header X-Forwarded-For $remote_addr;`.
+Bots and webhooks need no proxy rule: their routes accept requests without an Origin or cookie and check the integration token. `encode` compresses pages, styles and scripts. If you enable access logs, keep `log_skip`, because Slack-compatible hook URLs carry their token in the path. On nginx, turn on `gzip` for `text/css`, `application/javascript` and `application/json`, set `access_log off` for `/hooks/slack/` and `/hooks/slash/`, and send `proxy_set_header X-Forwarded-For $remote_addr;`.
 
 | Setting | Purpose |
 | --- | --- |

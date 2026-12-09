@@ -103,17 +103,6 @@ chat.example.com {
     # Slack-compatible hook URLs carry their secret in the path.
     @hook_secrets path /hooks/slack/* /hooks/slash/*
     log_skip @hook_secrets
-    @integration_client {
-        method POST
-        path /api/* /hooks/*
-        header !Origin
-        header !Cookie
-    }
-    handle @integration_client {
-        reverse_proxy 127.0.0.1:8080 {
-            header_up Origin https://chat.example.com
-        }
-    }
     reverse_proxy 127.0.0.1:8080
 }
 ```

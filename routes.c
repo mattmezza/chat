@@ -120,6 +120,9 @@ static void headers(bare_request *r, bare_response *response, void *unused)
 
 #define ROUTE(verb, url, access_mode, call)                                                                    \
     {.method = verb, .path = url, .access = access_mode, .handler = call, .source = BARE_SOURCE}
+/* Bots and webhooks send neither a cookie nor an Origin; their handlers authenticate the token. */
+#define MACHINE(verb, url, call)                                                                               \
+    {.method = verb, .path = url, .access = BARE_PUBLIC, .handler = call, .source = BARE_SOURCE, .machine = true}
 #define FILE_UPLOAD(url, call)                                                                                 \
     {.method = BARE_POST,                                                                                      \
      .path = url,                                                                                              \
@@ -178,14 +181,14 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
     ROUTE(BARE_POST, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
     ROUTE(BARE_GET, "/api/{method}", BARE_PUBLIC, slack_api),
-    ROUTE(BARE_POST, "/api/{method}", BARE_PUBLIC, slack_api),
-    ROUTE(BARE_POST, "/hooks/slack/{token}", BARE_PUBLIC, slack_hook),
-    ROUTE(BARE_POST, "/hooks/slash/{token}", BARE_PUBLIC, slash_response),
+    MACHINE(BARE_POST, "/api/{method}", slack_api),
+    MACHINE(BARE_POST, "/hooks/slack/{token}", slack_hook),
+    MACHINE(BARE_POST, "/hooks/slash/{token}", slash_response),
     ROUTE(BARE_GET, "/api/v1/workspaces/{workspace}/channels", BARE_PUBLIC, bot_channels),
     ROUTE(BARE_GET, "/api/v1/workspaces/{workspace}/channels/{channel}/messages", BARE_PUBLIC, bot_messages),
     {.method=BARE_POST, .path="/api/v1/workspaces/{workspace}/channels/{channel}/messages",
      .access=BARE_PUBLIC, .api=true, .input=&bot_post_input_spec, .output=&message_id_output_spec,
-     .handler=bot_messages, .source=BARE_SOURCE},
+     .handler=bot_messages, .source=BARE_SOURCE, .machine=true},
     ROUTE(BARE_GET, "/notifications/push", BARE_SESSION, push_settings),
     ROUTE(BARE_POST, "/notifications/push", BARE_SESSION, push_settings),
     ROUTE(BARE_GET, "/activity", BARE_SESSION, activity_feed),
@@ -236,7 +239,8 @@ static const bare_route routes[] = {
      .input = &hook_message_input_spec,
      .output = &hook_message_output_spec,
      .handler = webhook,
-     .source = BARE_SOURCE},
+     .source = BARE_SOURCE,
+     .machine = true},
 };
 
 bare_app app_routes(app_state *state)

@@ -21,17 +21,6 @@
                 header_up X-Chat-Broker-Key {$CHAT_SSO_KEY}
             }
         }
-        @integration_client {
-            method POST
-            path /api/* /hooks/*
-            header !Origin
-            header !Cookie
-        }
-        handle @integration_client {
-            reverse_proxy {$CHAT_WEB_UPSTREAM:127.0.0.1:8080} {
-                header_up Origin https://{$CHAT_EDGE_HOST:chat.example.com}
-            }
-        }
         handle {
             reverse_proxy {$CHAT_WEB_UPSTREAM:127.0.0.1:8080}
         }

@@ -612,6 +612,10 @@ def run(base, database):
     assert deleted_reply["text"]=="Message deleted" and "blocks" not in deleted_reply
     webhook=owner.settings(ws,"integration",{"name":"Slack Webhook","kind":"inbound","channel":general})
     assert outsider.call("/hooks/slack/"+webhook["token"],{"text":"Hello from compatible webhook"})==b"ok"
+    # Integrations send neither a cookie nor an Origin, and need no proxy rule to add one.
+    assert Client(base).call("/hooks/slack/"+webhook["token"],{"text":"Hello without an Origin"},origin=False)==b"ok"
+    assert Client(base).call("/hooks/messages",{"text":"Hook without an Origin"},origin=False,
+                             headers={"Authorization":"Bearer "+webhook["token"]},code=201)
     assert b"Hello from compatible webhook" in owner.call(chat+"/timeline")
     assert owner.call(chat+"/command",{"text":"/unconfigured command"})["handled"] is False
     assert owner.call("/account/appearance",{"theme":"device","font":"default","corner_radius":"full"})["corner_radius"]=="full"

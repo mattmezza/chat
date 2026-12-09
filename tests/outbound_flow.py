@@ -157,4 +157,10 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
     assert b"\x89PNG" in client.call(re.search(rb'/link-icons/\d+',timeline)[0].decode())
     client.call("/account/messages",{"link_previews":False})
     assert b"Preview from a public page." not in client.call(room+"/timeline")
+    # Loopback deployments get no Origin from integrations: the hook routes accept them without a proxy rule.
+    inbound=client.settings(ws,"integration",{"name":"Inbound","kind":"inbound","channel":ch})
+    anonymous=Client("http://"+address)
+    assert anonymous.call("/hooks/slack/"+inbound["token"],{"text":"Loopback hook"},origin=False)==b"ok"
+    anonymous.call("/hooks/slack/"+inbound["token"],{"text":"Cookie without Origin"},origin=False,
+                   headers={"Cookie":"session=x"},code=403)
     print("Signed Chat and Slack delivery, slash responses, and link metadata passed")
