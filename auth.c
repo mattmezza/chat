@@ -276,9 +276,8 @@ bare_response *home(bare_request *r)
     const char *screen = param(r, "screen"), *selection = param(r, "selection");
     if (*key && !workspace_route_exists(screen, selection)) return problem(r, 404, "Page unavailable.");
 #endif
-    bare_status access = chat_authorize(r, BARE_SESSION);
-    if (access != BARE_OK) {
-        if (access != BARE_UNAUTHENTICATED) return problem(r, 503, "Super Simple Chat is temporarily unavailable.");
+    /* An optional-session route: bare ran chat_authorize and continues without an actor when signed out. */
+    if (!bare_request_actor(r)) {
 #ifdef APP_HTML
         if (*key && !strcmp(screen,"preferences") && bare_htmx_fragment(r))
             return problem(r,401,"Please sign in.");
