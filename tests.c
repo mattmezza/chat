@@ -4,7 +4,60 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+/* ponytail: include the sources to reach their static parsers; app-test links without these objects. */
+#include "chat.c"
+#include "links.c"
+
+static double cpu_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
+    return now.tv_sec * 1e3 + now.tv_nsec / 1e6;
+}
+
+static double render_ms(const char *text, Buffer *out)
+{
+    Context c = {0};
+    double start = cpu_ms();
+    message_markup(out, text, &c, false);
+    return cpu_ms() - start;
+}
+
+static char *repeat(const char *piece, size_t total)
+{
+    size_t n = strlen(piece);
+    char *text = malloc(total + 1);
+    assert(text);
+    for (size_t i = 0; i < total; i++) text[i] = piece[i % n];
+    text[total] = 0;
+    return text;
+}
+
+static void untrusted_text(void)
+{
+    /* A quoted attribute name once left the scanner on a stray '>' forever. */
+    Metadata site = {0};
+    metadata("<html><head><meta a\">\"><meta property=\"og:title\" content=\"Fine &amp; done\"></head>", &site);
+    assert(!strcmp(site.title, "Fine & done"));
+
+    Buffer b = {0};
+    message_markup(&b, "[site](https://example.com/a) **bold** `code`", &(Context){0}, false);
+    assert(b.data && strstr(b.data, "href=\"https://example.com/a\"") && strstr(b.data, "<strong>bold</strong>") &&
+           strstr(b.data, "<code>code</code>"));
+    clear(&b);
+    /* Each pattern was quadratic: unmatched '[', a far "](" with a bad URL, unmatched marks, unclosed fences. */
+    const char *const hostile[] = {"[", "[[[[](xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "**a*", "_", "~~`", "```a\n"};
+    for (size_t i = 0; i < sizeof(hostile) / sizeof(*hostile); i++) {
+        char *text = repeat(hostile[i], 32000);
+        double ms = render_ms(text, &b);
+        if (ms > 100) fprintf(stderr, "markup pattern %zu took %.1f ms\n", i, ms);
+        assert(!b.failed && ms < 100);
+        clear(&b);
+        free(text);
+    }
+}
 
 static bool contains(bare_str body, const char *needle)
 {
@@ -13,6 +66,8 @@ static bool contains(bare_str body, const char *needle)
 
 int main(void)
 {
+    alarm(60); /* A parser that stops advancing fails the run instead of hanging it. */
+    untrusted_text();
     Json *unicode = read_json(BARE_STR("{\"status\":\"réunion ✍️ 🎧\"}"));
     assert(unicode && !strcmp(str(unicode, "status"), "réunion ✍️ 🎧"));
     json_object_put(unicode);

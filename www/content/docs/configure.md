@@ -1,9 +1,13 @@
 ## HTTPS and the reverse proxy
 
-Run Super Simple Chat on loopback and proxy it over HTTPS. Public HTTPS is required for web app installation, Web Push, and browser camera, microphone, or screen capture. Forward WebSocket upgrades on `/w/*/live`. Caddy does this by default. A fresh server lets the first visitor create the owner, so set up the owner privately before publishing the origin. Keep demo mode on loopback.
+Run Super Simple Chat on loopback and proxy it over HTTPS. Public HTTPS is required for web app installation, Web Push, and browser camera, microphone, or screen capture. Forward WebSocket upgrades on `/w/*/live`. Caddy does this by default. A fresh server lets the first visitor create the owner, so set up the owner privately before publishing the origin. Demo mode only signs in visitors from loopback addresses.
 
 ```caddyfile
 chat.example.com {
+    encode zstd gzip
+    # Slack-compatible hook URLs carry their secret in the path.
+    @hook_secrets path /hooks/slack/* /hooks/slash/*
+    log_skip @hook_secrets
     @integration_client {
         method POST
         path /api/* /hooks/*
@@ -19,7 +23,7 @@ chat.example.com {
 }
 ```
 
-Only add the machine-client Origin rule on endpoints that require an independent bot or webhook credential. The rule above doesn’t change requests containing a browser Origin or session cookie.
+Only add the machine-client Origin rule on endpoints that require an independent bot or webhook credential. The rule above doesn’t change requests containing a browser Origin or session cookie. `encode` compresses pages, styles and scripts. If you enable access logs, keep `log_skip`, because Slack-compatible hook URLs carry their token in the path. On nginx, turn on `gzip` for `text/css`, `application/javascript` and `application/json`, and set `access_log off` for `/hooks/slack/` and `/hooks/slash/`.
 
 | Setting | Purpose |
 | --- | --- |

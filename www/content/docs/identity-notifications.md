@@ -14,7 +14,7 @@ Choose **Forgot your password?** from the sign-in screen. Password accounts can 
 
 Super Simple Chat uses an OIDC broker such as OAuth2 Proxy. Register the callback `https://chat.example.com/oauth2/callback` with your identity provider. Set `SSC_SSO_KEY` on Super Simple Chat and `CHAT_SSO_KEY` in the provided Caddy configuration to the same random value of at least 32 characters. Set `SSC_SSO_ISSUER` on the app and `CHAT_EDGE_HOST` on Caddy. The stable subject and verified email identify the member. Workspace access is available to existing members, invited users and people covered by a workspace signup rule.
 
-Use the Caddy configuration and OAuth2 Proxy example together. Test with an invited member and an account outside your workspace admission rules. [Caddy configuration](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/Caddyfile) · [OAuth2 Proxy example](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/oauth2-proxy.cfg.example)
+Use the Caddy configuration and OAuth2 Proxy example together. Run the example with `--alpha-config` and the same flags as the Google steps below, with `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` in the broker environment and your allowed `--email-domain`. The broker must forward the provider's `email_verified` claim: Super Simple Chat refuses SSO sign-in, signup and account linking without a verified email. Test with an invited member and an account outside your workspace admission rules. [Caddy configuration](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/Caddyfile) · [OAuth2 Proxy example](https://github.com/mattmezza/supersimple.chat/blob/main/deploy/oauth2-proxy.oidc.yaml)
 
 ### Sign in with Google
 
@@ -48,7 +48,7 @@ If you installed the Google broker example before v0.7.7, update its YAML and re
 
 ## Notifications
 
-Activity works in the default install. Push and email require server configuration. `@all` targets conversation members. `@here` targets members currently online. Person and group mentions respect the recipient’s access to the conversation. Members can follow threads or snooze push and email from Activity. Snoozing leaves Activity unread counts available.
+Activity works in the default install. Push and email require server configuration. `@all` targets conversation members. `@here` targets members currently online. In conversations with more than 100 members, only workspace admins and conversation managers notify everyone with them. Person and group mentions respect the recipient’s access to the conversation. Members can follow threads or snooze push and email from Activity. Snoozing leaves Activity unread counts available.
 
 The workspace switcher shows an unread Activity count next to each workspace with unread notifications. A dot on the workspace icon indicates unread Activity in another workspace. Open tabs receive updates over a WebSocket, including in the background. If the browser suspends the app, it catches up on reconnect. Web Push can still deliver alerts on supported devices.
 

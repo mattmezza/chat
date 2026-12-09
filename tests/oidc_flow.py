@@ -116,12 +116,13 @@ with TemporaryDirectory(prefix="chat-oidc-") as folder, ExitStack() as stack:
             "--skip-provider-button=true", f"--redirect-url={base}/oauth2/callback"]
         proxy_env={"GOOGLE_CLIENT_ID":"chat-test","GOOGLE_CLIENT_SECRET":oauth_secret}
     else:
-        broker_config=Path("deploy/oauth2-proxy.cfg.example").read_text().replace("127.0.0.1:4180",proxy_address).replace(
-            "https://chat.example.com",base).replace("example.com","example.test")
-        (temp/"oauth2-proxy.cfg").write_text(broker_config)
-        proxy_args=["--config=/fixture/oauth2-proxy.cfg",f"--oidc-issuer-url={issuer}",
-            "--client-id=chat-test",f"--client-secret={oauth_secret}","--provider-ca-file=/fixture/cert.pem"]
-        proxy_env={}
+        broker_config=Path("deploy/oauth2-proxy.oidc.yaml").read_text().replace("127.0.0.1:4180",proxy_address).replace(
+            "    oidcConfig:",'    caFiles: ["/fixture/cert.pem"]\n    oidcConfig:')
+        (temp/"oauth2-proxy.yaml").write_text(broker_config)
+        proxy_args=["--alpha-config=/fixture/oauth2-proxy.yaml", "--email-domain=example.test", "--reverse-proxy=true",
+            "--trusted-proxy-ip=127.0.0.1/32", "--cookie-name=__Host-ssc_oidc", "--cookie-samesite=lax",
+            "--skip-provider-button=true", f"--redirect-url={base}/oauth2/callback"]
+        proxy_env={"OIDC_CLIENT_ID":"chat-test","OIDC_CLIENT_SECRET":oauth_secret,"OIDC_ISSUER_URL":issuer}
     proxy_args += [f"--cookie-secret={cookie_secret}"]
     proxy=run_container(stack,folder,PROXY,proxy_args,proxy_env)
     wait_for(f"http://127.0.0.1:{proxy_port}/ping",container=proxy)

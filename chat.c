@@ -65,19 +65,32 @@ static void link_markup(Buffer *b, const char *href, size_t len, const char *lab
     buf(b, "</a>");
 }
 
-static void inline_markup(Buffer *b, const char *p, const char *limit, const Context *c, bool prefer, unsigned depth)
+/* Mention lookups per rendered text. resolve_mentions stores at most 64 tokens. */
+#define MARKUP_MENTIONS 64
+
+static void inline_markup(Buffer *b, const char *p, const char *limit, const Context *c, bool prefer, unsigned depth,
+                          unsigned *mentions)
 {
     static const char *const formats[][2] = {
         {"**", "strong"}, {"__", "strong"}, {"~~", "s"}, {"_", "em"}, {"*", "em"}, {"`", "code"}
     };
+    /* Remember the next "](" and closing marks, so a line of unmatched '[' or marks stays linear.
+     * A cached hit ahead of p is still the first one after p; a miss stays a miss up to limit. */
+    const char *link_at = NULL, *link_url = NULL, *mark_at[sizeof(formats) / sizeof(*formats)] = {0};
+    size_t link_len = 0;
     while (p < limit) {
         if (*p == '[') {
-            const char *label_end = memmem(p, (size_t)(limit - p), "](", 2);
-            const char *url = label_end ? label_end + 2 : "";
-            size_t len = strcspn(url, ") \t\r\n<>\"");
-            if (label_end && label_end > p + 1 && url + len < limit && url[len] == ')' && web_link(url, len)) {
-                link_markup(b, url, len, p + 1, (size_t)(label_end - p - 1));
-                p = url + len + 1;
+            if (!link_at || (link_at < limit && link_at < p)) {
+                link_at = memmem(p, (size_t)(limit - p), "](", 2);
+                if (!link_at) link_at = limit;
+                link_url = link_at < limit ? link_at + 2 : NULL;
+                link_len = link_url ? strcspn(link_url, ") \t\r\n<>\"") : 0;
+                if (link_url && !(link_url + link_len < limit && link_url[link_len] == ')' && web_link(link_url, link_len)))
+                    link_url = NULL;
+            }
+            if (link_url && link_at > p + 1) {
+                link_markup(b, link_url, link_len, p + 1, (size_t)(link_at - p - 1));
+                p = link_url + link_len + 1;
                 continue;
             }
         } else if (!strncmp(p,"http://",7) || !strncmp(p,"https://",8)) {
@@ -93,7 +106,8 @@ static void inline_markup(Buffer *b, const char *p, const char *limit, const Con
         }
         const char *mention_label=NULL, *mention_stop=mention_end(p,&mention_label);
         if (mention_stop && mention_stop <= limit) {
-            Id user=!strncmp(mention_label+2,"user:",5)?strtoll(mention_label+7,NULL,10):0;
+            Id user=!strncmp(mention_label+2,"user:",5) && (*mentions)++ < MARKUP_MENTIONS ?
+                strtoll(mention_label+7,NULL,10) : 0;
             sqlite3_stmt *contact=user ? mention_contact(c,user,prefer) : NULL;
             bool visible=contact && sqlite3_step(contact)==SQLITE_ROW;
             if (visible)
@@ -122,12 +136,16 @@ static void inline_markup(Buffer *b, const char *p, const char *limit, const Con
             size_t n = strlen(mark);
             if ((size_t)(limit-p) <= 2*n || strncmp(p, mark, n) || isspace((unsigned char)p[n]))
                 continue;
-            const char *end = memmem(p+n, (size_t)(limit-p-n), mark, n);
-            if (!end || end == p + n || isspace((unsigned char)end[-1]))
+            if (!mark_at[i] || (mark_at[i] < limit && mark_at[i] < p + n)) {
+                mark_at[i] = memmem(p+n, (size_t)(limit-p-n), mark, n);
+                if (!mark_at[i]) mark_at[i] = limit;
+            }
+            const char *end = mark_at[i];
+            if (end == limit || end == p + n || isspace((unsigned char)end[-1]))
                 continue;
             buf(b, "<%s>", tag);
             if (*mark == '`') escape_slice(b, p + n, (size_t)(end - p - n));
-            else inline_markup(b, p+n, end, c, prefer, depth+1);
+            else inline_markup(b, p+n, end, c, prefer, depth+1, mentions);
             buf(b, "</%s>", tag);
             p = end + n;
             markup = true;
@@ -144,7 +162,8 @@ static void inline_markup(Buffer *b, const char *p, const char *limit, const Con
 
 void profile_markup(Buffer *b, const char *text, const Context *c, bool prefer)
 {
-    inline_markup(b,text,text+strlen(text),c,prefer,8);
+    unsigned mentions=0;
+    inline_markup(b,text,text+strlen(text),c,prefer,8,&mentions);
 }
 
 static const char *line_end(const char *line)
@@ -193,10 +212,11 @@ bool markup_fence(const char *line, const char *end, size_t *language)
     return rest == end && *language <= 24;
 }
 
-static const char *code_block(Buffer *b, const char *line, const char *end)
+/* *unclosed marks a fence with no closing fence after it, so later fences skip the same scan. */
+static const char *code_block(Buffer *b, const char *line, const char *end, const char **unclosed)
 {
     size_t language, closing;
-    if (!*end || !markup_fence(line, end, &language)) return NULL;
+    if (!*end || (*unclosed && line > *unclosed) || !markup_fence(line, end, &language)) return NULL;
     const char *name = line + 3;
     const char *close = end + 1;
     while (*close) {
@@ -214,14 +234,16 @@ static const char *code_block(Buffer *b, const char *line, const char *end)
         }
         close = *next ? next + 1 : next;
     }
+    *unclosed = line;
     return NULL;
 }
 
 void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
 {
-    const char *line = text;
+    const char *line = text, *unclosed = NULL;
+    unsigned mentions = 0;
     while (*line) {
-        const char *end = line_end(line), *after = code_block(b, line, end);
+        const char *end = line_end(line), *after = code_block(b, line, end, &unclosed);
         if (after) {
             line = after;
             continue;
@@ -230,7 +252,7 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
         if (quote) {
             buf(b, "<blockquote class=\"manual-quote\">");
             do {
-                inline_markup(b, quote, end, c, prefer, 0);
+                inline_markup(b, quote, end, c, prefer, 0, &mentions);
                 line = *end ? end + 1 : end;
                 end = line_end(line);
                 quote = quote_line(line, end);
@@ -247,7 +269,7 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
             else buf(b, "<ul>");
             do {
                 buf(b, "<li>");
-                inline_markup(b, item, end, c, prefer, 0);
+                inline_markup(b, item, end, c, prefer, 0, &mentions);
                 buf(b, "</li>");
                 line = *end ? end + 1 : end;
                 end = line_end(line);
@@ -255,7 +277,7 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
             } while (item && (number >= 0) == ordered);
             buf(b, ordered ? "</ol>" : "</ul>");
         } else {
-            inline_markup(b, line, end, c, prefer, 0);
+            inline_markup(b, line, end, c, prefer, 0, &mentions);
             if (*end) buf(b, "\n");
             line = *end ? end + 1 : end;
         }
@@ -566,7 +588,7 @@ static const char *const projection =
     "up.status_text,u.status_text) status_text,"
     "CASE WHEN EXISTS(SELECT 1 FROM active_call_status a WHERE a.workspace_id=scope.workspace_id AND a.user_id=u.id)"
     " THEN NULL WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,"
-    "EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,"
+    "EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,m.slack_ts IS NOT NULL imported,"
     "EXISTS(SELECT 1 FROM members wm WHERE wm.user_id=u.id AND wm.workspace_id="
     "(SELECT workspace_id FROM channels WHERE id=m.channel_id)) workspace_member,"
     "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
@@ -827,6 +849,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     escape(b, conversion ? "Converted to a private channel" : recording ? "Call recording" : who);
     buf(b, "%s<time data-time=\"%lld\"></time>", contact ? "</button>" : "</b>", val(m, "created"));
     if (flag(m,"bot")) buf(b, "<small class=\"author-bot\">Bot</small>");
+    if (flag(m,"imported")) buf(b, "<small class=\"author-bot\" title=\"Imported from a Slack archive\">Imported</small>");
     if (*str(m,"status_emoji") && (!val(m,"status_until") || val(m,"status_until")>time(NULL))) {
         buf(b,"<span class=\"author-status\" title=\"");
         escape(b,str(m,"status_text"));

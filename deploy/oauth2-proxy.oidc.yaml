@@ -1,0 +1,43 @@
+# OAuth2 Proxy 7.15.6 for any OpenID Connect provider. Load with --alpha-config
+# and pass the client secret, cookie secret and allowed email domains as flags
+# or environment variables. Super Simple Chat admits and links accounts by the
+# provider's verified email, so the broker must forward the email_verified claim.
+server:
+  bindAddress: "127.0.0.1:4180"
+
+providers:
+  - id: oidc
+    provider: oidc
+    name: Single sign-on
+    clientID: "${OIDC_CLIENT_ID}"
+    clientSecret: "${OIDC_CLIENT_SECRET}"
+    scope: "openid profile email"
+    code_challenge_method: S256
+    additionalClaims:
+      - sub
+      - email_verified
+    oidcConfig:
+      issuerURL: "${OIDC_ISSUER_URL}"
+      emailClaim: email
+      insecureSkipNonce: false
+
+upstreamConfig:
+  upstreams:
+    - id: static
+      path: /
+      static: true
+      staticCode: 202
+
+injectResponseHeaders:
+  - name: X-Auth-Request-User
+    values:
+      - claimSource:
+          claim: sub
+  - name: X-Auth-Request-Email
+    values:
+      - claimSource:
+          claim: email
+  - name: X-Auth-Request-Email-Verified
+    values:
+      - claimSource:
+          claim: email_verified

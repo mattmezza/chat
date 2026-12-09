@@ -233,7 +233,11 @@ static const char *attribute(const char *p,const char *end,const char *name,char
         while (p<end && !isspace((unsigned char)*p) && *p!='=' && *p!='>') p++;
         size_t n=(size_t)(p-start);
         while (p<end && isspace((unsigned char)*p)) p++;
-        if (p==end || *p!='=') continue;
+        if (p==end || *p!='=') {
+            /* A quoted name can leave a stray '>' here: step over it so the scan always advances. */
+            if (!n && p<end) p++;
+            continue;
+        }
         p++;
         while (p<end && isspace((unsigned char)*p)) p++;
         char quote=p<end && (*p=='\'' || *p=='"') ? *p++ : 0;

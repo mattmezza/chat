@@ -42,3 +42,11 @@ location = /auth/sso {
     proxy_set_header X-Chat-SSO-Hosted-Domain $ssc_hosted_domain;
     proxy_set_header X-Chat-SSO-Email-Verified $ssc_email_verified;
 }
+
+# Slack-compatible hook URLs carry their secret in the path: keep them out of access logs.
+location ~ ^/hooks/(slack|slash)/ {
+    access_log off;
+    proxy_pass http://10.231.77.2:8080;
+    proxy_set_header Host app.supersimple.chat;
+    proxy_set_header X-Forwarded-Proto https;
+}

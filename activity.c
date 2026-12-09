@@ -82,10 +82,12 @@ void mention_text_preview(Json *row,const char *field,const Context *c,bool pref
     const char *text=str(row,field);
     if (!strstr(text,"@[")) return;
     Buffer b={0};
+    unsigned lookups=0;
     while (*text) {
         const char *label_end=NULL, *end=mention_end(text,&label_end);
         if (end) {
-            Id id=!strncmp(label_end+2,"user:",5)?strtoll(label_end+7,NULL,10):0;
+            /* Same cap as resolve_mentions: later tokens show their stored label without a query. */
+            Id id=!strncmp(label_end+2,"user:",5) && lookups++<64 ? strtoll(label_end+7,NULL,10) : 0;
             sqlite3_stmt *contact=id ? mention_contact(c,id,prefer) : NULL;
             if (contact && sqlite3_step(contact)==SQLITE_ROW) buf(&b,"@%s",col(contact,0));
             else buf(&b,"@%.*s",(int)(label_end-text-2),text+2);
@@ -234,11 +236,23 @@ bool resolve_mentions(sqlite3 *db, Id ws, Id actor, const char *text, Buffer *ou
     return !out->failed;
 }
 
+/* @all and @here insert one activity row per reader: in large channels only admins and channel managers may. */
+#define BROADCAST_MEMBERS 100
+static bool may_broadcast(sqlite3 *db, Id ws, Id channel, Id actor)
+{
+    return number(db,"SELECT count(*)<=? FROM (SELECT 1 FROM channel_members WHERE channel_id=? LIMIT ?)","iii",
+            (Id)BROADCAST_MEMBERS,channel,(Id)BROADCAST_MEMBERS+1) ||
+        number(db,"SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role IN('owner','admin')","ii",ws,actor) ||
+        number(db,"SELECT manager FROM channel_members WHERE channel_id=? AND user_id=?","ii",channel,actor);
+}
+
 static bool mention_text(sqlite3 *db, Id ws, Id channel, Id actor, Id message, const char *body)
 {
     if (!strchr(body,'@')) return true;
     bool guest=actor && number(db,"SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND role='guest'",
         "ii",ws,actor);
+    int broadcast_allowed=guest ? 0 : -1; /* -1 until the first @all or @here asks. */
+    bool everyone=false, here=false;
     MentionCode code={0};
     unsigned handled=0;
     for (const char *p=body; *p && handled<64; p++) {
@@ -254,7 +268,11 @@ static bool mention_text(sqlite3 *db, Id ws, Id channel, Id actor, Id message, c
         } else {
             const char *name=p+1;
             size_t length=strcspn(name," \t\r\n.,!?;:)]}");
-            if (!guest && broadcast(name,length) && !mention_population(db,channel,actor,message,4,
+            if (!broadcast(name,length) || everyone || (length!=3 && here)) continue;
+            if (broadcast_allowed<0) broadcast_allowed=may_broadcast(db,ws,channel,actor);
+            if (!broadcast_allowed) continue;
+            if (length==3) everyone=true; else here=true;
+            if (!mention_population(db,channel,actor,message,4,
                 length==4 ? "cm.user_id IS NOT NULL AND EXISTS(SELECT 1 FROM workspace_people u "
                     "WHERE u.workspace_id=c.workspace_id AND u.id=m.user_id AND "
                     "(u.presence='online' OR (u.presence='automatic' AND m.seen>=unixepoch()-180)))"

@@ -147,6 +147,12 @@ static Id slack_dm(Context *c, Json *meta, Json *users)
     }
     Id channel = number(c->db, "SELECT id FROM channels WHERE workspace_id=? AND kind='dm' AND name=?", "is",
                         c->workspace, name);
+    /* Admins can't open other members' DMs: keep their imported history apart instead of planting it there. */
+    if (channel && total == 2 && !channel_joined(c->db, channel, c->actor->id)) {
+        snprintf(name, sizeof(name), "slack-%s", slack_id);
+        channel = number(c->db, "SELECT id FROM channels WHERE workspace_id=? AND kind='dm' AND name=?", "is",
+                         c->workspace, name);
+    }
     if (!channel) {
         if (!run_sql(c->db, "INSERT INTO channels(workspace_id,name,topic,kind) VALUES(?,?,?,'dm')", "iss",
                      c->workspace, name, title))
@@ -220,7 +226,7 @@ static bool slack_messages(Context *c, Id channel, Json *messages, Json *users, 
         bool stored = !text.failed &&
                       run_sql(c->db,
                               "INSERT INTO messages(channel_id,user_id,original_author,body,slack_ts,created) "
-                              "VALUES(?,nullif(?,0),substr(?,1,80),substr(?,1,32000),?,?) ON "
+                              "VALUES(?,nullif(?,0),substr(?,1,80),substr(?,1,32000),?,min(?,unixepoch())) ON "
                               "CONFLICT(channel_id,slack_ts) DO NOTHING",
                               "iisssi", channel, user, name, text.data ? text.data : "", timestamp, created);
         clear(&text);

@@ -1,4 +1,5 @@
 #include "chat.h"
+#include <arpa/inet.h>
 #include "bare_identity.h"
 #include "bare_mail.h"
 #ifdef APP_HTML
@@ -25,14 +26,20 @@ static bool google_issuer(const char *issuer)
     return !strcmp(issuer,"https://accounts.google.com") || !strcmp(issuer,"accounts.google.com");
 }
 
+/* A loopback TCP peer, or none in the in-process test harness. */
+static bool loopback_peer(const bare_request *r)
+{
+    bare_str peer=bare_request_peer(r);
+    return !peer.len || (peer.len==9 && !memcmp(peer.data,"127.0.0.1",9)) || (peer.len==3 && !memcmp(peer.data,"::1",3));
+}
+
 static bool local_demo(bare_request *r)
 {
-    bare_str peer=bare_request_peer(r), host=bare_request_header(r,"Host");
+    bare_str host=bare_request_header(r,"Host");
     const char *name=request_string(r,host);
     size_t len=name[0]=='[' && !strncmp(name,"[::1]",5) ? 5 : strcspn(name,":");
     if (name[len] && (name[len]!=':' || !name[len+1] || name[len+1+strspn(name+len+1,"0123456789")])) return false;
-    bool loopback=(peer.len==9 && !memcmp(peer.data,"127.0.0.1",9)) || (peer.len==3 && !memcmp(peer.data,"::1",3));
-    return enabled("CHAT_DEMO") && loopback && ((len==9 && !memcmp(name,"127.0.0.1",9)) ||
+    return enabled("CHAT_DEMO") && bare_request_peer(r).len && loopback_peer(r) && ((len==9 && !memcmp(name,"127.0.0.1",9)) ||
         (len==9 && !memcmp(name,"localhost",9)) || (len==5 && !memcmp(name,"[::1]",5)));
 }
 
@@ -285,7 +292,8 @@ bare_response *home(bare_request *r)
         if (path.len <= 256)
             snprintf(page, sizeof(page), "%.*s%s%.*s", (int)path.len, path.data, query.len ? "?" : "",
                      (int)query.len, query.data ? query.data : "");
-        if (!enabled("CHAT_DEMO"))
+        /* Demo sign-in hands out the seeded owner's session, so keep it on loopback like local_demo. */
+        if (!enabled("CHAT_DEMO") || !loopback_peer(r))
             return bare_redirect(r, login_redirect(r, page));
         sqlite3 *db = chat_db(bare_request_app_context(r));
         Id demo = number(db, "SELECT id FROM users WHERE email='maya@studio.example' AND password IS NULL", "");
@@ -582,23 +590,41 @@ static bool onboarding(sqlite3 *db, Id user, const char *name)
     return result;
 }
 
+#define COUNT_ATTEMPT "INSERT INTO sign_in_limits(key,bucket) VALUES(?,unixepoch()/300) " \
+    "ON CONFLICT(key,bucket) DO UPDATE SET attempts=attempts+1"
+
+/* A peer on loopback or a private network is a reverse proxy or an internal client. */
+static bool private_peer(bare_request *r)
+{
+    const char *peer=request_string(r,bare_request_peer(r));
+    unsigned char a[16];
+    if (!*peer) return true;
+    if (inet_pton(AF_INET,peer,a)==1)
+        return a[0]==10 || a[0]==127 || (a[0]==172 && (a[1]&0xf0)==16) || (a[0]==192 && a[1]==168);
+    return inet_pton(AF_INET6,peer,a)==1 &&
+        ((a[0]&0xfe)==0xfc || !memcmp(a,"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\1",16));
+}
+
 static bool count_attempt(sqlite3 *db, bare_request *r, const char *email, const char *scope)
 {
     char normalized[290], account[65], network[65];
     snprintf(normalized,sizeof(normalized),"%s:%s",scope,email);
     for (char *cursor=normalized; *cursor; ++cursor) *cursor=(char)tolower((unsigned char)*cursor);
     sha(normalized,account);
+    /* Behind a reverse proxy every request has the proxy's address, and one shared network bucket would let
+     * a single client block every sign-in. Count those attempts per account only.
+     * ponytail: per-client network buckets need the proxy's client address (bare trusted proxies). */
+    bool shared=private_peer(r);
     snprintf(normalized,sizeof(normalized),"%s:network:%s",scope,request_string(r,bare_request_peer(r)));
     sha(normalized,network);
     if (!run_sql(db,"BEGIN IMMEDIATE","")) return false;
     bool mail=!strcmp(scope,"mail");
     bool allowed=number(db,"SELECT attempts FROM sign_in_limits WHERE key=? AND bucket=unixepoch()/300","s",account) <
             (mail ? 3 : 14) &&
-        number(db,"SELECT attempts FROM sign_in_limits WHERE key=? AND bucket=unixepoch()/300","s",network) <
-            250;
+        (shared || number(db,"SELECT attempts FROM sign_in_limits WHERE key=? AND bucket=unixepoch()/300","s",network) <
+            250);
     if (allowed)
-        allowed=run_sql(db,"INSERT INTO sign_in_limits(key,bucket) VALUES(?,unixepoch()/300),(?,unixepoch()/300) "
-            "ON CONFLICT(key,bucket) DO UPDATE SET attempts=attempts+1","ss",account,network) &&
+        allowed=run_sql(db,COUNT_ATTEMPT,"s",account) && (shared || run_sql(db,COUNT_ATTEMPT,"s",network)) &&
             run_sql(db,"COMMIT","");
     if (!allowed) run_sql(db,"ROLLBACK","");
     return allowed;
@@ -781,12 +807,15 @@ bare_response *sso(bare_request *r)
                *email = request_string(r, verified.email);
     if (!account_email(email))
         return sso_denied(r,"email",422,"Your identity provider must share a verified email.");
+    /* The email links and admits accounts, so every issuer must vouch for it, not only Google. */
+    bool confirmed=matching(bare_request_header(r,"X-Chat-SSO-Email-Verified"),"true");
     char gmail[255]="";
+    if (!confirmed && !google_issuer(issuer))
+        return sso_denied(r,"email",403,"Your identity provider must share a verified email.");
     if (google_issuer(issuer)) {
         const char *domain=strrchr(email,'@')+1;
         const char *hosted=request_string(r,bare_request_header(r,"X-Chat-SSO-Hosted-Domain"));
         bool gmail_domain=!strcasecmp(domain,"gmail.com");
-        bool confirmed=matching(bare_request_header(r,"X-Chat-SSO-Email-Verified"),"true");
         if (!confirmed || (!gmail_domain && (!*hosted || strcasecmp(domain,hosted))))
             return sso_denied(r,"email",403,"Use an account hosted by Gmail or Google Workspace, or sign in with email.");
         /* Gmail routes dotted and plus-tagged addresses to the same mailbox.

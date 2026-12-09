@@ -14,7 +14,7 @@ The upload ceiling applies to the ZIP. See [Production configuration](/docs/conf
 | Area | Super Simple Chat supports | Check before switching |
 | --- | --- | --- |
 | Everyday chat | Channels, threads, DMs, formatting, search, files, scheduled sends, pins, bookmarks, mentions, and reactions | Group DMs hold up to nine people. Clients run in the browser and install as a PWA. |
-| History | Slack JSON messages, authors, timestamps, threads, and file links | Scope depends on the export. Imported DMs need matching accounts for everyone. File links keep their original permissions. |
+| History | Slack JSON messages, authors, timestamps, threads, and file links | Scope depends on the export. Imported DMs need matching accounts for everyone. An admin who isn’t part of an existing DM imports its history as a separate conversation. Imported messages carry an Imported label and are never dated after the import. File links keep their original permissions. |
 | Calls | One-to-one and group calls, screen sharing, annotations, and recordings with Videocalls | Videocalls is a separate service. Large conferences, dial-in, and AI call notes are outside current coverage. |
 | Administration | Workspace roles, guests, groups, retention, audit log, and brokered OIDC single sign-on | SCIM, eDiscovery, legal holds, DLP, and Slack Connect are outside current coverage. |
 | Apps | Supported Slack Web API methods, signed message events, webhooks, and slash commands | Check SDK methods before cutover. Slack Marketplace installation, OAuth, Socket Mode, Workflow Builder, and full interactive Block Kit are outside current coverage. |

@@ -1,4 +1,8 @@
 {$CHAT_EDGE_HOST:chat.example.com} {
+    encode zstd gzip
+    # Slack-compatible hook URLs carry their secret in the path: keep them out of access logs.
+    @hook_secrets path /hooks/slack/* /hooks/slash/*
+    log_skip @hook_secrets
     route {
         request_header -X-Chat-Broker-Key
         request_header -X-Chat-SSO-Subject

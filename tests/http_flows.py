@@ -1,5 +1,6 @@
 """Exercise Chat over a real socket and disposable SQLite database."""
 from base64 import b64decode
+import hashlib
 import io
 import json
 import os
@@ -61,10 +62,13 @@ class Client:
 def fixture(owner_email, guest_email):
     contents = {
         "users.json":[{"id":"U123","real_name":"Owner","profile":{"email":owner_email}},
-                      {"id":"U456","real_name":"Guest","profile":{"email":guest_email}}],
+                      {"id":"U456","real_name":"Guest","profile":{"email":guest_email}},
+                      {"id":"U789","real_name":"Member","profile":{"email":"member@example.test"}}],
         "channels.json":[{"id":"C001","name":"imported","topic":{"value":"Migration sample"}}],
         "groups.json":[{"id":"G123","name":"imported-private","members":["U123"]}],
-        "dms.json":[{"id":"D001","members":["U123","U456"]},{"id":"D002","members":["U123","U555"]}],
+        "dms.json":[{"id":"D001","members":["U123","U456"]},{"id":"D002","members":["U123","U555"]},
+                    {"id":"D003","members":["U456","U789"]}],
+        "D003/2025-01-02.json":[{"type":"message","user":"U456","ts":"4102444800.1","text":"Planted in their DM"}],
         "D001/2025-01-02.json":[{"type":"message","user":"U123","ts":"1735780983.1","text":"Imported DM"}],
         "D002/2025-01-02.json":[{"type":"message","user":"U123","ts":"1735780999.1","text":"Unmapped and skipped"}],
         "G123/2025-01-02.json":[{"type":"message","user":"U123","ts":"1735781000.1","text":"Private import"}],
@@ -251,8 +255,19 @@ def run(base, database):
     owner.settings(ws,"integration-toggle",{"id":inbound["id"],"enabled":False})
     owner.call("/hooks/messages",{"text":"Should fail"},headers={"Authorization":"Bearer "+inbound["token"]},code=401)
 
+    with sqlite3.connect(database) as conn:
+        pair=conn.execute("INSERT INTO channels(workspace_id,name,kind) VALUES(?,?,'dm')",
+                          (ws,f"{min(mid,gid)}-{max(mid,gid)}")).lastrowid
+        conn.executemany("INSERT INTO channel_members(channel_id,user_id) VALUES(?,?)",[(pair,mid),(pair,gid)])
     imported=owner.call(endpoint+"/import",fixture("owner@example.test","guest@example.test"),mime="application/zip")
-    assert imported == {"messages":4,"skipped":1}, imported
+    assert imported == {"messages":5,"skipped":1}, imported
+    # An admin import must not write into a DM the admin can't open, nor date messages in the future.
+    assert b"Planted in their DM" not in member.call(f"{endpoint}/c/{pair}/timeline")
+    with sqlite3.connect(database) as conn:
+        copy,name,created=conn.execute("SELECT c.id,c.name,m.created FROM messages m JOIN channels c ON c.id=m.channel_id "
+                                       "WHERE m.body='Planted in their DM'").fetchone()
+    assert name=="slack-D003" and created<=time.time(), (name,created)
+    assert b"Imported</small>" in member.call(f"{endpoint}/c/{copy}/timeline")
     again=owner.call(endpoint+"/import",fixture("owner@example.test","guest@example.test"),mime="application/zip")
     assert again["messages"]==0, again
     channels=owner.call(endpoint+"/state")["channels"]
@@ -334,6 +349,11 @@ def run(base, database):
     owner.settings(ws,"invite",{"email":"sso@example.test","role":"member"})
     sso.call("/auth/sso",code=401)
     headers={"X-Chat-Broker-Key":key,"X-Chat-SSO-Email":"sso@example.test","X-Chat-SSO-Subject":"dex-user-stable"}
+    sso.call("/auth/sso",headers=headers,code=403)
+    # An unverified broker email must not link the owner's password account either.
+    sso.call("/auth/sso",headers=dict(headers,**{"X-Chat-SSO-Email":"owner@example.test",
+        "X-Chat-SSO-Email-Verified":"false"}),code=403)
+    headers["X-Chat-SSO-Email-Verified"]="true"
     sso.call("/auth/sso",headers=headers)
     sso.session()
     sso_id=sso.call("/state")["me"]["id"]
@@ -524,6 +544,21 @@ def run(base, database):
     assert activity(guest,active)["reason"]==4 and not activity(member,active)
     all_msg=send("Morning @all!")
     assert activity(member,all_msg)["reason"]==4 and activity(guest,all_msg)["reason"]==4
+    # Past 100 members only admins and channel managers fan out @all.
+    with sqlite3.connect(database) as conn:
+        first=conn.execute("SELECT coalesce(max(id),0)+1 FROM users").fetchone()[0]
+        conn.executemany("INSERT INTO users(email,name,initials) VALUES(?,?,'CR')",
+                         ((f"crowd{i}@example.test",f"Crowd {i}") for i in range(100)))
+        conn.execute("INSERT INTO members(workspace_id,user_id,role) SELECT ?,id,'member' FROM users WHERE id>=?",(ws,first))
+        conn.execute("INSERT OR IGNORE INTO channel_members(channel_id,user_id) SELECT ?,id FROM users WHERE id>=?",(general,first))
+    crowded=member.call(chat+"/messages/send",{"body":"Crowd @all"})["id"]
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT count(*) FROM activity WHERE message_id=? AND reason=4",(crowded,)).fetchone()==(0,)
+    assert activity(member,send("Admin @all"))["reason"]==4
+    with sqlite3.connect(database) as conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("DELETE FROM channel_members WHERE user_id>=?",(first,))
+        conn.execute("DELETE FROM members WHERE user_id>=?",(first,))
     example=send('```json\n{"notice": "literal ` @all @Atlas"}\n```')
     assert not activity(member,example) and not activity(guest,example)
     assert b'literal ` @all @Atlas' in owner.call(chat+f"/timeline?around={example}")
@@ -648,6 +683,17 @@ def run(base, database):
     owner.call(target+"/details/archive",{})
     owner.call(target+"/details/delete",{})
     owner.call(target+"/timeline",code=404)
+    # Behind a proxy every peer is loopback: a full network bucket must not block other accounts.
+    bucket=int(time.time())//300
+    network=hashlib.sha256(b"password:network:127.0.0.1").hexdigest()
+    with sqlite3.connect(database) as conn:
+        conn.executemany("INSERT OR REPLACE INTO sign_in_limits(key,bucket,attempts) VALUES(?,?,250)",
+                         [(network,bucket),(network,bucket+1)])
+    flood=Client(base)
+    for _ in range(14):
+        flood.call("/authenticate/login",{"email":"nobody@example.test","password":"wrong-password"},code=401)
+    flood.call("/authenticate/login",{"email":"nobody@example.test","password":"wrong-password"},code=429)
+    Client(base).call("/authenticate/login",{"email":"owner@example.test","password":"chat-test-pwd"})
     with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]
