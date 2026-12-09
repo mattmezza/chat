@@ -9,6 +9,7 @@
 /* ponytail: include the sources to reach their static parsers; app-test links without these objects. */
 #include "chat.c"
 #include "links.c"
+#include "push.c"
 
 static double cpu_ms(void)
 {
@@ -75,6 +76,22 @@ int main(void)
     assert(!read_json(BARE_STR("{\"status\":\"\xed\xa0\x80\"}")));
     assert(!read_json(BARE_STR("{\"status\":\"\xf4\x90\x80\x80\"}")));
     assert(!read_json(BARE_STR("{\"status\":\"\xf0\x9f")));
+
+    /* ECDSA signatures differ per signing, so equal headers mean the JWT was reused. */
+    char vapid_file[] = "/tmp/chat-vapid.XXXXXX", jwt[800], jwt_again[800];
+    FILE *pem = fdopen(mkstemp(vapid_file), "w");
+    EVP_PKEY *pair = EVP_EC_gen("prime256v1");
+    assert(pem && pair && PEM_write_PrivateKey(pem, pair, NULL, NULL, 0, NULL, NULL) == 1);
+    fclose(pem);
+    EVP_PKEY_free(pair);
+    assert(setenv("CHAT_VAPID_KEY_FILE", vapid_file, 1) == 0);
+    assert(vapid("https://fcm.googleapis.com", jwt) && vapid("https://fcm.googleapis.com", jwt_again) &&
+           !strcmp(jwt, jwt_again));
+    assert(vapid("https://updates.push.services.mozilla.com", jwt_again) && strcmp(jwt, jwt_again));
+    assert(setenv("CHAT_VAPID_KEY_FILE", "/nonexistent/vapid.pem", 1) == 0);
+    assert(!vapid("https://fcm.googleapis.com", jwt_again) && !push_configured());
+    unlink(vapid_file);
+    assert(unsetenv("CHAT_VAPID_KEY_FILE") == 0);
 
     char path[] = "/tmp/chat-test.XXXXXX";
     int file = mkstemp(path);
