@@ -77,11 +77,8 @@ bool save_message_links(sqlite3 *db,Id message,const char *body)
     return true;
 }
 
-void render_link_cards(Buffer *b,sqlite3 *db,Id message)
+void render_link_cards(Buffer *b,Json *cards)
 {
-    Json *cards=rows(db,"SELECT p.id,p.url,p.host,p.title,p.description,p.icon IS NOT NULL AS icon FROM message_links ml "
-        "JOIN link_cards p ON p.id=ml.link_id WHERE ml.message_id=? AND (p.title<>'' OR p.description<>'') "
-        "ORDER BY ml.rowid","i",message);
     for (size_t i=0;i<json_object_array_length(cards);i++) {
         Json *card=json_object_array_get_idx(cards,i);
         buf(b,"<a class=\"link-preview\" target=\"_blank\" rel=\"noopener noreferrer\" href=\"");
@@ -100,7 +97,6 @@ void render_link_cards(Buffer *b,sqlite3 *db,Id message)
         }
         buf(b,"</span></a>");
     }
-    json_object_put(cards);
 }
 
 bare_response *link_icon(bare_request *r)
