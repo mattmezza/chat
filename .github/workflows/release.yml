@@ -65,6 +65,12 @@ jobs:
           export CHAT_TEST_APP=artifacts/supersimplechat-linux-amd64 SSC_TEST_VIDEOCALLS=artifacts/videocalls
           npm run test:browser
           SSC_TEST_CALLS_ONLY=1 npm run test:browser
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/mattmezza/supersimple.chat/releases/download/v0.7.8/supersimplechat-linux-amd64 \
+            -o artifacts/legacy-chat
+          echo 'a097d1d1daeff1d5f4c0ea19668a610306a2f283d21d697ad4e68db11d8b0cca  artifacts/legacy-chat' | sha256sum -c
+          chmod +x artifacts/legacy-chat
+          node tests/pwa_upgrade.mjs artifacts/legacy-chat "$CHAT_TEST_APP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: supersimplechat-${{ matrix.arch }}
