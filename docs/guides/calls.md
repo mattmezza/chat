@@ -22,7 +22,7 @@ Your teammates see **In a call** while you participate. Set your own call status
 
 Open **Devices** to switch your microphone or camera. On a phone, find it under **More**. Browsers that expose speaker selection can switch audio output there too. Devices without browser speaker selection use the system output. Tap **Space** in the call window to mute or unmute. Hold **Space** to push to talk when muted or to mute temporarily when unmuted. Typing in the call chat keeps its usual keyboard behavior. [Browser audio output support](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/setSinkId)
 
-Choose **Portrait blur** or **Standard blur** under **Devices → Camera background**. The browser downloads the effect on first use. Compatible devices run segmentation in a WebAssembly SIMD worker.
+Choose **Portrait blur** or **Standard blur** under **Devices → Camera background**. The browser downloads the effect on first use. Compatible devices run segmentation in a WebAssembly SIMD worker. This browser remembers your microphone, camera, speakers, mute state, camera state, and blur across calls. Voice calls start with the camera off. Choose the default call type for this device in **Preferences → Calls**.
 
 To verify a deployment, join from two distinct member accounts and try each microphone and camera, screen sharing, annotations, and the call chat. Test from another network to exercise TURN. Hosts and channel managers can end a call or remove a participant.
 

@@ -1,6 +1,8 @@
 ## Write and share in conversations
 
-Choose **More message actions** to quote, pin, save, or follow a message. The composer shows an excerpt when you quote a message. Start a line with `> ` to format your own block quote, or choose **Block quote** in the formatting toolbar. Open **Pins** or **N pinned** in the conversation header to jump to pinned messages.
+Use the pencil on your message to edit it while the workspace’s edit window is open. Choose **More message actions** to quote, pin, save, or follow a message. The composer shows an excerpt when you quote a message. Start a line with `> ` to format your own block quote, or choose **Block quote** in the formatting toolbar. Open **Pins** or **N pinned** in the conversation header to jump to pinned messages.
+
+Open **Threads** to browse conversations with replies, ordered by the latest reply. Use **Unread** or **Read** to filter the list and **Previous page** or **Next page** to browse. With automatic reading disabled in Preferences, use the checkmark to mark a thread as read.
 
 Open a search result or Activity entry to see the message in context. Scroll up or down for more history, or use **Jump to newest** to return to the end of the conversation. Select a date divider for **Today**, **Yesterday**, the preceding weekdays, or a custom date.
 
