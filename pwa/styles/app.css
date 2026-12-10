@@ -265,13 +265,8 @@ button:disabled {
 :where(:focus) {
   outline: none;
 }
-:where(button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
-  outline: 1px solid color-mix(in srgb, currentColor 75%, transparent);
-  outline-offset: -1px;
-}
 :is(.chat-scroll, .thread-reader):focus-visible {
-  outline: none;
-  box-shadow: inset 2px 0 var(--line-strong);
+  box-shadow: inset 2px 0 var(--muted-2);
 }
 a {
   color: inherit;
@@ -837,8 +832,8 @@ a {
 .pop-menu .mobile-profile-action { display: none; }
 .author-name { font-weight: 760; text-align: start; }
 .author-name:hover { text-decoration: underline; }
-.author-avatar { flex: none; align-self: start; border-radius: 8px; }
-.author-avatar:hover { outline: 2px solid var(--brand); }
+.author-avatar { position: relative; flex: none; align-self: start; border-radius: 8px; }
+.author-avatar:hover .avatar { opacity: .85; }
 .member-pagination {
   display: flex;
   justify-content: space-between;
@@ -1315,7 +1310,6 @@ a {
 }
 .composer textarea {
   border: 0;
-  outline: 0 !important;
   background: transparent;
   color: var(--text);
   display: block;
@@ -2562,7 +2556,6 @@ a {
 .profile-photo .avatar { width: 52px; height: 52px; font-size: 15px; }
 .photo-upload { cursor: pointer; position: relative; }
 .photo-upload input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
-.photo-upload:focus-within { outline: 1px solid var(--brand); outline-offset: -1px; }
 .profile-name-fields, .status-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .status-fields { grid-template-columns: minmax(70px,100px) minmax(0,1fr); }
 .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -2824,7 +2817,6 @@ button.mention:hover { text-decoration: underline; }
   background: transparent;
   color: var(--text);
 }
-.dm-recipient-search input:focus { outline: none; }
 .dm-recipient-search input::placeholder { color: var(--muted-2); }
 .recipient-chip {
   display: inline-flex;
@@ -3935,10 +3927,34 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
   }
 }
 
+:is(button, a[href], input, select, textarea, summary):not(:where(.dm-recipient-search input, .composer textarea,
+  .photo-upload input, input[type="checkbox"], input[type="radio"], .author-avatar, .rail-workspace, .top-profile)):focus-visible,
+.photo-upload:has(input:focus-visible) {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-position: center calc(100% - 2px);
+  background-repeat: no-repeat;
+  background-size: min(16px, 45%) 2px;
+}
+:is(input[type="checkbox"], input[type="radio"]):focus-visible { filter: drop-shadow(0 2px var(--muted-2)); }
+:is(.author-avatar, .rail-workspace, .top-profile):focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -4px;
+  margin-inline: auto;
+  width: 14px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  pointer-events: none;
+}
+.top-profile:focus-visible::after { background: var(--rail-fg); }
+
 @media (forced-colors: active) {
-  :is(.chat-scroll, .thread-reader, .dm-recipient-search input):focus-visible,
+  :is(button, a[href], input, select, textarea, summary, [tabindex="0"]):focus-visible,
+  .photo-upload:has(input:focus-visible),
   .recipient-results .people-row[aria-selected="true"] {
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
+  :is(input[type="checkbox"], input[type="radio"]):focus-visible { filter: none; }
 }

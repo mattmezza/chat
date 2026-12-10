@@ -662,8 +662,15 @@ workflows: try {
     await badge.getByText('2',{exact:true}).waitFor(timeout);
     assert.equal(await badge.getAttribute('aria-pressed'),'true');
     await row.hover();
-    await row.getByRole('button',{name:'More message actions',exact:true}).click();
+    const desktopActionsButton=row.getByRole('button',{name:'More message actions',exact:true});
+    await desktopActionsButton.press('Enter');
     assert.equal(await row.locator('.message-menu > button').last().getAttribute('data-action'),'delete');
+    await owner.keyboard.press('Escape');
+    assert.equal(await desktopActionsButton.evaluate(el=>{
+        const style=getComputedStyle(el);
+        return document.activeElement===el && style.outlineStyle==='none' && style.backgroundImage.startsWith('linear-gradient');
+    }),true);
+    await desktopActionsButton.press('Enter');
     await row.getByRole('button',{name:'Add reaction',exact:true}).click();
     const reaction=owner.getByRole('dialog',{name:'Add reaction'});
     await reaction.getByRole('button',{name:'Recent',exact:true}).waitFor(timeout);
@@ -990,7 +997,10 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.ok(await conversation.locator('.recipient-results').evaluate(el=>parseFloat(getComputedStyle(el).borderTopLeftRadius)>0));
     await recipient.press('Escape');
     assert.equal(await recipient.getAttribute('aria-expanded'),'false');
-    assert.equal(await recipient.evaluate(el=>document.activeElement===el && getComputedStyle(el).outlineStyle==='none'),true);
+    assert.equal(await recipient.evaluate(el=>{
+        const style=getComputedStyle(el);
+        return document.activeElement===el && style.outlineStyle==='none' && style.backgroundImage==='none';
+    }),true);
     await recipient.fill('Browser Member');
     const memberOption=suggestions.getByRole('option',{name:/Browser Member/});
     await memberOption.waitFor(timeout);
@@ -1280,7 +1290,12 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.keyboard.press('Escape');
     await recent.waitFor({state:'hidden'});
     assert.equal(await openRole(owner,'Recent chats').evaluate(el=>document.activeElement===el),true);
-    assert.ok(await openRole(owner,'Recent chats').evaluate(el=>parseFloat(getComputedStyle(el).outlineWidth)<=1));
+    await owner.keyboard.press('Tab');
+    await owner.keyboard.press('Shift+Tab');
+    assert.equal(await openRole(owner,'Recent chats').evaluate(el=>{
+        const style=getComputedStyle(el);
+        return document.activeElement===el && style.outlineStyle==='none' && style.backgroundImage.startsWith('linear-gradient');
+    }),true);
     await owner.keyboard.press('Enter');
     await recent.waitFor(timeout);
     await owner.mouse.click(16,100);
