@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { get, writable } from "svelte/store";
 import Meeting from "./Meeting.svelte";
 import ParticipantTile from "./ParticipantTile.svelte";
-import { createBackgroundProcessor, supportsBackgroundEffects } from "./background-effects.js";
+import { createBackgroundProcessor, supportsBackgroundEffects } from "/assets/chat/background-effects.mjs";
 import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-f82cf6c.js";
 
 export function createMeeting(ui) {
@@ -629,7 +629,9 @@ export function createMeeting(ui) {
     const value = event.target.value;
     render({ backgroundBusy: true }, current);
     try {
-      await current.sdk.setCameraProcessor(value === "off" ? null : createBackgroundProcessor({ mode: "blur", strength: value }));
+      await current.sdk.setCameraProcessor(value === "off" ? null : createBackgroundProcessor({
+        mode: "blur", strength: value, assetsUrl: "./",
+      }));
       render({ background: value }, current);
     } catch (reason) {
       event.target.value = get(current.view).background;

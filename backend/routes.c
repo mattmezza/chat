@@ -34,8 +34,14 @@ static bare_response *asset(bare_request *r)
         return problem(r, 404, "This asset belongs to a different release.");
     /* Esbuild chunk names also identify their bytes on the older URL scheme. */
     bool immutable = versioned || !strncmp(name, "chunk-", 6);
-    for (size_t i = 0; i < app_asset_count; i++)
-        if (!strcmp(name, app_assets[i].name)) return bare_asset_reply(r, &app_assets[i].asset, immutable);
+    for (size_t i = 0; i < app_asset_count; i++) {
+        if (strcmp(name, app_assets[i].name)) continue;
+        bare_response *response = bare_asset_reply(r, &app_assets[i].asset, immutable);
+        if (!strcmp(name, "background-segmenter.mjs"))
+            bare_response_header(response, "Content-Security-Policy",
+                                 "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'");
+        return response;
+    }
     return problem(r, 404, "Asset unavailable.");
 }
 

@@ -280,8 +280,13 @@ workflows: try {
         const cameraId=await cameraDevices.locator('option[value]:not([value=""])').first().getAttribute('value');
         await cameraDevices.selectOption(cameraId);
         const background=ownerCall.getByLabel('Camera background');
+        await Promise.all([
+            owner.waitForResponse(response=>response.ok() &&
+                new URL(response.url()).pathname.endsWith('/tfjs-backend-wasm-simd.wasm')),
+            background.selectOption('portrait'),
+        ]);
         for (const effect of ['portrait','standard','off']) {
-            await background.selectOption(effect);
+            if (effect!=='portrait') await background.selectOption(effect);
             await owner.waitForFunction(expected=>{
                 const control=document.querySelector('[data-camera-background]');
                 return !control.disabled && control.value===expected;
