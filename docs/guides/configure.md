@@ -32,6 +32,8 @@ For a systemd install, edit `/etc/supersimplechat/supersimplechat.env`. Keep sec
 
 Choose a writable disk directory using `SSC_BLOB_DIR`, or use a private S3-compatible bucket for file uploads, voice and video messages, recordings, avatars, and workspace icons. Attachment URLs use random IDs. Every request requires a signed-in user with access to the conversation. Open older attachments from their messages or the **Files** screen to get their current links.
 
+For self-hosted object storage, options include [RustFS](https://docs.rustfs.com/en/) and [MinIO](https://github.com/minio/minio). Super Simple Chat uses AWS Signature Version 4 and verifies TLS. Create a private bucket and scope the app’s credentials to that bucket.
+
 | Setting | Purpose |
 | --- | --- |
 | `SSC_S3_ENDPOINT` | HTTPS bucket URL without a trailing slash, such as `https://s3.example.com/chat-media`. |

@@ -1,14 +1,14 @@
 export const origin = "https://supersimple.chat";
 export const app = "https://app.supersimple.chat";
-const community = `${app}/login?join=d6311514e6`;
+export const community = `${app}/login?join=d6311514e6`;
 export const repo = "https://github.com/mattmezza/supersimple.chat";
-export const version = process.env.SSC_SITE_VERSION ?? "v0.12.0";
+export const version = process.env.SSC_SITE_VERSION ?? "v0.13.0";
 if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) throw new Error("SSC_SITE_VERSION must be a stable release tag");
 export const install = "curl -fsSL https://supersimple.chat/install.sh | sudo sh";
 export const mailbox = "info@supersimple.chat";
 export const operator = "Merola Software &amp; Services";
 export const studio = "https://matteo.merola.co/software";
-export const description = "Free, open-source team chat for the server you choose. Install on Linux or Docker, bring over Slack history, and keep your data.";
+export const description = "Free, open-source team chat for teams and communities. Self-host on Linux or Docker, import your Slack history, and choose where your messages and files live.";
 
 export function escape(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
@@ -24,9 +24,9 @@ const paths = {
   chat: '<path d="M20 11.5a6.5 6.5 0 0 1-6.5 6.5H9l-5 3v-5.5A6.5 6.5 0 0 1 8.5 5h5a6.5 6.5 0 0 1 6.5 6.5ZM8 11.5h.01m4 0h.01m4 0h.01"/>',
   box: '<path d="m3 7 9-4 9 4v10l-9 4-9-4V7Zm0 0 9 4 9-4m-9 4v10m-4.5-16 9 4"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-  check: '<path d="m4 12 5 5L20 6"/>',
-  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>',
-  cloud: '<path d="M7 18a4 4 0 0 1-.6-8A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9H7Z"/>',
+  people: '<circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 4a3 3 0 0 1 0 6m5 10v-2a4 4 0 0 0-3-4"/>',
+  history: '<path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7m2-5v5l3 2"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
 };
 
 export function icon(name) {
@@ -69,70 +69,73 @@ export const dpaEmail = email("Super Simple Chat data processing agreement", [
   "Any requirements for subprocessors or data transfers:",
 ]);
 
-function command(value, className = "") {
-  return `<div class="command ${className}"><span aria-hidden="true">$</span><code>${escape(value)}</code><button type="button" data-copy aria-label="Copy command" hidden>${icon("copy")}<span>Copy</span></button></div>`;
+function command(value) {
+  return `<div class="command"><span aria-hidden="true">$</span><code>${escape(value)}</code><button type="button" data-copy aria-label="Copy command" hidden>${icon("copy")}<span>Copy</span></button></div>`;
 }
 
-export const freeHostingPlan = "We’re planning free hosted workspaces on Contabo servers, with uploads stored in Contabo’s S3-compatible Object Storage.";
+export const freeHostingPlan = "Free hosted workspaces for your own team are planned. Today you can join the public community workspace or run your own instance.";
 export const mobileRoadmap = "Native iOS and Android apps are on the roadmap.";
+
 export const story = [
-  ["Keep the way your team works.", "Channels, DMs, and threads will feel familiar from the first day. Bring your Slack export and repoint bots that use supported Slack API methods.", "/docs/slack/", "See what moves from Slack", "box"],
-  ["Give the server less to do.", "Core chat ships in one executable with SQLite. Start it on Linux or Docker, and back up your messages alongside your files.", "/benchmarks/", "See the benchmarks", "server"],
-  ["Keep control of the conversation.", "Choose where to run it, how long to retain messages, and when to upgrade. The software is free under the MIT license, with no plan cap on history.", "/docs/backups/", "Read the backup guide", "lock"],
+  ["Invite the whole team", "A higher seat price at renewal can change who gets an account. With self-hosting, you can invite the contractor for a launch or the volunteers for an event. The MIT-licensed software has no per-seat fee. You cover infrastructure.", "/pricing/", "See pricing", "people"],
+  ["Find the decision six months later", "A new teammate needs the reasoning from a thread last spring. If your current plan limits history, check what its export includes before you move. Import your Slack JSON export, set your own retention, and search the history you keep.", "/docs/slack/", "See what moves from Slack", "history"],
+  ["Choose where your data lives", "Your team works across borders and your provider changes which regions it offers for backups. Self-hosting lets you choose where to run chat, put attachments on disk or in a private S3-compatible bucket, and decide where backups go.", "/docs/backups/", "Plan backups and recovery", "globe"],
 ];
 
 export const questions = [
-  ["What is Super Simple Chat?", "Super Simple Chat is a free, MIT-licensed team chat app for work and communities. The core app runs as one Linux executable with SQLite. It includes channels, threads, DMs, full-text search, file sharing, scheduled messages, and browser notifications."],
-  ["How much does Super Simple Chat cost?", 'Self-hosting is free, with no per-seat software fee or plan limits on channels or history. You cover your infrastructure. Managed hosting and migration are quoted by email. <a href="/pricing/">See hosting options</a>.'],
-  ["Can I bring our Slack history and bots?", 'Import the Slack JSON ZIP your workspace can export. Supported messages, authors, timestamps, and threads come across, and file links keep their original access rules. Self-hosted Slack SDK bots can use a new base URL and token for supported methods. <a href="/docs/slack/">Check what carries over</a>.'],
-  ["Do calls run in the same executable?", 'Voice and video calls, screen sharing, and meeting recordings use a separate <a href="/docs/calls/">Videocalls service</a>. Voice and video messages work in the core app.'],
-  ["Does it work on phones?", `Yes. Use it in your browser or install it as a web app today. On iOS, add it to your Home Screen for Web Push. ${mobileRoadmap} <a href="/docs/identity-notifications/#notifications">Set up notifications</a>.`],
-  ["Where can I host it?", 'Self-host it wherever you can run Linux or Docker. For managed hosting, we can discuss Europe, the US, or another region. <a href="/pricing/#free-hosted">See plans for free hosted workspaces</a>.'],
+  ["What is Super Simple Chat?", "Super Simple Chat is free, MIT-licensed team chat for work and communities. Core chat runs as one Linux executable with SQLite and includes channels, threads, DMs, full-text search, file sharing, scheduled messages, and browser notifications."],
+  ["How much does Super Simple Chat cost?", 'The self-hosted software is free, with no per-seat software fee or plan limits on channels or history. You cover infrastructure. We quote managed hosting and migration by email. <a href="/pricing/">See pricing and hosting options</a>.'],
+  ["Can I bring our Slack history and bots?", 'Import the Slack JSON ZIP your workspace can export. Supported messages retain authors, timestamps, and threads. File links keep their original access rules. Self-hosted Slack SDK bots can use a new base URL and token for supported methods. <a href="/docs/slack/">Check what carries over</a>.'],
+  ["Where does Super Simple Chat store messages and files?", 'A self-hosted instance stores messages in SQLite and files on local disk or in a private S3-compatible bucket. You choose where to run the server and where to keep backups. <a href="/docs/configure/#attachment-storage">See attachment storage options</a>.'],
+  ["Can people join my community with a link?", 'Yes. Set your workspace to allow anyone with a signup link and configure email delivery so new members can verify their address. <a href="/docs/identity-notifications/#invitations-and-workspace-signup">Set up invitations and signup links</a>.'],
+  ["Does it work on iOS and Android?", `Yes. Use it in your browser or install it as a web app today. On iOS, add it to your Home Screen for Web Push. ${mobileRoadmap} <a href="/docs/identity-notifications/#notifications">Set up notifications</a>.`],
+  ["Can we make voice and video calls?", 'Yes. Voice and video calls, screen sharing, and meeting recordings use a separate <a href="/docs/calls/">Videocalls service</a>. Voice and video messages work in the core app.'],
 ];
 
 function europe() {
   return '<span class="made-in-europe"><img src="/assets/europe.png" alt="" width="21" height="14">Made in Europe</span>';
 }
 
+function joinCommunity(style = "button accent") {
+  return link("Join the community", community, style, "arrow");
+}
+
 export function home({ peakRam }) {
   return `
   <section class="hero wrap">
     <div class="hero-copy">
-      <p class="eyebrow">Open-source team messaging</p>
-      <h1>Team chat you can <em>keep.</em></h1>
-      <p>Channels, threads, and DMs in one small program. Bring your Slack history and put it on a server you choose.</p>
-      <div class="actions">${link("Install for free", "/docs/install/", "button accent")} ${link("Try the demo", community, "button outline", "corner")} ${link("See hosting options", "/pricing/", "button outline", "")}</div>
-      <div class="hero-note">${europe()}<span class="note-divider" aria-hidden="true"></span><span>MIT licensed</span></div>
+      <h1>Self-hosted team chat you can <em>keep.</em></h1>
+      <p>Give your team or community a place to talk, share files, and find old decisions. Run it on a server you choose.</p>
+      <div class="actions">${joinCommunity()} ${link("Self-host on Linux or Docker", "/docs/install/", "button outline", "")}</div>
+      <p class="hero-note">Join our public workspace to try the app.</p>
     </div>
     <figure class="hero-art">
-      <img class="hero-bg" src="/media/blue-studio.webp" alt="" width="1344" height="896" fetchpriority="high">
-      <a class="app-preview" href="/media/desktop.webp" aria-label="Open the full Super Simple Chat screenshot">
-        <img src="/media/desktop.webp" alt="Super Simple Chat showing channels, a design discussion, and conversation details" width="1440" height="900" fetchpriority="high">
+      <img class="hero-bg" src="/media/blue-studio.webp" alt="" width="1344" height="896">
+      <a class="app-preview" href="/media/desktop.webp" aria-label="Open the full Super Simple Chat desktop screenshot">
+        <img src="/media/desktop.webp" alt="Studio North shows a design channel, a shared file, and channel details" width="1440" height="900" fetchpriority="high">
       </a>
-      <img class="phone-preview" src="/media/mobile.webp" alt="Super Simple Chat running on a phone" width="780" height="1688">
       <figcaption>Studio North demo workspace</figcaption>
     </figure>
   </section>
 
   <div class="metrics wrap" aria-label="Super Simple Chat by the numbers">
-    <div><strong>1</strong><span>Linux executable<br>for core chat</span></div>
-    <div><strong>${peakRam} <small>MiB</small></strong><span>Peak RAM in the<br><a href="/benchmarks/">chat benchmark</a></span></div>
     <div><strong>0</strong><span>Per-seat fees<br>when self-hosted</span></div>
+    <div><strong>1</strong><span>Linux executable<br>for core chat</span></div>
+    <div><strong>${peakRam} <small>MiB</small></strong><span>Peak RAM in the<br><a href="/benchmarks/">published chat benchmark</a></span></div>
   </div>
 
   <section class="feature-section wrap" id="features">
     <div class="section-intro">
-      <div><p class="eyebrow">Why Super Simple Chat</p><h2>Your conversations should be yours.</h2></div>
-      <p>Team chat is where decisions are made and work gets handed over. Keeping that history should be as simple as running the chat itself.</p>
+      <h2>What you control when you self-host</h2>
     </div>
     <div class="feature-grid">
       ${story.map(([title, summary, href, label, glyph]) => `<article class="feature-card"><span class="glyph">${icon(glyph)}</span><h3>${title}</h3><p>${summary}</p>${link(label, href, "text-link")}</article>`).join("")}
     </div>
   </section>
 
-  <section class="install-band">
+  <section class="install-band" id="self-hosting">
     <div class="wrap band-grid">
-      <div><h2>One command to get started.</h2><p>The installer checks the release checksum and sets up the service on Linux. There’s also a container for x86-64 and ARM64.</p></div>
+      <div><h2>Run chat on your infrastructure</h2><p>The Linux installer verifies the release checksum and sets up the service. Core chat uses SQLite. Run it as an executable or in Docker for x86-64 or ARM64.</p></div>
       <div class="terminal-card">
         <div class="terminal-head"><span aria-hidden="true"><i></i><i></i><i></i></span> Install on Linux</div>
         ${command(install)}
@@ -141,9 +144,16 @@ export function home({ peakRam }) {
     </div>
   </section>
 
-  <section class="region wrap">
-    <div><p class="eyebrow">${europe()}</p><h2>Run it where you need it.</h2><p>Keep chat on your infrastructure, or have us run it for you. For managed hosting, we can discuss Europe, the US, or another region that works for your team.</p>${link("Explore hosting", "/pricing/", "button outline")}</div>
-    <div class="hosting-preview"><span class="glyph">${icon("cloud")}</span><p class="eyebrow">On the roadmap</p><h3>Free hosted workspaces</h3><p>${freeHostingPlan}</p>${link("Ask about availability", freeHostingEmail, "text-link")}</div>
+  <section class="wrap everyday" aria-labelledby="everyday-title">
+    <figure class="mobile-art">
+      <img src="/media/mobile.webp" alt="Super Simple Chat in dark mode on a phone, with channel messages and the composer" width="780" height="1688" loading="lazy" decoding="async">
+    </figure>
+    <div class="everyday-copy">
+      <h2 id="everyday-title">Pick up the thread on any screen</h2>
+      <p>Give each project a channel, keep replies in threads, and send a DM when you need one person. Search across messages and files to find what you missed.</p>
+      <p>Use Super Simple Chat in your browser or install the web app on your phone today. ${mobileRoadmap}</p>
+      ${link("Install the web app and enable notifications", "/docs/identity-notifications/#notifications", "text-link")}
+    </div>
   </section>
 
   <section class="faq wrap">
@@ -151,30 +161,30 @@ export function home({ peakRam }) {
     <div class="questions">${questions.map(([question, answer]) => `<details><summary>${question}</summary><p>${answer}</p></details>`).join("")}</div>
   </section>
 
-  <section class="wrap final-cta"><div><h2>Ready to bring your team over?</h2><p>Start with a free install or ask us about hosting and migration.</p></div><div class="actions">${link("Install for free", "/docs/install/", "button accent")}${link("Talk about hosting", hostingEmail, "button outline", "")}</div></section>`;
+  <section class="wrap final-cta"><div><h2>Come say hello</h2><p>Meet the people building Super Simple Chat and try the app in our public workspace.</p></div><div class="actions">${joinCommunity()}${link("Read the install guide", "/docs/install/", "button outline", "")}</div></section>`;
 }
 
 export function pricing() {
-  return `<section class="wrap page-intro">
-    <h1>Free to run yourself.</h1>
-    <p>Install Super Simple Chat on your own server, or ask us about running it for you.</p>
+  return `<section class="wrap page-intro marketing-intro">
+    <h1>Free to self-host</h1>
+    <p>Run Super Simple Chat on your own Linux or Docker host, or ask us to run a workspace for you.</p>
   </section>
   <section class="wrap pricing-grid" aria-label="Ways to run Super Simple Chat">
-    <article class="price-card primary"><span class="glyph">${icon("server")}</span><h2>Self-hosted</h2><p class="price">Free</p><p>Run the MIT-licensed app on a Linux server or Docker host you control.</p><ul><li>No per-seat software fee</li><li>No plan limits on channels or history</li><li>SQLite with disk or S3-compatible attachment storage</li></ul>${link("Install Super Simple Chat", "/docs/install/", "button accent")}</article>
-    <article class="price-card"><span class="glyph">${icon("chat")}</span><h2>Managed hosting</h2><p class="price">By quote</p><p>Tell us what your team needs. We’ll discuss setup, backups, and ongoing care.</p><ul><li>Europe, US, or another agreed region</li><li>Discuss your domain and identity provider</li><li>Review data processing terms before setup</li></ul>${link("Ask about managed hosting", hostingEmail, "button outline")}</article>
+    <article class="price-card primary"><span class="glyph">${icon("server")}</span><h2>Self-hosted</h2><p class="price">Free</p><p>You cover infrastructure and manage updates and backups.</p><ul><li>MIT-licensed, with no per-seat software fee</li><li>Set your own channel access and history retention</li><li>SQLite with local disk or S3-compatible attachment storage</li></ul>${link("Install Super Simple Chat", "/docs/install/", "button accent")}</article>
+    <article class="price-card"><span class="glyph">${icon("chat")}</span><h2>Managed hosting</h2><p class="price">By quote</p><p>Tell us how your team works and where you need to host it.</p><ul><li>Europe, the US, or another agreed region</li><li>Discuss your domain, identity provider, and backups</li><li>Review <a href="/legal/dpa/">data processing terms</a> before setup</li></ul>${link("Ask about managed hosting", hostingEmail, "button outline")}</article>
   </section>
-  <section class="wrap migration-note" id="free-hosted"><div><p class="eyebrow">On the roadmap</p><h2>Free hosted workspaces</h2><p>${freeHostingPlan}</p></div>${link("Ask about availability", freeHostingEmail, "button outline")}</section>
-  <section class="wrap migration-note"><div><h2>Moving from Slack?</h2><p>Use the <a href="/docs/slack/">migration guide</a> yourself, or ask us for help with your export, import, and supported integrations.</p></div>${link("Request migration help", migrationEmail, "button outline")}</section>`;
+  <section class="wrap migration-note" id="free-hosted"><div><h2>Free hosted workspaces</h2><p>${freeHostingPlan}</p></div>${link("Ask about availability", freeHostingEmail, "button outline")}</section>
+  <section class="wrap migration-note"><div><h2>Moving from Slack?</h2><p>The <a href="/docs/slack/">migration guide</a> explains what your JSON export can bring over. Ask us for help with your export, import, and supported integrations.</p></div>${link("Request migration help", migrationEmail, "button outline")}</section>`;
 }
 
 export function about() {
-  return `<section class="wrap page-intro">
-    <p class="eyebrow">${europe()}</p><h1>We build chat you can run yourself.</h1>
-    <p>Super Simple Chat is a product by ${operator}. We make it easier for teams to keep their conversations, move their history, and run chat on infrastructure they choose.</p>
+  return `<section class="wrap page-intro marketing-intro">
+    <p class="eyebrow">${europe()}</p><h1>Why we built Super Simple Chat</h1>
+    <p>We wanted teams and communities to be able to run their own chat and take its history with them. We build Super Simple Chat at ${operator} in Zürich, Switzerland.</p>
   </section>
   <section class="wrap about-grid">
-    <div><h2>Why we built it</h2><p>Team chat holds the decisions and context that keep work moving. Switching tools can leave that history behind. Self-hosting can mean taking on a stack of services.</p><p>We built Super Simple Chat to make both easier. Core chat is one Linux program, there’s a Slack importer for your history, and the source is available under the MIT license.</p>${link("Explore the source code", repo, "text-link", "corner")}</div>
-    <div class="hosting-preview"><h2>Work with us</h2><p>We can help you plan a Slack migration or arrange hosting where your team needs it.</p><div class="actions">${link("Contact us", email("Super Simple Chat inquiry", ["I'd like to ask about Super Simple Chat."]), "button accent")}${link(operator, studio, "text-link", "corner")}</div></div>
+    <div><h2>Chat is part of the work</h2><p>Someone asks why you dropped a feature. The answer is in a thread from last spring, with a link to the design and a note from the contractor who worked on it. That thread is part of what the team learned, and the people who join next should be able to find it.</p><p>We built an app you can install on your own server, with searchable history, export tools, and a Slack importer. SQLite keeps the core setup small. The source is available under the MIT license.</p>${link("Explore the source code", repo, "text-link", "corner")}</div>
+    <div class="hosting-preview"><h2>Meet us in the community</h2><p>Try the app, ask a question about self-hosting, or tell us what your team needs.</p><div class="actions">${joinCommunity()}${link("Contact us", email("Super Simple Chat inquiry", ["I'd like to ask about Super Simple Chat."]), "text-link")}</div></div>
   </section>`;
 }
 
@@ -189,16 +199,14 @@ export function shell({ title, summary, url, html, assets, type = "website", noi
     ["Benchmarks", "/benchmarks/", "benchmarks"],
     ["Docs", "/docs/", "docs"],
     ["Pricing", "/pricing/", "pricing"],
-    ["About", "/about/", "about"],
   ];
   const nav = menu.map(([label, href, active]) => `<a href="${href}"${active && active === section ? ' aria-current="page"' : ""}>${label}</a>`).join("");
-  const github = link("GitHub", repo, "nav-github", "corner");
-  const openApp = link("Open app", app, "button dark small", "");
-  const installApp = link("Install", "/docs/install/", "button outline small", "");
+  const login = link("Sign in", app, "nav-login", "");
+  const signup = joinCommunity("button accent small");
   const canonical = origin + url;
   const image = origin + assets[preview];
   const imageAlt = preview === "benchmark-social" ? "Super Simple Chat benchmark results" : "Super Simple Chat team messaging on desktop and mobile";
-  const fullTitle = url === "/" ? title : `${title} | Super Simple Chat`;
+  const fullTitle = title.includes("Super Simple Chat") ? title : `${title} | Super Simple Chat`;
   return `<!doctype html>
 <html lang="${language}">
 <head>
@@ -206,7 +214,7 @@ export function shell({ title, summary, url, html, assets, type = "website", noi
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(fullTitle)}</title>
 <meta name="description" content="${escape(summary)}">
-<meta name="theme-color" content="#f7f8fc">
+<meta name="theme-color" content="#f8faff">
 ${noindex ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${canonical}">`}
 ${alternate}
 <link rel="describedby" href="${origin}/llms.txt" type="text/plain">
@@ -237,14 +245,17 @@ ${schema ? `<script type="application/ld+json">${JSON.stringify(schema).replaceA
 <header class="site-header"><div class="wrap header-inner">
 ${brand()}
 <nav class="desktop-nav" aria-label="Main">${nav}</nav>
-<div class="header-actions">${github}${installApp}${openApp}</div>
-<details class="mobile-menu"><summary aria-label="Open navigation">${icon("menu")}</summary><nav aria-label="Main">${nav}${installApp}${openApp}${github}</nav></details>
+<div class="header-actions">${login}${signup}</div>
+<div class="mobile-actions">
+<a class="button accent small" href="${community}" aria-label="Join the community">Join</a>
+<details class="mobile-menu"><summary aria-label="Open navigation">${icon("menu")}</summary><nav aria-label="Main">${nav}${login}${signup}</nav></details>
+</div>
 </div></header>
 <main id="main">${html}</main>
 <footer class="site-footer"><div class="wrap">
 <div class="footer-grid">
 <div>${brand()}<p>${europe()}</p></div>
-<nav aria-label="Product"><strong>Product</strong><a href="${app}">Open app</a><a href="/docs/install/">Install</a><a href="/docs/">Documentation</a><a href="/pricing/">Pricing</a><a href="/benchmarks/">Benchmarks</a><a href="${repo}">Source code</a></nav>
+<nav aria-label="Product"><strong>Product</strong><a href="${community}">Join the community</a><a href="${app}">Sign in</a><a href="/docs/install/">Install</a><a href="/docs/">Documentation</a><a href="/pricing/">Pricing</a><a href="/benchmarks/">Benchmarks</a><a href="${repo}">Source code</a></nav>
 <nav aria-label="Company"><strong>Company</strong><a href="/about/">About</a><a href="/legal/privacy/">Privacy</a><a href="/legal/datenschutz/" lang="de">Datenschutz</a><a href="/legal/terms/">Terms</a><a href="/legal/dpa/">Data processing agreement</a></nav>
 <div class="footer-contact"><strong>Contact</strong><a href="mailto:${mailbox}">${mailbox}</a><a href="${studio}">${operator}</a></div>
 </div>

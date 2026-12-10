@@ -3,7 +3,7 @@ import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked } from "marked";
-import { about, dpaEmail, description, escape, freeHostingPlan, home, icon, notFound, origin, pricing, questions, repo, shell, story, studio, version } from "./site.mjs";
+import { about, community, dpaEmail, description, escape, freeHostingPlan, home, icon, notFound, origin, pricing, questions, repo, shell, story, studio, version } from "./site.mjs";
 import { benchmarkSummary, benchmarkTitle, benchmarks } from "./benchmarks.mjs";
 
 const base = dirname(fileURLToPath(import.meta.url));
@@ -107,7 +107,7 @@ for (const name of ["social", "benchmark-social"]) {
 }
 
 await emit("/", {
-  title: "Super Simple Chat | Self-hosted team chat",
+  title: "Open-source self-hosted team chat | Super Simple Chat",
   summary: description,
   html: home(benchmarkPage),
   schema: {
@@ -121,13 +121,14 @@ await emit("/", {
       name: "Super Simple Chat", alternateName: "supersimple.chat", url: origin,
       image: origin + assets.social, description, operatingSystem: "Linux",
       applicationCategory: "CommunicationApplication", softwareVersion: version,
+      installUrl: `${origin}/docs/install/`, sameAs: repo,
       license: `${repo}/blob/main/LICENSE`, publisher: { "@id": business["@id"] },
       offers: { "@type": "Offer", price: 0, priceCurrency: "EUR", url: `${origin}/pricing/` },
     }, business],
   },
 });
-await emit("/pricing/", { title: "Pricing and hosting", summary: "Super Simple Chat is free to self-host. Compare self-hosting, planned free hosted workspaces, and quotes for managed hosting or Slack migration.", html: pricing() });
-await emit("/about/", { title: "About Super Simple Chat", summary: "Super Simple Chat is made in Europe by Merola Software & Services. Learn why we built team chat you can run yourself.", html: about(), schema: { "@context": "https://schema.org", ...business } });
+await emit("/pricing/", { title: "Self-hosted pricing and managed hosting", summary: "Self-host Super Simple Chat for free, with no per-seat software fees. See planned free hosted workspaces and request a quote for managed hosting or Slack migration.", html: pricing() });
+await emit("/about/", { title: "Why we built Super Simple Chat", summary: "Merola Software & Services in Zürich builds open-source chat so teams and communities can keep their conversations and run it on infrastructure they choose.", html: about(), schema: { "@context": "https://schema.org", ...business } });
 await emit("/benchmarks/", { title: benchmarkTitle, summary: benchmarkSummary, html: benchmarkPage.html, preview: "benchmark-social" });
 await emit("/404.html", { title: "Page not found", summary: "This page could not be found.", html: notFound(), noindex: true });
 
@@ -175,9 +176,11 @@ ${urls.map((url) => `  <url><loc>${origin}${url}</loc></url>`).join("\n")}
 await writeFile(join(dist, "robots.txt"), `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 const introduction = `# Super Simple Chat
 
-> Free, MIT-licensed team chat for Linux and Docker. Core chat runs as one executable with SQLite. Live calls use a separate Videocalls service.
+> Free, MIT-licensed, self-hosted chat for teams and communities. Core chat runs as one executable with SQLite on Linux or in Docker. Live calls use a separate Videocalls service.
 
-Super Simple Chat is made in Europe by Merola Software & Services. It is available for self-hosting anywhere you can run Linux or Docker. Managed hosting and Slack migration are available by inquiry.`;
+Merola Software & Services builds Super Simple Chat in Zürich, Switzerland. Self-host on a server you choose, set retention, and store files on disk or in private S3-compatible storage such as RustFS or MinIO.
+
+The browser app is installable today. [Join the public Super Simple Chat community workspace](${community}) to try it.`;
 const llmsIndex = `${introduction}
 
 ## Product
