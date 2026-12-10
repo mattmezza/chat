@@ -1630,7 +1630,7 @@ workflows: try {
     await member.locator('#timeline').getByText('Renamed #browser-moderation to #browser-announcements.',{exact:true}).waitFor(timeout);
     await member.locator('#timeline').getByText('Changed the channel description to “Announcements for the workspace”.',{exact:true}).waitFor(timeout);
     await owner.getByRole('button',{name:'Manage members',exact:true}).click();
-    await owner.getByLabel('Allow Browser Member to post').check();
+    await owner.getByRole('checkbox',{name:'Allow Member alias to post',exact:true}).check();
     await member.locator('#thread-form').waitFor(timeout);
 
     const secondWorkspace=(await json(owner,endpoint+'/workspace',{name:'Notification Lab'})).id;
