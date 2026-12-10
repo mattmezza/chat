@@ -17,8 +17,8 @@ static bool key_valid(const char *key)
 static bool snapshot_schema_supported(sqlite3 *db)
 {
     static const char *const tables[]={
-        "account_mail_requests", "account_tokens", "activity", "audit", "bare_jobs", "bare_migrations", "bare_schedules", "blob_gc", "bot_channels",
-        "bots", "channel_bookmarks", "channel_members", "channel_reads", "channels", "deliveries", "digest_due",
+        "account_mail_requests", "account_tokens", "activity", "audit", "bare_jobs", "bare_migrations", "bare_schedules", "bare_webhook_deliveries", "blob_gc", "bot_channels",
+        "bots", "channel_bookmarks", "channel_members", "channel_reads", "channels", "digest_due",
         "files", "group_channels", "group_members", "hidden_dms", "hook_receipts", "integrations", "invitation_mail_links", "invitations",
         "link_cards", "link_gc", "live_user_versions", "live_workspace_versions", "meeting_remote_closures", "members", "message_links",
         "message_search", "messages", "organizations", "participants", "pinned_messages", "push_subscriptions",
@@ -112,9 +112,12 @@ static bool scope_snapshot(sqlite3 *db, Id workspace)
         run_sql(db,"DELETE FROM live_user_versions","") &&
         run_sql(db,"UPDATE invitations SET mail_status='failed' WHERE mail_status='queued'","") &&
         prune_scheduled_jobs(db) &&
-        run_sql(db,"DELETE FROM bare_jobs WHERE kind<>'scheduled_message' OR state IN ('done','failed') OR "
-                   "NOT EXISTS (SELECT 1 FROM scheduled_messages s WHERE s.id=CAST(bare_jobs.payload AS INTEGER) AND "
-                   "s.state='pending')","") &&
+        /* Integration and message triggers already dropped other workspaces' webhook deliveries. */
+        run_sql(db,"DELETE FROM bare_jobs WHERE state IN ('done','failed') OR NOT ("
+                   "(kind='scheduled_message' AND EXISTS (SELECT 1 FROM scheduled_messages s "
+                   "WHERE s.id=CAST(bare_jobs.payload AS INTEGER) AND s.state='pending')) OR "
+                   "(kind='bare_webhook_delivery' AND EXISTS (SELECT 1 FROM bare_webhook_deliveries d "
+                   "WHERE d.id=bare_jobs.payload AND d.status='pending')))","") &&
         run_sql(db,"DELETE FROM bare_schedules","") &&
         run_sql(db,"UPDATE bare_jobs SET lease_until=0 WHERE state='running'","") &&
         run_sql(db,"DELETE FROM link_cards WHERE NOT EXISTS (SELECT 1 FROM message_links WHERE link_id=link_cards.id) "

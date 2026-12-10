@@ -339,7 +339,7 @@ From **Workspace settings → Apps → Add integration**, select **Slack-compati
 
 ### Webhooks
 
-Create integrations in **Workspace settings → Apps**. An inbound integration gives you a Slack-style webhook URL that accepts JSON and returns plain-text `ok` on success. The same credential works as a bearer token for `/hooks/messages`, which accepts an optional `nonce` for retry deduplication. Outbound webhooks use public HTTPS destinations. Verify `X-Chat-Signature` as HMAC-SHA256 of the exact request body and use `X-Chat-Delivery` to deduplicate deliveries. Set `SSC_WEBHOOK_CA_FILE` to use a specific trust bundle.
+Create integrations in **Workspace settings → Apps**. An inbound integration gives you a Slack-style webhook URL that accepts JSON and returns plain-text `ok` on success. The same credential works as a bearer token for `/hooks/messages`, which accepts an optional `nonce` for retry deduplication. Outbound webhooks use public HTTPS destinations. Verify `X-Chat-Signature` as HMAC-SHA256 of the exact request body and use `X-Chat-Delivery`, a 64-character hex ID that retries repeat, to deduplicate deliveries. Earlier releases sent a numeric ID. Unanswered deliveries retry 13 times over about 70 minutes, and **Workspace settings → Apps** counts delivered and failed ones per integration. Set `SSC_WEBHOOK_CA_FILE` to use a specific trust bundle.
 
 ## Performance
 
