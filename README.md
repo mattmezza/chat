@@ -373,7 +373,7 @@ uv run --no-project --with websockets python tests/write_benchmark.py
 
 ## Build and test
 
-On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.8.0](https://github.com/mattmezza/bare/tree/4dc8e3cc3f8d9af23d02f853290bd37f3e0182f3). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
+On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.9.0](https://github.com/mattmezza/bare/tree/4ce2cbb2931f4bb8a6c8680e964815b5c8cbe71b). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
 
 ```sh
 make -j4 test
