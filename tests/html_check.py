@@ -8,11 +8,10 @@ from pathlib import Path
 import re
 import sys
 
-# Functions whose html_raw() argument has been reviewed: view output, the message
-# renderer or attribute literals written by the same file.
+# Functions whose html_raw() argument has been reviewed: view output or the message
+# renderer.
 REVIEWED_RAW = {
-    "auth.c": {"login_field"},
-    "chat.c": {"timeline"},
+    "chat.c": {"timeline_html"},
     "db.c": {"html_raw"},
     "jobs.c": {"scheduled_card"},
     "panel_views.c": {"view_page", "field", "view_dialog"},

@@ -510,6 +510,7 @@ bare_response *state_view(bare_request *r)
         add_int(out,"profile_version",profile_version(&c));
         add_int(out, "demo", c.actor->demo);
         const app_state *app=bare_request_app_context(r);
+        add_int(out,"dedicated_workspace",app->dedicated_workspace);
         add(out,"calls",json_object_new_boolean(app->call_control!=NULL));
         add_int(out, "upload_max", (Id)upload_limit(bare_request_app_context(r)));
         add(out, "workspaces",
@@ -950,6 +951,125 @@ static void timeline_cursor(Buffer *b, Json *message, bool newer)
         direction,val(message,"id"),direction,val(message,"created"),newer ? "newer" : "earlier");
 }
 
+static bare_response *timeline_html(Context *context, Json *pages[2], Json *prefs, bool joined, bool manage,
+                                    bool anchored, Id latest, Id revision, Id around, Id first_unread,
+                                    Id thread, Id before, Id after)
+{
+    Buffer b={0}, cards[2][40]={0};
+    size_t count[2]={0}, payload=0, cap=anchored ? 20 : 40;
+    bool more[2]={false};
+    for (size_t side=0;side<2;side++) {
+        if (!pages[side]) continue;
+        size_t total=json_object_array_length(pages[side]);
+        for (; count[side]<total && count[side]<cap; count[side]++) {
+            Buffer *card=&cards[side][count[side]];
+            message_card(card,context->db,json_object_array_get_idx(pages[side],count[side]),context,prefs,joined,manage);
+            if (card->failed || payload+card->len>(anchored ? 350000u*(side+1) : 740000u))
+                break;
+            payload+=card->len;
+        }
+        more[side]=total>count[side];
+    }
+    bare_html_format(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\" data-first-unread=\"%lld\">",
+         latest,revision,anchored ? around : (Id)0,first_unread);
+    if (more[0] && count[0]) timeline_cursor(&b,json_object_array_get_idx(pages[0],count[0]-1),false);
+    if (!count[0] && !count[1] && !before && !after) {
+        bare_html_format(&b,"<div class=\"empty-thread\"><span>");
+        icon(&b,"chat");
+        bare_html_format(&b,"</span><h3>%s</h3><p>%s</p></div>",thread ? "This message is unavailable" : "A new conversation",
+            thread ? "It may have been deleted or expired." : "Be the first to say hello.");
+    }
+    for (size_t side=0;side<2;side++) {
+        Id date=-1;
+        for (size_t i=0;i<count[side];i++) {
+            size_t index=side ? i : count[side]-i-1;
+            Json *message=json_object_array_get_idx(pages[side],index);
+            Id when=val(message,"created");
+            if (!thread && when/86400!=date) {
+                bare_html_format(&b,"<div class=\"date-rule\"><button type=\"button\" data-do=\"jump-date\" data-day=\"%lld\"></button></div>",when);
+                date=when/86400;
+            }
+            html_raw(&b,cards[side][index].data); /* message_card output */
+        }
+        for (size_t i=0;i<40;i++) clear(&cards[side][i]);
+        if (side && more[1] && count[1]) timeline_cursor(&b,json_object_array_get_idx(pages[1],count[1]-1),true);
+    }
+    bare_html_format(&b,"</div>");
+    return html(context->req,&b,200);
+}
+
+/* A deleted row has a tombstone, even when its original attachments still exist. */
+static Json *message_data(const Context *c, Json *m, bool display)
+{
+    if (val(m,"deleted_at")) {
+        const char *const keys[]={"id","thread_id","created","deleted_at","deleter","replies","followed"};
+        Json *out=json_object_new_object();
+        for (size_t i=0;i<sizeof(keys)/sizeof(*keys);i++)
+            add(out,keys[i],json_object_get(item(m,keys[i])));
+        return out;
+    }
+    Buffer resolved={0}, markup={0};
+    if (flag(m,"legacy_body") && resolve_mentions(c->db,c->workspace,val(m,"user_id"),str(m,"body"),&resolved) && resolved.data)
+        add_text(m,"body",resolved.data);
+    clear(&resolved);
+    message_markup(&markup,str(m,"body"),c,display);
+    add_text(m,"body_html",markup.data);
+    clear(&markup);
+    if (*str(m,"quote_name")) mention_text_preview(m,"quote_body",c,display);
+    return json_object_get(m);
+}
+
+static Json *timeline_data(const Context *c, Json *pages[2], Json *prefs, bool joined, bool manage,
+                           bool anchored, Id latest, Id revision, Id focus, Id unread)
+{
+    const app_state *app=bare_request_app_context(c->req);
+    Json *out=json_object_new_object(), *messages=json_object_new_array(), *quick=json_object_new_array();
+    add_int(out,"workspace",c->workspace);
+    add_int(out,"channel",c->channel);
+    add_int(out,"me",c->actor->id);
+    add_int(out,"joined",joined);
+    add_int(out,"manage",manage);
+    add_int(out,"calls",app->call_control!=NULL);
+    add_int(out,"latest",latest);
+    add_int(out,"revision",revision);
+    add_int(out,"focus",focus);
+    add_int(out,"unread",unread);
+    if (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions")) {
+        const char *const keys[]={"reaction_1","reaction_2","reaction_3"}, *const defaults[]={"👍","✅","👀"};
+        for (size_t i=0;i<3;i++) {
+            const char *emoji=str(prefs,keys[i]);
+            json_object_array_add(quick,json_object_new_string(*emoji ? emoji : defaults[i]));
+        }
+    }
+    add(out,"quick_reactions",quick);
+    add(out,"messages",messages);
+    for (size_t side=0;side<2;side++) {
+        if (!pages[side]) continue;
+        size_t total=json_object_array_length(pages[side]), count=0, bytes=0;
+        size_t cap=anchored ? 20 : 40;
+        Json *selected[40];
+        for (;count<total && count<cap;count++) {
+            Json *row=message_data(c,json_object_array_get_idx(pages[side],count),flag(prefs,"show_display"));
+            size_t size=0;
+            json_object_to_json_string_length(row,JSON_C_TO_STRING_PLAIN,&size);
+            if (count && bytes+size>(anchored ? 350000u : 740000u)) {
+                json_object_put(row);
+                break;
+            }
+            selected[count]=row;
+            bytes+=size;
+        }
+        if (count && count<total) {
+            Json *edge=json_object_new_object();
+            add_int(edge,"id",val(selected[count-1],"id"));
+            add_int(edge,"created",val(selected[count-1],"created"));
+            add(out,side ? "after" : "before",edge);
+        }
+        for (size_t i=0;i<count;i++) json_object_array_add(messages,selected[side ? i : count-1-i]);
+    }
+    return out;
+}
+
 bare_response *timeline(bare_request *r)
 {
     Context c;
@@ -986,7 +1106,7 @@ bare_response *timeline(bare_request *r)
     bool found=channel && sqlite3_step(channel)==SQLITE_ROW;
     Id latest=found ? sqlite3_column_int64(channel,0) : 0, revision=found ? sqlite3_column_int64(channel,1) : 0;
     sqlite3_finalize(channel);
-    Buffer b={0}, cards[2][40]={0}, ids={0};
+    Buffer ids={0};
     Json *pages[]={older,newer};
     buf(&ids,"[0");
     for (size_t side=0;side<2;side++)
@@ -1006,48 +1126,17 @@ bare_response *timeline(bare_request *r)
     clear(&ids);
     bool manage=channel_manage(&c);
     c.mentions=json_object_new_object();
-    size_t count[2]={0}, payload=0, cap=anchored ? 20 : 40;
-    bool more[2]={false};
-    for (size_t side=0;side<2;side++) {
-        if (!pages[side]) continue;
-        size_t total=json_object_array_length(pages[side]);
-        for (; count[side]<total && count[side]<cap; count[side]++) {
-            Buffer *card=&cards[side][count[side]];
-            message_card(card,c.db,json_object_array_get_idx(pages[side],count[side]),&c,prefs,joined,manage);
-            if (card->failed || payload+card->len>(anchored ? 350000u*(side+1) : 740000u))
-                break;
-            payload+=card->len;
-        }
-        more[side]=total>count[side];
-    }
-    bare_html_format(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\" data-first-unread=\"%lld\">",
-         latest,revision,anchored ? around : (Id)0,first_unread);
-    if (more[0] && count[0]) timeline_cursor(&b,json_object_array_get_idx(older,count[0]-1),false);
-    if (!count[0] && !count[1] && !before && !after) {
-        bare_html_format(&b,"<div class=\"empty-thread\"><span>");
-        icon(&b,"chat");
-        bare_html_format(&b,"</span><h3>%s</h3><p>%s</p></div>",thread ? "This message is unavailable" : "A new conversation",
-            thread ? "It may have been deleted or expired." : "Be the first to say hello.");
-    }
-    for (size_t side=0;side<2;side++) {
-        Id date=-1;
-        for (size_t i=0;i<count[side];i++) {
-            size_t index=side ? i : count[side]-i-1;
-            Json *message=json_object_array_get_idx(pages[side],index);
-            Id when=val(message,"created");
-            if (!thread && when/86400!=date) {
-                bare_html_format(&b,"<div class=\"date-rule\"><button type=\"button\" data-do=\"jump-date\" data-day=\"%lld\"></button></div>",when);
-                date=when/86400;
-            }
-            html_raw(&b,cards[side][index].data); /* message_card output */
-        }
-        for (size_t i=0;i<40;i++) clear(&cards[side][i]);
-        if (side && more[1] && count[1]) timeline_cursor(&b,json_object_array_get_idx(newer,count[1]-1),true);
-        json_object_put(pages[side]);
-    }
+    bare_response *response;
+    if (!strcmp(query(r,"format"),"json"))
+        response=reply(r,timeline_data(&c,pages,prefs,joined,manage,anchored,latest,revision,
+                                       anchored ? around : 0,first_unread),200);
+    else
+        response=timeline_html(&c,pages,prefs,joined,manage,anchored,latest,revision,around,first_unread,
+                               thread,before,after);
+    json_object_put(older);
+    json_object_put(newer);
     json_object_put(prefs);
     json_object_put(c.mentions);
-    bare_html_format(&b,"</div>");
     if (!thread && latest && (!bound || first_unread) && !day && strcmp(query(r,"read"),"0") &&
         !number(c.db,"SELECT 1 FROM user_preferences WHERE user_id=? AND workspace_id=? AND mark_read=0","ii",c.actor->id,c.workspace) &&
         number(c.db,"SELECT coalesce((SELECT last_id FROM channel_reads WHERE channel_id=? AND user_id=?),0)<?",
@@ -1057,7 +1146,7 @@ bare_response *timeline(bare_request *r)
         context_commit(&c);
     }
     context_close(&c);
-    return html(r,&b,200);
+    return response;
 }
 
 static bool belongs(Context *c, Id id)
@@ -1099,19 +1188,29 @@ bare_response *reaction_people(bare_request *r)
         "LEFT JOIN workspace_profiles p ON p.workspace_id=?2 AND p.user_id=u.id "
         "WHERE rx.message_id=?3 AND rx.emoji=?4 AND rx.user_id>?5 ORDER BY rx.user_id LIMIT ?6",
         "iiisii",(Id)prefers_display_names(&c),c.workspace,id,emoji,after,(Id)page_size+1);
+    bool data=!strcmp(query(r,"format"),"json");
+    Json *names=data ? json_object_new_array() : NULL;
     Buffer b={0};
-    bare_html_format(&b,"<ul class=\"reaction-people-list\">");
+    if (!data) bare_html_format(&b,"<ul class=\"reaction-people-list\">");
     int count=0, step=SQLITE_ERROR;
     while (people && (step=sqlite3_step(people))==SQLITE_ROW && count<page_size) {
         after=sqlite3_column_int64(people,0);
-        bare_html_format(&b, "<li>%s</li>", col(people,1));
+        if (data) json_object_array_add(names,json_object_new_string(col(people,1)));
+        else bare_html_format(&b,"<li>%s</li>",col(people,1));
         count++;
     }
     sqlite3_finalize(people);
     context_close(&c);
     if (step!=SQLITE_DONE && step!=SQLITE_ROW) {
         clear(&b);
+        json_object_put(names);
         return problem(r,500,"Reaction names unavailable.");
+    }
+    if (data) {
+        Json *out=json_object_new_object();
+        add(out,"people",names);
+        add_int(out,"after",step==SQLITE_ROW ? after : 0);
+        return reply(r,out,200);
     }
     if (!count && !after) bare_html_format(&b,"<li>No reactions yet.</li>");
     bare_html_format(&b,"</ul>");
