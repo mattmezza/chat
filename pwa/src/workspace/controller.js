@@ -25,6 +25,21 @@ const scroller = $("#chat-scroll");
 const mobileThread = matchMedia("(max-width: 620px), (max-width: 920px) and (pointer: coarse)");
 const touchKeyboard = matchMedia("(pointer: coarse)");
 const timeline = $("#timeline");
+history.scrollRestoration = "manual";
+let lastBottom;
+function followNewest() {
+  scroller.scrollTop = scroller.scrollHeight;
+  lastBottom = scroller.scrollTop;
+}
+// Images, web fonts and the surrounding panels can finish laying out after the messages arrive.
+const timelineResize = new ResizeObserver(() => {
+  if (lastBottom === undefined || !scroller.clientHeight) return;
+  const previous = Math.min(lastBottom, scroller.scrollHeight - scroller.clientHeight);
+  if (scroller.scrollTop >= previous - 1) followNewest();
+  else lastBottom = undefined;
+});
+timelineResize.observe(timeline);
+timelineResize.observe(scroller);
 const composer = $("#message-body");
 const dialog = $("#dialog");
 const dialogBody = $("#dialog-body");
@@ -142,6 +157,7 @@ compactTimestamps.addEventListener("change", () => messageTimes(document));
 function messageTimes(target) {
   const now = Math.floor(Date.now() / 1000);
   const relative = state.data?.me?.message_time === "relative";
+  document.documentElement.dataset.messageTime = relative ? "relative" : "clock";
   const formatter = compactTimestamps.matches ? compactRelativeTime : relativeTime;
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", ...clockOptions() });
   for (const el of target.querySelectorAll("[data-time]")) {
@@ -537,9 +553,6 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   const order = Symbol();
   slot.chatOrder = order;
   slot.chatLoading = order;
-  const nearBottom =
-    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
-  const scrollBefore = scroller.scrollTop;
   const args = new URLSearchParams();
   const background = document.hidden;
   if (background) args.set("read", "0");
@@ -572,6 +585,8 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   }
   prepareTimeline(page);
   if (!section) {
+    const scrollBefore = scroller.scrollTop;
+    const nearBottom = scroller.scrollHeight - scrollBefore - scroller.clientHeight < 90;
     const focus = Number(page.dataset.focusMessage) || jump;
     if (!jump && !day && !latest && slot.querySelector(".message-page[data-older]")) {
       const previous = slot.querySelector(".message-page:not([data-older])");
@@ -610,7 +625,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
     renderPending();
     if (focus) reveal(focus);
     else if (scroll || first || nearBottom)
-      scroller.scrollTop = scroller.scrollHeight;
+      followNewest();
     else scroller.scrollTop = scrollBefore;
   } else {
     slot.replaceChildren(page);
@@ -635,6 +650,7 @@ function normalizeDates() {
   }
 }
 function reveal(id, scope = timeline) {
+  if (scope === timeline) lastBottom = undefined;
   const message = scope.querySelector(`[data-message="${Number(id)}"]`);
   if (message) {
     const reader = scope === timeline ? scroller : threadScroll();
@@ -692,6 +708,11 @@ async function paginate(button) {
   }
 }
 scroller.addEventListener("scroll", () => {
+  if (!scroller.clientHeight) return;
+  if (!state.timelineVersion?.anchored && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1)
+    lastBottom = scroller.scrollTop;
+  else if (lastBottom !== undefined && scroller.scrollTop < lastBottom - 1)
+    lastBottom = undefined;
   const closeToTop = scroller.scrollTop < 180;
   const closeToBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 180;
   const edge = (closeToTop && $("[data-before]:not(:disabled)",timeline)) ||
@@ -790,6 +811,7 @@ async function selectChannel(
   const change = id !== state.channel || force;
   if (change) {
     stopTyping();
+    lastBottom = undefined;
     selectedGeneration++;
     state.channel = id;
     state.thread = 0;
@@ -828,7 +850,7 @@ async function selectChannel(
       await loadTimeline({ scroll: true, latest: true });
     else {
       if (returning) await refreshTimelines();
-      scroller.scrollTop = scroller.scrollHeight;
+      followNewest();
     }
     return;
   }
@@ -838,15 +860,11 @@ async function selectChannel(
     detailsBody.replaceChildren();
   }
   if (thread) openThread(thread, jump).catch(showError);
-  const generation = selectedGeneration;
   await Promise.all([
-    loadTimeline({ scroll: true, jump: thread || jump, latest: !thread && !jump }),
+    loadTimeline({ scroll: true, jump: jump ? thread || jump : 0, latest: !jump }),
     loadDetails(),
     loadScheduled(),
   ]);
-  if (!thread && !jump && generation === selectedGeneration &&
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90)
-    scroller.scrollTop = scroller.scrollHeight;
 }
 async function loadWorkspace(id) {
   const query = document.hidden ? "?presence=0" : "";

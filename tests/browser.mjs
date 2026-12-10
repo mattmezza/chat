@@ -1390,6 +1390,7 @@ workflows: try {
     await owner.goto(base+'/?w='+ws+'&c='+channel);
     const relativeMessage=await message(owner,'Browser message');
     assert.match(await relativeMessage.locator('time').textContent(),/now|ago/);
+    assert.doesNotMatch(await relativeMessage.locator('time').evaluate(node=>getComputedStyle(node).fontFamily),/mono/i);
     await relativeMessage.locator('.quick-reactions').getByRole('button',{name:'🍎',exact:true}).count().then(count=>assert.equal(count,1));
     await writeEditor(editor(owner),'Pipeline update @Browser Member');
     await owner.locator('.mention-menu [data-mention]').first().waitFor(timeout);
@@ -1536,6 +1537,24 @@ workflows: try {
     await member.locator('#timeline-latest').waitFor({state:'hidden',...timeout});
     await member.getByRole('link',{name:'history-browser',exact:true}).click();
     assert.ok(await member.locator('#chat-scroll').evaluate(node=>node.scrollHeight-node.clientHeight-node.scrollTop<2));
+    await member.locator('#chat-scroll').evaluate(node=>node.scrollTop-=250);
+    await member.reload();
+    const newest=member.locator(`#timeline [data-message="${fixture[99]}"]`);
+    await newest.waitFor(timeout);
+    const atNewest=()=>{const node=document.querySelector('#chat-scroll'); return node.scrollHeight-node.clientHeight-node.scrollTop<2;};
+    await member.waitForFunction(atNewest,null,timeout);
+    // Simulate an attachment acquiring its intrinsic height after the timeline is shown.
+    await newest.evaluate(node=>node.style.minHeight='900px');
+    await member.waitForFunction(atNewest,null,timeout);
+    const readingPosition=await member.locator('#chat-scroll').evaluate(node=>node.scrollTop-=250);
+    await newest.evaluate(node=>node.style.minHeight='1000px');
+    await member.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await member.locator('#chat-scroll').evaluate(node=>node.scrollTop),readingPosition);
+    await member.goto(historyUrl+`?t=${fixture[12]}`);
+    await member.locator(`#thread-timeline [data-message="${fixture[12]}"]`).waitFor(timeout);
+    await newest.waitFor(timeout);
+    await member.locator('#timeline-latest').waitFor({state:'hidden',...timeout});
+    await member.waitForFunction(atNewest,null,timeout);
     await member.goto(base+`/app/${workspaceKey}/channel/${shared}-resource-room`);
     await owner.goto(historyUrl+`?m=${fixture[50]}`);
     const focus=owner.locator(`#timeline [data-message="${fixture[50]}"]`);

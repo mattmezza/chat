@@ -2504,6 +2504,8 @@ a {
 :root:not([data-font="classic"]) :is(code,kbd,pre,time,.count,[data-activity-count]) {
   font-family: "Geist Mono", ui-monospace, monospace;
 }
+:root:not([data-font="classic"]) .date-rule :is(button,span) { font-family: "Geist Mono", ui-monospace, monospace; }
+:root[data-message-time="relative"]:not([data-font="classic"]) .message-byline time { font-family: Geist, system-ui, sans-serif; }
 :root[data-format="false"] .composer-format { display: none; }
 :root[data-previews="false"] .message-image { display: none; }
 :root[data-compact="true"] .message { padding-block: 4px; }
@@ -2517,6 +2519,13 @@ a {
 }
 
 .wide-page { width: min(100%, 1050px); margin-inline: auto; }
+.saved-page { display: flex; flex-direction: column; min-height: 100%; }
+.saved-empty { flex: 1; display: grid; place-items: center; text-align: center; padding: 24px 8px; }
+.saved-empty-icon {
+  display: inline-grid; place-items: center; width: 52px; height: 52px; margin-bottom: 14px;
+  background: var(--brand-soft); color: var(--brand-ink); border-radius: var(--panel-radius); font-size: 24px;
+}
+.saved-empty p { max-width: 34ch; margin: 0 auto; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
 .panel-heading > div { min-width: 0; }
 .panel-heading p { margin: 0; }
