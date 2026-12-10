@@ -152,7 +152,9 @@ def run(config, folder):
     with running(pinned["quiet"]) as quiet_base, running(pinned["hot"]) as hot_base:
         quiet, hot = login(quiet_base, "quiet@example.test"), login(hot_base, "hot@example.test")
         isolated = measure(quiet, hot, config, pinned["quiet"]["BARE_DB"], True)
-    print(json.dumps({"fixture": {"history_per_workspace": config.history, "hot_channel_other_members": config.members,
+    release = json.loads(subprocess.check_output([app, "version", "--json"]))["supersimplechat"]
+    print(json.dumps({"release": release,
+                      "fixture": {"history_per_workspace": config.history, "hot_channel_other_members": config.members,
                                   "hot_concurrent_senders": config.writers, "quiet_probes": config.probes,
                                   "platform": platform.machine(), "kernel": platform.release()},
                       "shared_idle": idle, "shared_under_load": contended, "dedicated_under_load": isolated}, indent=2))

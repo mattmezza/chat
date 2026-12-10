@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import platform
 import sqlite3
+import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from urllib.request import Request, urlopen
 
-from http_flows import Client
+from http_flows import Client, app
 from s3_flows import running
 
 
@@ -82,7 +83,9 @@ def run(folder):
             "mention_picker": prefix + f"/c/{channel}/mentions?q=Teammate+09999",
             "activity": "/activity?fragment=1",
         }
+        release = json.loads(subprocess.check_output([app, "version", "--json"]))["supersimplechat"]
         print(json.dumps({
+            "release": release,
             "fixture": {"users": 10001, "messages": 100000, "requests_per_route": 100,
                         "concurrency": 8, "platform": platform.machine(), "kernel": platform.release()},
             "memory_kib": {"after_owner_setup": idle},
