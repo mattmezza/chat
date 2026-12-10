@@ -416,6 +416,8 @@ workflows: try {
         assert.equal(await ownerCall.getByRole('button',{name:'Camera on',exact:true}).count(),1);
         await memberCall.getByRole('button',{name:'Devices',exact:true}).click();
         assert.equal(await memberCall.getByLabel('Camera background').inputValue(),'off');
+        await microphone.click();
+        await owner.waitForFunction(()=>document.querySelector('#meeting [data-call=mic]').getAttribute('aria-pressed')==='false',null,timeout);
         const ownerLeft=owner.waitForResponse(response=>response.url().endsWith('/meeting/leave'),timeout);
         await owner.locator('#meeting').getByRole('button',{name:'Leave',exact:true}).click();
         const left=await ownerLeft;
@@ -434,6 +436,8 @@ workflows: try {
         await member.getByRole('heading',{name:'general',level:1,exact:true}).waitFor(timeout);
         await start(owner,'video'); await joinCall(member);
         await Promise.all([connected(owner,1),connected(member,1)]);
+        assert.equal(await microphone.getAttribute('aria-pressed'),'false');
+        assert.equal(await memberCall.locator('[data-call=mic]').getAttribute('aria-pressed'),'true');
         await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
             .some(video=>video.videoWidth>0),null,timeout);
         await ownerCall.getByRole('button',{name:'Devices',exact:true}).click();
