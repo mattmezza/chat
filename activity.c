@@ -432,54 +432,49 @@ bare_response *activity_feed(bare_request *r)
     if (!cursor) {
         Id until=val(me,"snoozed_until");
         bool snoozed=until>(Id)time(NULL);
-        buf(&b,"<div class=\"wide-page activity-page\"><header class=\"panel-heading activity-heading\"><div><h1 tabindex=\"-1\">Activity</h1>"
+        bare_html_format(&b,"<div class=\"wide-page activity-page\"><header class=\"panel-heading activity-heading\"><div><h1 tabindex=\"-1\">Activity</h1>"
             "<p>Mentions, direct messages, and conversations you follow.</p></div><div class=\"activity-actions\">"
             "<button type=\"button\" class=\"secondary\" data-activity-snooze%s>"
             "<i class=\"icon i-%s\" aria-hidden=\"true\"></i><span>%s</span></button>"
             "<button class=\"secondary\" data-activity-read=\"0\"><i class=\"icon i-check\" aria-hidden=\"true\"></i><span>Mark all as read</span></button></div></header>",
             snoozed?" data-snoozed":"",snoozed?"bell":"clock",snoozed?"Resume notifications":"Snooze notifications");
-        if (snoozed) buf(&b,"<div class=\"activity-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i>"
+        if (snoozed) bare_html_format(&b,"<div class=\"activity-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i>"
             "<span>Push and email are snoozed until <time data-local-time=\"%lld\" data-clock></time>.</span></div>",until);
-        buf(&b,"<div class=\"feature-filter\"><button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"0\">All activity</button>"
+        bare_html_format(&b,"<div class=\"feature-filter\"><button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"0\">All activity</button>"
             "<button class=\"secondary\" aria-pressed=\"%s\" data-activity-filter=\"1\">Unread</button></div>"
             "<div class=\"feature-list\" data-activity-feed=\"%lld:%lld\" data-unread-only=\"%d\">",
             unread?"false":"true", unread?"true":"false",latest,total,unread);
     }
     for (size_t i=0;i<count && i<40;i++) {
         Json *p=json_object_array_get_idx(list,i);
-        buf(&b,"<article class=\"activity-row%s\"><a href=\"",val(p,"read_at")?"":" unread");
+        bare_html_format(&b,"<article class=\"activity-row%s\"><a href=\"",val(p,"read_at")?"":" unread");
 #ifdef APP_HTML
         view_conversation_url(&b,str(p,"workspace_key"),str(p,"kind"),val(p,"channel_id"),str(p,"slug"));
 #else
-        buf(&b,"/?w=%lld&amp;c=%lld",val(p,"workspace_id"),val(p,"channel_id"));
+        bare_html_format(&b,"/?w=%lld&amp;c=%lld",val(p,"workspace_id"),val(p,"channel_id"));
 #endif
-        buf(&b,"%sm=%lld&amp;t=%lld\" data-activity-id=\"%lld\" data-workspace=\"%lld\" data-chat=\"%lld\" "
-            "data-result=\"%lld\" data-thread=\"%lld\">",
+        bare_html_format(&b,
 #ifdef APP_HTML
-            "?",
+            "?"
 #else
-            "&amp;",
+            "&amp;"
 #endif
+            "m=%lld&amp;t=%lld\" data-activity-id=\"%lld\" data-workspace=\"%lld\" data-chat=\"%lld\" "
+            "data-result=\"%lld\" data-thread=\"%lld\">",
             val(p,"message_id"),val(p,"thread_id"),val(p,"id"),val(p,"workspace_id"),val(p,"channel_id"),
             val(p,"message_id"),val(p,"thread_id"));
 #ifdef APP_HTML
         view_avatar(&b,p,NULL);
 #endif
-        buf(&b,"<div class=\"activity-event\"><span><strong>");
-        escape(&b,str(p,"author"));
-        buf(&b,"</strong> %s</span><small>",reason_name(val(p,"reason")));
-        escape(&b,str(p,"workspace"));
-        buf(&b," · ");
-        escape(&b,str(p,"conversation"));
-        buf(&b,"</small><p>");
-        escape(&b,str(p,"preview"));
-        buf(&b,"</p></div><time data-local-time=\"%lld\" data-clock></time></a></article>",val(p,"created"));
+        bare_html_format(&b,"<div class=\"activity-event\"><span><strong>");
+        bare_html_format(&b, "%s</strong> %s</span><small>%s · %s</small><p>%s"
+                             "</p></div><time data-local-time=\"%lld\" data-clock></time></a></article>", str(p,"author"), reason_name(val(p,"reason")), str(p,"workspace"), str(p,"conversation"), str(p,"preview"), val(p,"created"));
     }
-    if (count>40) buf(&b,"<button class=\"secondary\" data-activity-more=\"%lld\">Load more</button>",
+    if (count>40) bare_html_format(&b,"<button class=\"secondary\" data-activity-more=\"%lld\">Load more</button>",
         val(json_object_array_get_idx(list,39),"id"));
-    if (!count && !cursor) buf(&b,"<p class=\"feature-empty\">%s</p>",
+    if (!count && !cursor) bare_html_format(&b,"<p class=\"feature-empty\">%s</p>",
         unread?"You’re all caught up.":"New activity will appear here.");
-    if (!cursor) buf(&b,"</div></div>");
+    if (!cursor) bare_html_format(&b,"</div></div>");
     json_object_put(me);
     json_object_put(list);
     return html(r,&b,200);
@@ -536,30 +531,21 @@ bare_response *mention_picker(bare_request *r)
     bool prefer=prefers_display_names(&c);
     chat_close(c.db);
     Buffer b={0};
-    if (conversation && !strncasecmp("all",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@all\"><b>@all</b><span>Everyone in this conversation</span></button>");
-    if (conversation && !strncasecmp("here",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@here\"><b>@here</b><span>People online in this conversation</span></button>");
+    if (conversation && !strncasecmp("all",q,strlen(q))) bare_html_format(&b,"<button type=\"button\" data-mention=\"@all\"><b>@all</b><span>Everyone in this conversation</span></button>");
+    if (conversation && !strncasecmp("here",q,strlen(q))) bare_html_format(&b,"<button type=\"button\" data-mention=\"@here\"><b>@here</b><span>People online in this conversation</span></button>");
     for (size_t i=0;i<json_object_array_length(groups);i++) {
         Json *row=json_object_array_get_idx(groups,i);
-        buf(&b,"<button type=\"button\" data-mention=\"@[");
-        escape(&b,str(row,"name"));
-        buf(&b,"](group:%lld)\"><b>@",val(row,"id"));
-        escape(&b,str(row,"name"));
-        buf(&b,"</b><span>User group</span></button>");
+        bare_html_format(&b, "<button type=\"button\" data-mention=\"@[%s](group:%lld)\"><b>@%s"
+                             "</b><span>User group</span></button>", str(row,"name"), val(row,"id"), str(row,"name"));
     }
     for (size_t i=0;i<json_object_array_length(people);i++) {
         Json *row=json_object_array_get_idx(people,i);
         const char *name=person_name(row,prefer), *alternate=person_alternate(row,prefer);
-        buf(&b,"<button type=\"button\" data-mention=\"@[");
-        escape(&b,name);
-        buf(&b,"](user:%lld)\"><b>",val(row,"id"));
-        escape(&b,name);
-        buf(&b,"</b>");
+        bare_html_format(&b, "<button type=\"button\" data-mention=\"@[%s](user:%lld)\"><b>%s</b>", name, val(row,"id"), name);
         if (*alternate) {
-            buf(&b,"<span>(%s",prefer || *alternate=='@' ? "" : "@");
-            escape(&b,alternate);
-            buf(&b,")</span>");
+            bare_html_format(&b, "<span>(%s%s)</span>", prefer || *alternate=='@' ? "" : "@", alternate);
         }
-        buf(&b,"</button>");
+        bare_html_format(&b,"</button>");
     }
     json_object_put(people);
     json_object_put(groups);
@@ -579,17 +565,16 @@ static void profile_actions(Buffer *b, bool self, bool direct, Id id)
 {
     if (self) view_button(b,"data-do","edit-own-profile","primary","square-pen","Edit profile");
     else if (direct) {
-        buf(b,"<button type=\"button\" class=\"primary\" data-do=\"message-author\" data-user=\"%lld\">",id);
+        bare_html_format(b,"<button type=\"button\" class=\"primary\" data-do=\"message-author\" data-user=\"%lld\">",id);
         view_icon(b,"messages-square");
-        buf(b," Message</button>");
+        bare_html_format(b," Message</button>");
     }
 }
 
 static void profile_detail(Buffer *b, const char *icon, const char *label, const char *value)
 {
     if (!*value) return;
-    buf(b,"<div><dt>"); view_icon(b,icon); buf(b,"%s</dt><dd>",label);
-    escape(b,value); buf(b,"</dd></div>");
+    bare_html_format(b,"<div><dt>"); view_icon(b,icon); bare_html_format(b, "%s</dt><dd>%s</dd></div>", label, value);
 }
 
 static void profile_details(Buffer *b, Json *person)
@@ -598,8 +583,7 @@ static void profile_details(Buffer *b, Json *person)
     profile_detail(b,"globe","Location",str(person,"location"));
     const char *zone=str(person,"timezone");
     if (*zone) {
-        buf(b,"<div><dt>"); view_icon(b,"clock"); buf(b,"Local time</dt><dd><time data-profile-zone=\"");
-        escape(b,zone); buf(b,"\">"); escape(b,zone); buf(b,"</time></dd></div>");
+        bare_html_format(b,"<div><dt>"); view_icon(b,"clock"); bare_html_format(b, "Local time</dt><dd><time data-profile-zone=\"%s\">%s</time></dd></div>", zone, zone);
     }
     const char *role=str(person,"role");
     profile_detail(b,"users","Workspace role",!strcmp(role,"owner")?"Owner":!strcmp(role,"admin")?"Admin":
@@ -646,79 +630,76 @@ bare_response *contact_profile(bare_request *r)
     const char *emoji=str(person,"status_emoji"), *status=str(person,"status_text");
     bool custom=(!until || until>(Id)time(NULL)) && (*emoji || *status);
     if (screen) {
-        buf(&b, "<div class=\"wide-page profile-page\" data-profile-key=\"%s\"><a href=\"/app/%s/people\" "
+        bare_html_format(&b, "<div class=\"wide-page profile-page\" data-profile-key=\"%s\"><a href=\"/app/%s/people\" "
                 "class=\"profile-directory-link\" data-do=\"people\">", str(person,"profile_key"),c.workspace_key);
         view_icon(&b,"arrow-left");
-        buf(&b," People</a><article class=\"profile-hero\"><div class=\"profile-cover\" aria-hidden=\"true\"></div>"
+        bare_html_format(&b," People</a><article class=\"profile-hero\"><div class=\"profile-cover\" aria-hidden=\"true\"></div>"
             "<div class=\"profile-hero-content\"><div class=\"profile-action-row\">");
         view_avatar(&b,person,presence);
         profile_actions(&b,self,direct,id);
         const char *title=str(person,"job_title");
-        buf(&b,"</div><h1 tabindex=\"-1\">"); escape(&b,name); buf(&b,"</h1>");
+        bare_html_format(&b, "</div><h1 tabindex=\"-1\">%s</h1>", name);
         if (*alternate || *title) {
-            buf(&b,"<p class=\"profile-job\">");
+            bare_html_format(&b,"<p class=\"profile-job\">");
             if (*alternate) {
-                buf(&b,"(%s",at); escape(&b,alternate); buf(&b,")");
+                bare_html_format(&b, "(%s%s)", at, alternate);
             }
-            if (*alternate && *title) buf(&b," · ");
-            escape(&b,title); buf(&b,"</p>");
+            if (*alternate && *title) bare_html_format(&b," · ");
+            bare_html_format(&b, "%s</p>", title);
         }
-        buf(&b,"<div class=\"profile-availability\"><span class=\"profile-presence %s\">%s</span>",presence,availability);
+        bare_html_format(&b,"<div class=\"profile-availability\"><span class=\"profile-presence %s\">%s</span>",presence,availability);
         if (custom) {
-            buf(&b,"<span class=\"profile-current-status\">"); escape(&b,emoji);
-            if (*emoji && *status) buf(&b," ");
-            escape(&b,status); buf(&b,"</span>");
+            bare_html_format(&b, "<span class=\"profile-current-status\">%s", emoji);
+            if (*emoji && *status) bare_html_format(&b," ");
+            bare_html_format(&b, "%s</span>", status);
         }
-        buf(&b,"</div></div></article><div class=\"profile-details-grid\">");
+        bare_html_format(&b,"</div></div></article><div class=\"profile-details-grid\">");
         const char *bio=str(person,"bio");
         if (*bio) {
-            buf(&b,"<section class=\"profile-detail-card profile-about\"><h2>About</h2><p>");
-            profile_markup(&b,bio,&c,prefer); buf(&b,"</p></section>");
+            bare_html_format(&b,"<section class=\"profile-detail-card profile-about\"><h2>About</h2><p>");
+            profile_markup(&b,bio,&c,prefer); bare_html_format(&b,"</p></section>");
         }
-        buf(&b,"<section class=\"profile-detail-card\"><h2>Details</h2><dl>");
+        bare_html_format(&b,"<section class=\"profile-detail-card\"><h2>Details</h2><dl>");
         profile_details(&b,person);
-        buf(&b,"</dl></section></div></div>");
+        bare_html_format(&b,"</dl></section></div></div>");
         chat_close(c.db);
         json_object_put(list);
         return html(r,&b,200);
     }
-    buf(&b,"<section class=\"contact-card\"><header class=\"contact-header\">"
+    bare_html_format(&b,"<section class=\"contact-card\"><header class=\"contact-header\">"
         "<button type=\"button\" class=\"icon-button contact-close\" data-close-dialog aria-label=\"Close\">");
     view_icon(&b,"x");
-    buf(&b,"</button><div class=\"contact-identity\">");
+    bare_html_format(&b,"</button><div class=\"contact-identity\">");
     view_avatar(&b,person,NULL);
-    buf(&b,"<div class=\"contact-name\"><h2 tabindex=\"-1\" data-focus>");
-    escape(&b,name);
-    buf(&b,"</h2>");
+    bare_html_format(&b, "<div class=\"contact-name\"><h2 tabindex=\"-1\" data-focus>%s</h2>", name);
     if (*alternate) {
-        buf(&b,"<p class=\"contact-full-name\">(%s",at); escape(&b,alternate); buf(&b,")</p>");
+        bare_html_format(&b, "<p class=\"contact-full-name\">(%s%s)</p>", at, alternate);
     }
     if (*str(person,"job_title")) {
-        buf(&b,"<p class=\"contact-job\">"); escape(&b,str(person,"job_title")); buf(&b,"</p>");
+        bare_html_format(&b, "<p class=\"contact-job\">%s</p>", str(person,"job_title"));
     }
-    buf(&b,"</div></div><div class=\"contact-availability\"><span class=\"profile-presence %s\">%s</span>",presence,availability);
+    bare_html_format(&b,"</div></div><div class=\"contact-availability\"><span class=\"profile-presence %s\">%s</span>",presence,availability);
     if (custom) {
-        buf(&b,"<span class=\"contact-status\">");
+        bare_html_format(&b,"<span class=\"contact-status\">");
         if (*emoji) {
-            buf(&b,"<span class=\"contact-status-emoji\">"); escape(&b,emoji); buf(&b,"</span>");
+            bare_html_format(&b, "<span class=\"contact-status-emoji\">%s</span>", emoji);
         }
-        escape(&b,status);
-        buf(&b,"</span>");
+        bare_html_format(&b, "%s</span>", status);
     }
-    buf(&b,"</div></header><div class=\"contact-body\">");
+    bare_html_format(&b,"</div></header><div class=\"contact-body\">");
     if (*str(person,"bio")) {
-        buf(&b,"<section class=\"contact-about\"><h3>About</h3><p>");
+        bare_html_format(&b,"<section class=\"contact-about\"><h3>About</h3><p>");
         profile_markup(&b,str(person,"bio"),&c,prefer);
-        buf(&b,"</p></section>");
+        bare_html_format(&b,"</p></section>");
     }
-    buf(&b,"<dl class=\"contact-details\">");
+    bare_html_format(&b,"<dl class=\"contact-details\">");
     profile_details(&b,person);
-    buf(&b,"</dl></div><footer class=\"contact-actions\"><a class=\"contact-profile-link\" href=\"/app/%s/profile/%s\" "
+    bare_html_format(&b,"</dl></div><footer class=\"contact-actions\"><a class=\"contact-profile-link\" href=\"/app/%s/profile/%s\" "
            "data-do=\"profile\" data-user=\"%lld\"><span>View profile</span> ",c.workspace_key,str(person,"profile_key"),id);
     view_icon(&b,"arrow-right");
-    buf(&b,"</a>");
+    bare_html_format(&b,"</a>");
     profile_actions(&b,self,direct,id);
-    buf(&b,"</footer></section>");
+    bare_html_format(&b,"</footer></section>");
     chat_close(c.db);
     json_object_put(list);
     return html(r,&b,200);

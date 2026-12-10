@@ -90,6 +90,34 @@ def rollups_consistent(database):
         assert conn.execute("SELECT count(*) FROM messages m WHERE reply_count<>"
             "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id)").fetchone()==(0,)
 
+def untrusted_markup(owner, database, ws):
+    """Names, topics, messages, files, bots and link previews render as text, and script URLs go nowhere."""
+    hostile='<img src=x onerror=alert(1)>"\'&'
+    escaped=b'&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;'
+    endpoint=f"/w/{ws}"
+    me=owner.call("/state")["me"]["id"]
+    owner.call(endpoint+"/account/profile",{"first_name":"Owner","last_name":"One","display_name":hostile,"job_title":hostile})
+    lab=owner.settings(ws,"channel",{"name":"markup-lab","topic":hostile})["id"]
+    chat=f"{endpoint}/c/{lab}"
+    message=owner.call(chat+"/messages/send",{"body":hostile+" [x](javascript:alert(1))"})["id"]
+    owner.call(chat+"/media?"+parse.urlencode({"name":hostile+".png"}),b"\x89PNG",mime="image/png",code=201)
+    owner.call(endpoint+"/bots",{"action":"create","name":hostile[:40]})
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO link_cards(id,url,host,title,description,due) VALUES(9001,'javascript:alert(1)//',?,?,?,NULL)",
+                     (hostile,hostile,hostile))
+        conn.execute("INSERT INTO message_links VALUES(?,9001)",(message,))
+        conn.execute("INSERT INTO channel_bookmarks(channel_id,kind,title,link_id,position) VALUES(?,'link',?,9001,1)",(lab,hostile))
+    pages={"timeline":chat+"/timeline","profile":f"{endpoint}/profiles/{me}","people":endpoint+"/members/permissions?fragment=1",
+           "directory":endpoint+"/channels?q=markup-lab","details":chat+"/details/details?fragment=1","files":endpoint+"/files?filter=mine",
+           "bots":endpoint+"/bots?fragment=1","bookmarks":chat+"/resources","sidebar":endpoint+"/state?fragment=1"}
+    for name,route in pages.items():
+        page=owner.call(route,headers={"HX-Request":"true"})
+        assert b"<img src=x" not in page and b'href="javascript:' not in page, (name,page[:600])
+        assert escaped in page or name=="sidebar", (name,str(page)[:600])
+    timeline=owner.call(chat+"/timeline")
+    assert b'href="about:invalid"' in timeline and b"[x](javascript:alert(1))" in timeline
+    assert b'href="about:invalid"' in owner.call(chat+"/resources")
+
 def run(base, database):
     owner, member, guest, sso, outsider = (Client(base) for _ in range(5))
     assert owner.call("/health/ready") == {"status":"ready"}
@@ -790,6 +818,7 @@ def run(base, database):
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]
     rollups_consistent(database)
+    untrusted_markup(owner, database, ws)
     print("HTTP workflows passed")
 
 if __name__ == "__main__":

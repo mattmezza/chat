@@ -74,20 +74,16 @@ static bool save_bookmark(const Context *c,const bookmark_input *p)
 static void bookmark_row(Buffer *b,Json *row,Id folder)
 {
     Id id=val(row,"id"), link=val(row,"link_id");
-    buf(b,"<div class=\"bookmark-item\" draggable=\"true\" data-bookmark=\"%lld\" data-parent=\"%lld\">"
-        "<a href=\"",id,folder);
-    escape(b,str(row,"url"));
-    buf(b,"\" target=\"_blank\" rel=\"noopener noreferrer\" draggable=\"false\" title=\"");
-    escape(b,str(row,"url"));
-    buf(b,"\">");
-    if (flag(row,"icon")) buf(b,"<img src=\"/link-icons/%lld\" alt=\"\" loading=\"lazy\">",link);
+    bare_html_format(b, "<div class=\"bookmark-item\" draggable=\"true\" data-bookmark=\"%lld\" data-parent=\"%lld\"><a", id, folder);
+    bare_html_attr(b, "href", str(row,"url"));
+    bare_html_format(b, " target=\"_blank\" rel=\"noopener noreferrer\" draggable=\"false\" title=\"%s\">", str(row,"url"));
+    if (flag(row,"icon")) bare_html_format(b,"<img src=\"/link-icons/%lld\" alt=\"\" loading=\"lazy\">",link);
     else view_icon(b,"link");
-    buf(b,"<span>");
-    escape(b,str(row,"label"));
-    buf(b,"</span></a><button type=\"button\" class=\"icon-button\" data-do=\"bookmark-edit\" data-bookmark-id=\"%lld\" "
-        "aria-label=\"Edit bookmark\" title=\"Edit bookmark\">",id);
+    bare_html_format(b, "<span>%s"
+                        "</span></a><button type=\"button\" class=\"icon-button\" data-do=\"bookmark-edit\" data-bookmark-id=\"%lld\" "
+                        "aria-label=\"Edit bookmark\" title=\"Edit bookmark\">", str(row,"label"), id);
     view_icon(b,"edit");
-    buf(b,"</button></div>");
+    bare_html_format(b,"</button></div>");
 }
 
 void view_channel_resources(Buffer *b,const Context *c)
@@ -111,20 +107,18 @@ void view_channel_resources(Buffer *b,const Context *c)
             previous=parent;
         }
     }
-    buf(b,"<div class=\"channel-resources\" aria-label=\"Channel bookmarks and pins\"><div class=\"bookmark-bar\" data-bookmark-root>");
+    bare_html_format(b,"<div class=\"channel-resources\" aria-label=\"Channel bookmarks and pins\"><div class=\"bookmark-bar\" data-bookmark-root>");
     for (size_t i=0;i<root_count;i++) {
         Json *row=view_row(bookmarks,i);
         Id id=val(row,"id");
         if (!strcmp(str(row,"kind"),"link")) bookmark_row(b,row,0);
         else {
-            buf(b,"<details class=\"bookmark-folder\" draggable=\"true\" data-bookmark=\"%lld\" data-parent=\"0\">"
+            bare_html_format(b,"<details class=\"bookmark-folder\" draggable=\"true\" data-bookmark=\"%lld\" data-parent=\"0\">"
                 "<summary data-drop-folder=\"%lld\">",id,id);
             view_icon(b,"folder-open");
-            buf(b,"<span>");
-            escape(b,str(row,"label"));
-            buf(b,"</span>");
+            bare_html_format(b, "<span>%s</span>", str(row,"label"));
             view_icon(b,"chevron-down");
-            buf(b,"</summary><div class=\"bookmark-folder-content\" data-drop-folder=\"%lld\">",id);
+            bare_html_format(b,"</summary><div class=\"bookmark-folder-content\" data-drop-folder=\"%lld\">",id);
             char key[32];
             snprintf(key,sizeof(key),"%lld",id);
             for (size_t j=(size_t)val(child_offsets,key);j<view_count(bookmarks);j++) {
@@ -132,25 +126,25 @@ void view_channel_resources(Buffer *b,const Context *c)
                 if (val(child,"parent")!=id) break;
                 bookmark_row(b,child,id);
             }
-            buf(b,"<div class=\"bookmark-folder-actions\"><button type=\"button\" class=\"icon-button\" "
+            bare_html_format(b,"<div class=\"bookmark-folder-actions\"><button type=\"button\" class=\"icon-button\" "
                 "data-do=\"bookmark-add\" data-folder=\"%lld\" aria-label=\"Add bookmark to folder\" title=\"Add bookmark\">",id);
             view_icon(b,"plus");
-            buf(b,"</button><button type=\"button\" class=\"icon-button\" data-do=\"bookmark-edit\" data-bookmark-id=\"%lld\" "
+            bare_html_format(b,"</button><button type=\"button\" class=\"icon-button\" data-do=\"bookmark-edit\" data-bookmark-id=\"%lld\" "
                 "aria-label=\"Edit folder\" title=\"Edit folder\">",id);
             view_icon(b,"edit");
-            buf(b,"</button></div></div></details>");
+            bare_html_format(b,"</button></div></div></details>");
         }
     }
     if (!dm) {
-        buf(b,"<button type=\"button\" data-do=\"bookmark-add\" class=\"resource-button\">");
+        bare_html_format(b,"<button type=\"button\" data-do=\"bookmark-add\" class=\"resource-button\">");
         view_icon(b,"plus");
-        buf(b,view_count(bookmarks)?"<span>Bookmark</span></button>":"<span>Add bookmark</span></button>");
+        bare_html_format(b,view_count(bookmarks)?"<span>Bookmark</span></button>":"<span>Add bookmark</span></button>");
     }
-    buf(b,"</div><button type=\"button\" data-do=\"channel-pins\" class=\"resource-button pins-button\">");
+    bare_html_format(b,"</div><button type=\"button\" data-do=\"channel-pins\" class=\"resource-button pins-button\">");
     view_icon(b,"pin");
-    if (pins) buf(b,"<span>%lld pinned</span>",pins);
-    else buf(b,"<span>Pins</span>");
-    buf(b,"</button></div>");
+    if (pins) bare_html_format(b,"<span>%lld pinned</span>",pins);
+    else bare_html_format(b,"<span>Pins</span>");
+    bare_html_format(b,"</button></div>");
     json_object_put(child_offsets);
     json_object_put(bookmarks);
 }
@@ -162,32 +156,27 @@ static void bookmark_fields(Buffer *b,const Context *c,Id id)
     Json *row=view_row(items,0);
     Id parent=id?val(row,"parent"):integer(query(c->req,"folder"));
     bool folder=!strcmp(str(row,"kind"),"folder");
-    buf(b,"<div class=\"form-stack bookmark-fields\"><label>Type<select name=\"kind\"%s>"
+    bare_html_format(b,"<div class=\"form-stack bookmark-fields\"><label>Type<select name=\"kind\"%s>"
         "<option value=\"link\"%s>Link</option><option value=\"folder\"%s>Folder</option></select></label>",
         id?" disabled":"",folder?"":" selected",folder?" selected":"");
-    if (id) buf(b,"<input type=\"hidden\" name=\"kind\" value=\"%s\">",folder?"folder":"link");
-    buf(b,"<label>Title<input type=\"text\" name=\"title\" maxlength=\"160\" value=\"");
-    escape(b,str(row,"title"));
-    buf(b,"\" placeholder=\"Use the page title\"></label><label data-bookmark-link%s>URL"
-        "<input type=\"url\" name=\"url\" maxlength=\"2048\" placeholder=\"https://example.com\" value=\"",
-        folder?" hidden":"");
-    escape(b,str(row,"url"));
-    buf(b,"\"></label><label data-bookmark-link%s>Location<select name=\"parent\"><option value=\"0\">Bookmark bar</option>",folder?" hidden":"");
+    if (id) bare_html_format(b,"<input type=\"hidden\" name=\"kind\" value=\"%s\">",folder?"folder":"link");
+    bare_html_format(b, "<label>Title<input type=\"text\" name=\"title\" maxlength=\"160\" value=\"%s"
+                        "\" placeholder=\"Use the page title\"></label><label data-bookmark-link%s>URL"
+                        "<input type=\"url\" name=\"url\" maxlength=\"2048\" placeholder=\"https://example.com\" value=\"%s"
+                        "\"></label><label data-bookmark-link%s>Location<select name=\"parent\"><option value=\"0\">Bookmark bar</option>", str(row,"title"), folder?" hidden":"", str(row,"url"), folder?" hidden":"");
     Json *folders=rows(c->db,"SELECT id,title FROM channel_bookmarks WHERE channel_id=? AND kind='folder' ORDER BY position","i",c->channel);
     for (size_t i=0;i<view_count(folders);i++) {
         Json *entry=view_row(folders,i);
         Id key=val(entry,"id");
-        buf(b,"<option value=\"%lld\"%s>",key,key==parent?" selected":"");
-        escape(b,str(entry,"title"));
-        buf(b,"</option>");
+        bare_html_format(b, "<option value=\"%lld\"%s>%s</option>", key, key==parent?" selected":"", str(entry,"title"));
     }
-    buf(b,"</select></label>");
+    bare_html_format(b,"</select></label>");
     if (id) {
-        buf(b,"<div class=\"bookmark-tools\"><button type=\"button\" class=\"secondary\" data-bookmark-direction=\"-1\">Move earlier</button>"
+        bare_html_format(b,"<div class=\"bookmark-tools\"><button type=\"button\" class=\"secondary\" data-bookmark-direction=\"-1\">Move earlier</button>"
             "<button type=\"button\" class=\"secondary\" data-bookmark-direction=\"1\">Move later</button>"
             "<button type=\"button\" class=\"danger-button\" data-bookmark-delete>Remove %s</button></div>",folder?"folder":"bookmark");
     }
-    buf(b,"</div>");
+    bare_html_format(b,"</div>");
     json_object_put(folders);
     json_object_put(items);
 }
@@ -201,24 +190,23 @@ static void pins_list(Buffer *b,const Context *c)
         "LEFT JOIN workspace_profiles up ON up.workspace_id=?4 AND up.user_id=m.user_id WHERE p.channel_id=?1 "
         "AND (?2=0 OR p.message_id<?2) ORDER BY p.message_id DESC LIMIT 21",
         "iiii",c->channel,cursor,(Id)prefers_display_names(c),c->workspace);
-    buf(b,"<div class=\"pin-list\">");
-    if (!view_count(pins)) buf(b,"<p class=\"feature-empty\">No pinned messages yet.</p>");
+    bare_html_format(b,"<div class=\"pin-list\">");
+    if (!view_count(pins)) bare_html_format(b,"<p class=\"feature-empty\">No pinned messages yet.</p>");
     for (size_t i=0;i<view_count(pins) && i<20;i++) {
         Json *entry=view_row(pins,i);
         Id id=val(entry,"message_id");
-        buf(b,"<article class=\"pin-row\"><div><strong>");
-        escape(b,str(entry,"author"));
-        buf(b,"</strong><small><time data-time=\"%lld\"></time></small><div class=\"message-body pin-text\">",val(entry,"created"));
+        bare_html_format(b, "<article class=\"pin-row\"><div><strong>%s"
+                            "</strong><small><time data-time=\"%lld\"></time></small><div class=\"message-body pin-text\">", str(entry,"author"), val(entry,"created"));
         message_markup(b,str(entry,"body"),c,prefers_display_names(c));
-        buf(b,"</div></div><div class=\"pin-actions\"><button type=\"button\" class=\"secondary\" data-pin-jump=\"%lld\" "
+        bare_html_format(b,"</div></div><div class=\"pin-actions\"><button type=\"button\" class=\"secondary\" data-pin-jump=\"%lld\" "
             "data-thread=\"%lld\">View message</button><button type=\"button\" class=\"icon-button\" "
             "data-unpin=\"%lld\" title=\"Unpin message\" aria-label=\"Unpin message\">",id,val(entry,"thread_id"),id);
         view_icon(b,"x");
-        buf(b,"</button></div></article>");
+        bare_html_format(b,"</button></div></article>");
     }
     if (view_count(pins)>20)
-        buf(b,"<button type=\"button\" class=\"secondary\" data-more-pins=\"%lld\">Load more pins</button>",val(view_row(pins,19),"message_id"));
-    buf(b,"</div>");
+        bare_html_format(b,"<button type=\"button\" class=\"secondary\" data-more-pins=\"%lld\">Load more pins</button>",val(view_row(pins,19),"message_id"));
+    bare_html_format(b,"</div>");
     json_object_put(pins);
 }
 #endif
@@ -286,56 +274,46 @@ bare_response *files_overview(bare_request *r)
         "iiisis",c.actor->id,c.workspace,before?before:9223372036854775807LL,needle,(Id)prefers_display_names(&c),filter);
     chat_close(c.db);
     Buffer b={0};
-    buf(&b,"<section class=\"wide-page files-page\">");
+    bare_html_format(&b,"<section class=\"wide-page files-page\">");
     view_page(&b,"Files",NULL);
-    buf(&b,"<form class=\"files-filters\"><label class=\"dialog-search\">");
+    bare_html_format(&b,"<form class=\"files-filters\"><label class=\"dialog-search\">");
     view_icon(&b,"search");
-    buf(&b,"<input type=\"search\" aria-label=\"Search file names\" name=\"q\" maxlength=\"160\" placeholder=\"Search file names\" value=\"");
-    escape(&b,needle);
-    buf(&b,"\"></label><select name=\"filter\" aria-label=\"Who shared the file\">");
+    bare_html_format(&b, "<input type=\"search\" aria-label=\"Search file names\" name=\"q\" maxlength=\"160\" placeholder=\"Search file names\" value=\"%s"
+                         "\"></label><select name=\"filter\" aria-label=\"Who shared the file\">", needle);
     view_option(&b,"","Shared with me",!*filter);
     view_option(&b,"mine","Shared by me",!strcmp(filter,"mine"));
     view_option(&b,"all","All files",!strcmp(filter,"all"));
-    buf(&b,"</select><button class=\"primary\">Search</button></form><div class=\"feature-list\">");
-    if (!view_count(files)) buf(&b,"<p class=\"feature-empty\">No matching files.</p>");
+    bare_html_format(&b,"</select><button class=\"primary\">Search</button></form><div class=\"feature-list\">");
+    if (!view_count(files)) bare_html_format(&b,"<p class=\"feature-empty\">No matching files.</p>");
     for (size_t i=0;i<view_count(files) && i<40;i++) {
         Json *f=view_row(files,i);
         const char *file=str(f,"public_id");
         Id message=val(f,"message"), thread=val(f,"thread_id");
-        buf(&b,"<article class=\"feature-row shared-file\"><span class=\"directory-channel-icon\">");
+        bare_html_format(&b,"<article class=\"feature-row shared-file\"><span class=\"directory-channel-icon\">");
         view_icon(&b,"file");
-        buf(&b,"</span><div><a href=\"/files/%s\" data-do=\"open-attachment\" data-chat=\"%lld\" "
-               "data-thread=\"%lld\" data-mime=\"",file,val(f,"channel"),thread ? thread : message);
-        escape(&b,str(f,"mime"));
-        buf(&b,"\" data-name=\"");
-        escape(&b,str(f,"name"));
-        buf(&b,"\"><strong>");
-        escape(&b,str(f,"name"));
-        buf(&b,"</strong></a><small>");
-        escape(&b,str(f,"author"));
-        buf(&b," · ");
-        if (!strcmp(str(f,"kind"),"dm")) buf(&b,"Direct message");
+        bare_html_format(&b, "</span><div><a href=\"/files/%s\" data-do=\"open-attachment\" data-chat=\"%lld\" "
+                             "data-thread=\"%lld\" data-mime=\"%s\" data-name=\"%s\"><strong>%s</strong></a><small>%s · ", file, val(f,"channel"), thread ? thread : message, str(f,"mime"), str(f,"name"), str(f,"name"), str(f,"author"));
+        if (!strcmp(str(f,"kind"),"dm")) bare_html_format(&b,"Direct message");
         else {
-            buf(&b,"#");
-            escape(&b,str(f,"slug"));
+            bare_html_format(&b, "#%s", str(f,"slug"));
         }
-        buf(&b," · <time data-local-time=\"%lld\"></time> · ",val(f,"created"));
+        bare_html_format(&b," · <time data-local-time=\"%lld\"></time> · ",val(f,"created"));
         view_size(&b,val(f,"size"));
-        buf(&b,"</small></div><div class=\"file-row-actions\"><a class=\"secondary\" href=\"");
+        bare_html_format(&b,"</small></div><div class=\"file-row-actions\"><a class=\"secondary\" href=\"");
         view_conversation_url(&b,c.workspace_key,str(f,"kind"),val(f,"channel"),str(f,"slug"));
-        buf(&b,"?m=%lld",message);
-        if (thread) buf(&b,"&amp;t=%lld",thread);
-        buf(&b,"\" data-file-message=\"%lld\" data-chat=\"%lld\" data-thread=\"%lld\">View message</a>"
+        bare_html_format(&b,"?m=%lld",message);
+        if (thread) bare_html_format(&b,"&amp;t=%lld",thread);
+        bare_html_format(&b,"\" data-file-message=\"%lld\" data-chat=\"%lld\" data-thread=\"%lld\">View message</a>"
             "<a class=\"icon-button\" href=\"/files/%s?download=1\" download aria-label=\"Download\" title=\"Download\">",
             message,val(f,"channel"),thread,file);
         view_icon(&b,"download");
-        buf(&b,"</a></div></article>");
+        bare_html_format(&b,"</a></div></article>");
     }
-    buf(&b,"</div><nav class=\"directory-pagination\" aria-label=\"Files pages\">");
-    if (before) buf(&b,"<button type=\"button\" class=\"secondary\" data-file-before=\"0\">First page</button>");
+    bare_html_format(&b,"</div><nav class=\"directory-pagination\" aria-label=\"Files pages\">");
+    if (before) bare_html_format(&b,"<button type=\"button\" class=\"secondary\" data-file-before=\"0\">First page</button>");
     if (view_count(files)>40)
-        buf(&b,"<button type=\"button\" class=\"secondary\" data-file-before=\"%lld\">Next page</button>",val(view_row(files,39),"id"));
-    buf(&b,"</nav></section>");
+        bare_html_format(&b,"<button type=\"button\" class=\"secondary\" data-file-before=\"%lld\">Next page</button>",val(view_row(files,39),"id"));
+    bare_html_format(&b,"</nav></section>");
     json_object_put(files);
     return html(r,&b,200);
 }

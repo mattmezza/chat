@@ -68,63 +68,52 @@ Json *view_row(Json *array, size_t i) { return array ? json_object_array_get_idx
 
 void view_icon(Buffer *b, const char *name)
 {
-    buf(b, "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>", name);
+    bare_html_format(b, "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>", name);
 }
 
 void view_button(Buffer *b, const char *attribute, const char *action,
                  const char *style, const char *icon, const char *label)
 {
-    buf(b, "<button type=\"button\" class=\"%s\" %s=\"%s\">", style, attribute, action);
+    bare_html_format(b, "<button type=\"button\" class=\"%s\" %s=\"%s\">", style, attribute, action);
     if (icon)
         view_icon(b, icon);
-    escape(b, label);
-    buf(b, "</button>");
+    bare_html_format(b, "%s</button>", label);
 }
 
 void view_option(Buffer *b, const char *value, const char *label, bool selected)
 {
-    buf(b, "<option value=\"");
-    escape(b, value);
-    buf(b, "\"%s>", selected ? " selected" : "");
-    escape(b, label);
-    buf(b, "</option>");
+    bare_html_format(b, "<option value=\"%s\"%s>%s</option>", value, selected ? " selected" : "", label);
 }
 
 void view_page(Buffer *b, const char *title, const char *extra)
 {
-    buf(b, "<div class=\"page-head\"><h1 tabindex=\"-1\">");
-    escape(b, title);
-    buf(b, "</h1>%s</div>", extra ? extra : "");
+    bare_html_format(b, "<div class=\"page-head\"><h1 tabindex=\"-1\">%s</h1>", title);
+    html_raw(b, extra); /* Trusted markup: callers pass literal buttons. */
+    bare_html_raw(b, BARE_STR("</div>"));
 }
 
 static void caption(Buffer *b, const char *text)
 {
-    buf(b, "<p class=\"form-caption\">");
-    escape(b, text);
-    buf(b, "</p>");
+    bare_html_format(b, "<p class=\"form-caption\">%s</p>", text);
 }
 
 static void table_head(Buffer *b, const char *const *headers, size_t count)
 {
-    buf(b, "<div class=\"table-scroll\"><table><thead><tr>");
+    bare_html_format(b, "<div class=\"table-scroll\"><table><thead><tr>");
     for (size_t i = 0; i < count; i++) {
-        buf(b, "<th scope=\"col\">");
-        escape(b, headers[i]);
-        buf(b, "</th>");
+        bare_html_format(b, "<th scope=\"col\">%s</th>", headers[i]);
     }
-    buf(b, "</tr></thead><tbody>");
+    bare_html_format(b, "</tr></thead><tbody>");
 }
 
 static void td(Buffer *b, const char *text)
 {
-    buf(b, "<td>");
-    escape(b, text);
-    buf(b, "</td>");
+    bare_html_format(b, "<td>%s</td>", text);
 }
 
 static void numeric(Buffer *b, Id n)
 {
-    buf(b, "<td>%lld</td>", n);
+    bare_html_format(b, "<td>%lld</td>", n);
 }
 
 void view_size(Buffer *b, Id n)
@@ -137,16 +126,16 @@ void view_size(Buffer *b, Id n)
         ++unit;
     }
     if (unit && (Id)count != count)
-        buf(b, "%.1f %s", count, units[unit]);
+        bare_html_format(b, "%.1f %s", count, units[unit]);
     else
-        buf(b, "%lld %s", (Id)count, units[unit]);
+        bare_html_format(b, "%lld %s", (Id)count, units[unit]);
 }
 
 static void size_cell(Buffer *b, Id n)
 {
-    buf(b, "<td>");
+    bare_html_format(b, "<td>");
     view_size(b, n);
-    buf(b, "</td>");
+    bare_html_format(b, "</td>");
 }
 
 static void local_time(Buffer *b, Id stamp, bool clock)
@@ -156,34 +145,28 @@ static void local_time(Buffer *b, Id stamp, bool clock)
     struct tm utc;
     if (gmtime_r(&secs, &utc))
         strftime(date, sizeof(date), clock ? "%b %e, %H:%M UTC" : "%b %e", &utc);
-    buf(b, "<time data-local-time=\"%lld\"%s>%s</time>", stamp, clock ? " data-clock" : "", date);
+    bare_html_format(b, "<time data-local-time=\"%lld\"%s>%s</time>", stamp, clock ? " data-clock" : "", date);
 }
 
 static void box(Buffer *b, const char *title)
 {
-    buf(b, "<section class=\"data-box\"><div class=\"box-head\"><h2>");
-    escape(b, title);
-    buf(b, "</h2>");
+    bare_html_format(b, "<section class=\"data-box\"><div class=\"box-head\"><h2>%s</h2>", title);
 }
 
 static void browser_controls(Buffer *b, const char *label, bool channels)
 {
-    buf(b, "<div class=\"%s\"><div class=\"dialog-search\">", channels ? "directory-filters" : "member-filters");
+    bare_html_format(b, "<div class=\"%s\"><div class=\"dialog-search\">", channels ? "directory-filters" : "member-filters");
     view_icon(b, "search");
-    buf(b, "<input type=\"search\" maxlength=\"80\" data-focus aria-label=\"");
-    escape(b, label);
-    buf(b, "\" placeholder=\"");
-    escape(b, label);
-    buf(b, "\"></div>");
+    bare_html_format(b, "<input type=\"search\" maxlength=\"80\" data-focus aria-label=\"%s\" placeholder=\"%s\"></div>", label, label);
     if (channels) {
-        buf(b, "<select aria-label=\"Filter channels\" data-directory-filter>");
+        bare_html_format(b, "<select aria-label=\"Filter channels\" data-directory-filter>");
         view_option(b, "all", "All channels", true);
         view_option(b, "joined", "My channels", false);
         view_option(b, "public", "Public channels", false);
         view_option(b, "private", "Private channels", false);
-        buf(b, "</select>");
+        bare_html_format(b, "</select>");
     }
-    buf(b, "</div><div data-member-results aria-live=\"polite\"></div>"
+    bare_html_format(b, "</div><div data-member-results aria-live=\"polite\"></div>"
            "<div class=\"member-pagination\" hidden><button class=\"secondary\" type=\"button\" "
            "data-member-prev>Previous</button><span data-member-page-label></span><button class=\"secondary\" "
            "type=\"button\" data-member-next>Next</button></div></div>");
@@ -192,8 +175,8 @@ static void browser_controls(Buffer *b, const char *label, bool channels)
 void view_browser(Buffer *b, const Context *c, const char *view, Id target, const char *label)
 {
     bool channels = !strcmp(view, "channels");
-    if (channels) buf(b, "<div data-browser=\"/w/%lld/channels\">", c->workspace);
-    else buf(b, "<div data-browser=\"/w/%lld/members/%s\" data-target=\"%lld\">", c->workspace, view, target);
+    if (channels) bare_html_format(b, "<div data-browser=\"/w/%lld/channels\">", c->workspace);
+    else bare_html_format(b, "<div data-browser=\"/w/%lld/members/%s\" data-target=\"%lld\">", c->workspace, view, target);
     browser_controls(b, label, channels);
 }
 
@@ -203,71 +186,61 @@ static void person_button(Buffer *b, const Context *c, Json *p, const char *acti
     const Id id = val(p,"id");
     bool profile = !strcmp(action,"person");
     if (profile)
-        buf(b, "<a class=\"people-row\" href=\"/app/%s/profile/%s\" data-do=\"profile\" "
+        bare_html_format(b, "<a class=\"people-row\" href=\"/app/%s/profile/%s\" data-do=\"profile\" "
                "data-user=\"%lld\" data-person=\"%lld\" data-name=\"", c->workspace_key,str(p,"profile_key"),id,id);
     else
-        buf(b, "<button class=\"people-row\" type=\"button\" data-%s=\"%lld\" data-name=\"", action,id);
-    escape(b, person_name(p,display));
-    buf(b, "\"%s>", !strcmp(action, "pick") ? " aria-pressed=\"false\"" : "");
+        bare_html_format(b, "<button class=\"people-row\" type=\"button\" data-%s=\"%lld\" data-name=\"", action,id);
+    bare_html_format(b, "%s\"", person_name(p,display));
+    bare_html_attr(b, "aria-pressed", !strcmp(action, "pick") ? "false" : NULL);
+    bare_html_raw(b, BARE_STR(">"));
     view_avatar(b, p, presence);
-    buf(b, "<span><b>");
+    bare_html_format(b, "<span><b>");
     view_person_name(b,p,display,true);
-    buf(b, "</b><small>");
+    bare_html_format(b, "</b><small>");
     const char *title=str(p,"job_title");
-    escape(b, *title ? title : str(p,"role"));
-    if (strcmp(presence,"offline")) buf(b," · %s",presence);
+    bare_html_text(b, *title ? title : str(p,"role"));
+    if (strcmp(presence,"offline")) bare_html_format(b," · %s",presence);
     if (*str(p,"status_text") && (!val(p,"status_until") || val(p,"status_until")>(Id)time(NULL))) {
-        buf(b," · ");
-        escape(b,str(p,"status_emoji"));
-        buf(b," ");
-        escape(b,str(p,"status_text"));
+        bare_html_format(b, " · %s %s", str(p,"status_emoji"), str(p,"status_text"));
     }
-    buf(b, "</small></span>");
+    bare_html_format(b, "</small></span>");
     view_icon(b, icon);
-    buf(b, profile ? "</a>" : "</button>");
+    bare_html_format(b, profile ? "</a>" : "</button>");
 }
 
 static void named_control(Buffer *b, Json *p, const char *tag, const char *class_name,
                           const char *attribute, const char *label, bool display)
 {
-    buf(b, "<%s %s%s%s %s=\"%lld\" aria-label=\"%s ", tag,
-        class_name ? "type=\"button\" class=\"" : "", class_name ? class_name : "",
-        class_name ? "\"" : "", attribute, val(p, "id"), label);
-    escape(b, person_name(p,display));
-    buf(b, "\">");
+    bare_html_format(b, "<%s ", tag);
+    if (class_name) bare_html_format(b, "type=\"button\" class=\"%s\"", class_name);
+    bare_html_format(b, " %s=\"%lld\" aria-label=\"%s %s\">", attribute, val(p, "id"), label, person_name(p,display));
 }
 
 static void group_row_action(Buffer *b, Id id, const char *name, bool add, const char *icon)
 {
     const char *label = add ? "Add" : "Remove";
-    buf(b, "<button type=\"button\" class=\"%s\" data-group-action=\"%lld\" data-group-name=\"",
-        add ? "secondary" : "group-remove", id);
-    escape(b, name);
-    buf(b, "\" aria-label=\"%s ", label);
-    escape(b, name);
-    buf(b, "\">");
+    bare_html_format(b, "<button type=\"button\" class=\"%s\" data-group-action=\"%lld\" data-group-name=\"%s\" aria-label=\"%s %s\">", add ? "secondary" : "group-remove", id, name, label, name);
     view_icon(b, icon);
-    buf(b, "<span>%s</span></button>", label);
+    bare_html_format(b, "<span>%s</span></button>", label);
 }
 
 static void group_people(Buffer *b, Json *page, bool add, bool display)
 {
-    buf(b, "<ul class=\"group-rows\">");
+    bare_html_format(b, "<ul class=\"group-rows\">");
     for (size_t i = 0; i < view_count(page); ++i) {
         Json *person = view_row(page, i);
         const char *title = str(person, "job_title"), *role = str(person, "role");
-        buf(b, "<li>");
+        bare_html_format(b, "<li>");
         view_avatar(b, person, person_presence(person, "seen"));
-        buf(b, "<div class=\"group-row-label\"><b>");
+        bare_html_format(b, "<div class=\"group-row-label\"><b>");
         view_person_name(b, person, display, true);
-        buf(b, "</b><small>");
-        escape(b, *title ? title : !strcmp(role, "guest") ? "Guest" : "Workspace member");
-        if (*title && !strcmp(role, "guest")) buf(b, " · Guest");
-        buf(b, "</small></div>");
+        bare_html_format(b, "</b><small>%s", *title ? title : !strcmp(role, "guest") ? "Guest" : "Workspace member");
+        if (*title && !strcmp(role, "guest")) bare_html_format(b, " · Guest");
+        bare_html_format(b, "</small></div>");
         group_row_action(b, val(person, "id"), person_name(person, display), add, add ? "user-plus" : "x");
-        buf(b, "</li>");
+        bare_html_format(b, "</li>");
     }
-    buf(b, "</ul>");
+    bare_html_format(b, "</ul>");
 }
 
 bare_response *view_members(Context *c, Json *page, const char *view, bool manager, bool display, Id next)
@@ -278,7 +251,7 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
                invites = !strcmp(view, "invites"), storage = !strcmp(view, "storage");
     size_t count = view_count(page);
     Buffer b = {0};
-    buf(&b, "<div data-member-page data-next=\"%lld\">", next);
+    bare_html_format(&b, "<div data-member-page data-next=\"%lld\">", next);
     if (!count)
         caption(&b, group && !group_add && !*query(c->req, "q") && !integer(query(c->req, "after"))
                  ? "No one has joined this group yet." :
@@ -290,31 +263,29 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
             person_button(&b, c, view_row(page, i), dm ? "pick" : add ? "add-member" : "person",
                           dm || add ? "plus" : "chevron-right",display);
     } else if (channel) {
-        buf(&b,"<ul class=\"channel-member-list\">");
+        bare_html_format(&b,"<ul class=\"channel-member-list\">");
         for (size_t i=0;i<count;i++) {
             Json *p=view_row(page,i);
             bool self=val(p,"id")==c->actor->id, guest=!strcmp(str(p,"role"),"guest");
-            buf(&b,"<li>");
+            bare_html_format(&b,"<li>");
             view_avatar(&b,p,person_presence(p,"seen"));
-            buf(&b,"<span class=\"channel-member-name\"><b>");
+            bare_html_format(&b,"<span class=\"channel-member-name\"><b>");
             view_person_name(&b,p,display,true);
-            buf(&b,"</b><small>");
-            escape(&b,self?"You":*str(p,"job_title")?str(p,"job_title"):"Channel member");
-            buf(&b,"</small></span>");
+            bare_html_format(&b, "</b><small>%s</small></span>", self?"You":*str(p,"job_title")?str(p,"job_title"):"Channel member");
             if (manager && !self && !guest) {
                 named_control(&b,p,"select",NULL,"data-promote","Role for",display);
                 view_option(&b,"member","Member",!flag(p,"manager"));
                 view_option(&b,"manager","Manager",flag(p,"manager"));
-                buf(&b,"</select>");
-            } else buf(&b,"<span class=\"member-role\">%s</span>",flag(p,"manager")?"Manager":guest?"Guest":"Member");
+                bare_html_format(&b,"</select>");
+            } else bare_html_format(&b,"<span class=\"member-role\">%s</span>",flag(p,"manager")?"Manager":guest?"Guest":"Member");
             if (manager && !self) {
                 named_control(&b,p,"button","icon-button","data-remove","Remove",display);
                 view_icon(&b,"x");
-                buf(&b,"</button>");
+                bare_html_format(&b,"</button>");
             }
-            buf(&b,"</li>");
+            bare_html_format(&b,"</li>");
         }
-        buf(&b,"</ul>");
+        bare_html_format(&b,"</ul>");
     } else {
         if (invites)
             table_head(&b, (const char *[]){"Email", "Role", "Expires", "Delivery", "Actions"}, 5);
@@ -326,26 +297,24 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
             Json *p = view_row(page, i);
             const char *role = str(p, "role");
             bool mine = val(p, "id") == c->actor->id;
-            buf(&b, "<tr>");
+            bare_html_format(&b, "<tr>");
             if (invites) td(&b,str(p,"email"));
             else {
-                buf(&b,"<td>");
+                bare_html_format(&b,"<td>");
                 view_person_name(&b,p,display,true);
-                buf(&b,"</td>");
+                bare_html_format(&b,"</td>");
             }
             if (invites) {
-                buf(&b,"<td>");
-                escape(&b,role);
-                if (*str(p,"channel")) { buf(&b," · #"); escape(&b,str(p,"channel")); }
-                buf(&b,"</td>");
-                buf(&b, "<td>");
+                bare_html_format(&b, "<td>%s", role);
+                if (*str(p,"channel")) { bare_html_format(&b, " · #%s", str(p,"channel")); }
+                bare_html_format(&b, "</td><td>");
                 local_time(&b, val(p, "expires"), false);
-                buf(&b, "</td>");
+                bare_html_format(&b, "</td>");
                 const char *status=str(p,"mail_status"), *id=str(p,"invite_id");
                 td(&b,!strcmp(status,"sent") ? "Emailed" : !strcmp(status,"queued") ? "Email queued" :
                       !strcmp(status,"failed") ? "Email failed" : "Share link");
                 if (*id && (strcmp(role,"admin") || !strcmp(c->role,"owner"))) {
-                    buf(&b,"<td><div class=\"invite-row-actions\">"
+                    bare_html_format(&b,"<td><div class=\"invite-row-actions\">"
                         "<button type=\"button\" class=\"secondary\" data-setting=\"invite-edit\" data-invitation=\"%s\">Edit</button>"
                         "<button type=\"button\" class=\"secondary\" data-setting=\"invite-revoke\" data-invitation=\"%s\">Revoke</button>"
                         "</div></td>",id,id);
@@ -361,36 +330,36 @@ bare_response *view_members(Context *c, Json *page, const char *view, bool manag
                 bool edit = !mine && strcmp(role, "owner") && (owner || strcmp(role, "admin"));
                 td(&b, str(p, "email"));
                 if (edit) {
-                    buf(&b, "<td>");
+                    bare_html_format(&b, "<td>");
                     named_control(&b, p, "select", NULL, "data-member-role", "Role for",display);
                     if (owner) view_option(&b, "admin", "admin", !strcmp(role, "admin"));
                     view_option(&b, "member", "member", !strcmp(role, "member"));
                     view_option(&b, "guest", "guest", !strcmp(role, "guest"));
-                    buf(&b, "</select></td><td>");
+                    bare_html_format(&b, "</select></td><td>");
                     named_control(&b, p, "button", "icon-button", "data-remove-member", "Remove",display);
                     view_icon(&b, "trash");
-                    buf(&b, "</button></td>");
+                    bare_html_format(&b, "</button></td>");
                 } else {
                     td(&b, role);
                     td(&b, "");
                 }
             }
-            buf(&b, "</tr>");
+            bare_html_format(&b, "</tr>");
         }
-        buf(&b, "</tbody></table></div>");
+        bare_html_format(&b, "</tbody></table></div>");
     }
-    buf(&b, "</div>");
+    bare_html_format(&b, "</div>");
     json_object_put(page);
     return html(c->req, &b, 200);
 }
 
-static void box_end(Buffer *b) { buf(b, "</section>"); }
-static void box_body(Buffer *b) { buf(b, "</div>"); }
-static void table_end(Buffer *b) { buf(b, "</tbody></table></div>"); }
+static void box_end(Buffer *b) { bare_html_format(b, "</section>"); }
+static void box_body(Buffer *b) { bare_html_format(b, "</div>"); }
+static void table_end(Buffer *b) { bare_html_format(b, "</tbody></table></div>"); }
 
 static void more(Buffer *b, Id id, const char *label)
 {
-    buf(b, "<button type=\"button\" class=\"older\" data-more=\"%lld\">%s</button>", id, label);
+    bare_html_format(b, "<button type=\"button\" class=\"older\" data-more=\"%lld\">%s</button>", id, label);
 }
 
 static void results(Buffer *b, Json *data, const char *view, Id cursor, bool has_query)
@@ -403,19 +372,14 @@ static void results(Buffer *b, Json *data, const char *view, Id cursor, bool has
                 has_query ? "No matching messages." : "Enter a word or phrase to search conversations you can access.");
     for (size_t i = 0; i < count; i++) {
         Json *r = view_row(rows, i);
-        buf(b, "<button type=\"button\" class=\"result-row\" data-result=\"%lld\" data-chat=\"%lld\" data-thread=\"%lld\">",
+        bare_html_format(b, "<button type=\"button\" class=\"result-row\" data-result=\"%lld\" data-chat=\"%lld\" data-thread=\"%lld\">",
             val(r, "id"), val(r, "channel_id"), val(r, "thread_id"));
         view_icon(b, "messages-square");
-        buf(b, "<span><b>");
-        escape(b, str(r, "author"));
-        buf(b, "</b> <small>#");
-        escape(b, str(r, "channel"));
-        buf(b, " · ");
+        bare_html_format(b, "<span><b>%s</b> <small>#%s · ", str(r, "author"), str(r, "channel"));
         local_time(b, val(r, "created"), false);
-        buf(b, "</small><span class=\"result-body\">");
+        bare_html_format(b, "</small><span class=\"result-body\">");
         const char *body = str(r, "body");
-        escape(b, *body ? body : "Attachment");
-        buf(b, "</span></span></button>");
+        bare_html_format(b, "%s</span></span></button>", *body ? body : "Attachment");
     }
     if (count == 40)
         more(b, val(view_row(rows, count - 1), "id"), !strcmp(view, "search") ? "More results" : "Load more");
@@ -429,13 +393,13 @@ static void audit_page(Buffer *b, Json *data, Id cursor)
         table_head(b, (const char *[]){"When", "Actor", "Action", "Details"}, 4);
         for (size_t i = 0; i < count; i++) {
             Json *event = view_row(events, i);
-            buf(b, "<tr><td>");
+            bare_html_format(b, "<tr><td>");
             local_time(b, val(event, "created"), true);
-            buf(b, "</td>");
+            bare_html_format(b, "</td>");
             td(b, str(event, "actor"));
             td(b, str(event, "action"));
             td(b, str(event, "detail"));
-            buf(b, "</tr>");
+            bare_html_format(b, "</tr>");
         }
         table_end(b);
     } else if (!cursor)
@@ -446,12 +410,12 @@ static void audit_page(Buffer *b, Json *data, Id cursor)
 
 static void metric(Buffer *b, const char *icon, const char *label, Id n, bool bytes)
 {
-    buf(b, "<div class=\"metric\">");
+    bare_html_format(b, "<div class=\"metric\">");
     view_icon(b, icon);
-    buf(b, "<b>");
+    bare_html_format(b, "<b>");
     if (bytes) view_size(b, n);
-    else buf(b, "%lld", n);
-    buf(b, "</b><span>%s</span></div>", label);
+    else bare_html_format(b, "%lld", n);
+    bare_html_format(b, "</b><span>%s</span></div>", label);
 }
 
 static void metrics(Buffer *b, Json *data, const char *view)
@@ -470,7 +434,7 @@ static void metrics(Buffer *b, Json *data, const char *view)
             storage += val(row, "bytes") + val(row, "text_bytes");
         }
     }
-    buf(b, "<div class=\"metrics\">");
+    bare_html_format(b, "<div class=\"metrics\">");
     metric(b, "messages-square", "Messages", messages, false);
     metric(b, "users", org ? "Workspace seats" : "Active authors", authors, false);
     metric(b, "video", "Meetings", meetings, false);
@@ -493,7 +457,7 @@ static void metrics(Buffer *b, Json *data, const char *view)
         metric(b, "shield", "Guests", val(summary, "guests"), false);
         metric(b, "files", "Average storage per seat", seats ? val(data, "seat_bytes") / seats : 0, true);
     }
-    buf(b, "</div>");
+    bare_html_format(b, "</div>");
 }
 
 static void analytics_rows(Buffer *b, Json *rows, const char *view)
@@ -508,9 +472,7 @@ static void analytics_rows(Buffer *b, Json *rows, const char *view)
         else table_head(b, (const char *[]){"Teammate", "Messages", "Latest activity"}, 3);
         for (size_t i = 0; i < view_count(rows); ++i) {
             Json *r = view_row(rows, i);
-            buf(b, "<tr><td>%s", ws ? "#" : "");
-            escape(b, str(r, "name"));
-            buf(b, "</td>");
+            bare_html_format(b, "<tr><td>%s%s</td>", ws ? "#" : "", str(r, "name"));
             if (org) {
                 numeric(b, val(r, "seats"));
                 numeric(b, val(r, "channels"));
@@ -522,11 +484,11 @@ static void analytics_rows(Buffer *b, Json *rows, const char *view)
                 size_cell(b, val(r, "bytes") + val(r, "text_bytes"));
             }
             if (!org && !ws) {
-                buf(b, "<td>");
+                bare_html_format(b, "<td>");
                 local_time(b, val(r, "last"), true);
-                buf(b, "</td>");
+                bare_html_format(b, "</td>");
             }
-            buf(b, "</tr>");
+            bare_html_format(b, "</tr>");
         }
         table_end(b);
     }
@@ -536,26 +498,26 @@ static void analytics_rows(Buffer *b, Json *rows, const char *view)
 static void selected_tab(Buffer *b, const char *prefix, const char *name, const char *label, const char *current)
 {
     bool selected = !strcmp(name, current);
-    buf(b, "<button type=\"button\" data-setting=\"%s-%s\"%s>%s</button>",
-        prefix, name, selected ? " class=\"current\" aria-current=\"page\"" : "", label);
+    bare_html_format(b, selected ? "<button type=\"button\" data-setting=\"%s-%s\" class=\"current\" aria-current=\"page\">%s</button>"
+                                 : "<button type=\"button\" data-setting=\"%s-%s\">%s</button>", prefix, name, label);
 }
 
 static void analytics_page(Buffer *b, Context *c, Json *data, const char *view, Id days)
 {
     bool org = !strcmp(view, "organization"), ws = !strcmp(view, "workspace");
     const char *title = org ? "Organization insights" : ws ? "Workspace insights" : "Channel insights";
-    buf(b, "<div class=\"page-head\"><h1 tabindex=\"-1\">%s</h1><select aria-label=\"Time range\" data-days>", title);
+    bare_html_format(b, "<div class=\"page-head\"><h1 tabindex=\"-1\">%s</h1><select aria-label=\"Time range\" data-days>", title);
     view_option(b, "7", "Last 7 days", days == 7);
     view_option(b, "30", "Last 30 days", days == 30);
     view_option(b, "90", "Last 90 days", days == 90);
-    buf(b, "</select></div><div class=\"tabs\">");
+    bare_html_format(b, "</select></div><div class=\"tabs\">");
     if (admin(c)) {
         selected_tab(b, "insights", "workspace", "Workspace", view);
         selected_tab(b, "insights", "organization", "Organization", view);
     }
     if (!ws && !org) selected_tab(b, "insights", "channel", "Channel", view);
     else if (flag(data, "can_manage_channel")) selected_tab(b, "insights", "channel", "Channel", view);
-    buf(b, "</div>");
+    bare_html_format(b, "</div>");
     metrics(b, data, view);
     if (org) analytics_rows(b, item(data, "workspaces"), view);
     box(b, org ? "Organization message activity" : "Message activity");
@@ -567,16 +529,14 @@ static void analytics_page(Buffer *b, Context *c, Json *data, const char *view, 
         if (n > high) high = n;
     }
     if (view_count(activity)) {
-        buf(b, "<div class=\"chart\">");
+        bare_html_format(b, "<div class=\"chart\">");
         for (size_t i = 0; i < view_count(activity); ++i) {
             Json *row = view_row(activity, i);
             Id n = val(row, "messages");
-            buf(b, "<div class=\"chart-row\"><span>");
-            escape(b, str(row, "day"));
-            buf(b, "</span><span><i style=\"--bar-width:%d%%\"></i></span><b>%lld</b></div>",
-                (int)(100.0 * n / high), n);
+            bare_html_format(b, "<div class=\"chart-row\"><span>%s"
+                                "</span><span><i style=\"--bar-width:%d%%\"></i></span><b>%lld</b></div>", str(row, "day"), (int)(100.0 * n / high), n);
         }
-        buf(b, "</div>");
+        bare_html_format(b, "</div>");
     } else caption(b, "No messages in this time range.");
     box_end(b);
     if (ws) {
@@ -590,16 +550,14 @@ static void analytics_page(Buffer *b, Context *c, Json *data, const char *view, 
 
 static void field(Buffer *b, const char *name, const char *label, const char *value, const char *attrs)
 {
-    buf(b, "<label>");
-    escape(b, label);
-    buf(b, "<input name=\"%s\" %s value=\"", name, attrs);
-    escape(b, value);
-    buf(b, "\"></label>");
+    bare_html_format(b, "<label>%s<input name=\"%s\" ", label, name);
+    html_raw(b, attrs); /* Trusted attribute literals from the dialog code. */
+    bare_html_format(b, " value=\"%s\"></label>", value);
 }
 
 static void form_save(Buffer *b, const char *label)
 {
-    buf(b, "<div><button type=\"submit\" class=\"primary\">%s</button></div></form>", label);
+    bare_html_format(b, "<div><button type=\"submit\" class=\"primary\">%s</button></div></form>", label);
 }
 
 static Json *one(sqlite3 *db, const char *statement, Id id)
@@ -612,17 +570,14 @@ static Json *one(sqlite3 *db, const char *statement, Id id)
 
 static void setting_row_button(Buffer *b, Id id, const char *action, const char *label, const char *icon)
 {
-    buf(b, "<button type=\"button\" class=\"%s\" data-setting=\"%s\" data-id=\"%lld\"", icon ? "icon-button" : "secondary", action, id);
+    bare_html_format(b, "<button type=\"button\" class=\"%s\" data-setting=\"%s\" data-id=\"%lld\"", icon ? "icon-button" : "secondary", action, id);
     if (icon) {
-        buf(b, " aria-label=\"");
-        escape(b, label);
-        buf(b, "\">");
+        bare_html_format(b, " aria-label=\"%s\">", label);
         view_icon(b, icon);
     } else {
-        buf(b, ">");
-        escape(b, label);
+        bare_html_format(b, ">%s", label);
     }
-    buf(b, "</button>");
+    bare_html_format(b, "</button>");
 }
 
 static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
@@ -630,10 +585,10 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
     const char *tabs[][2] = {{"general", "General"}, {"people", "Permissions"},
         {"apps", "Integrations"}, {"data", "Data management"}, {"audit", "Audit log"}};
     view_page(b, "Workspace settings", NULL);
-    buf(b, "<div class=\"tabs\">");
+    bare_html_format(b, "<div class=\"tabs\">");
     for (size_t i = 0; i < sizeof(tabs) / sizeof(*tabs); ++i)
         selected_tab(b, "tab", tabs[i][0], tabs[i][1], tab);
-    buf(b, "</div>");
+    bare_html_format(b, "</div>");
     Json *config = view_row(item(data, "workspace"), 0);
     if (!strcmp(tab, "people")) {
         box(b, "Members and roles");
@@ -647,7 +602,7 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
         Id enabled=number(c->db,"SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode<>'invite'","i",c->workspace);
         caption(b,enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation.");
         if (enabled)
-            buf(b,"<button type=\"button\" class=\"secondary\" data-setting=\"signup-link\" data-url=\"/login?join=%s\">Copy signup link</button>",
+            bare_html_format(b,"<button type=\"button\" class=\"secondary\" data-setting=\"signup-link\" data-url=\"/login?join=%s\">Copy signup link</button>",
                 c->workspace_key);
         box_end(b);
         box(b, "Pending invitations");
@@ -656,10 +611,10 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
     } else if (!strcmp(tab, "apps")) {
         Json *apps = item(data, "integrations");
         box(b, "Connected apps and automations");
-        buf(b, "<div class=\"box-actions\">");
+        bare_html_format(b, "<div class=\"box-actions\">");
         view_button(b, "data-setting", "integration", "primary", "plus", "Add integration");
         view_button(b, "data-do", "bots", "secondary", "circle-dot", "Manage bots");
-        buf(b, "</div>");
+        bare_html_format(b, "</div>");
         box_body(b);
         if (!view_count(apps)) caption(b, "No integrations yet.");
         else {
@@ -667,16 +622,14 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
             for (size_t i = 0; i < view_count(apps); ++i) {
                 Json *app = view_row(apps, i);
                 bool enabled = flag(app, "enabled");
-                buf(b, "<tr>");
+                bare_html_format(b, "<tr>");
                 td(b, str(app, "name"));
                 td(b,*str(app,"command") ? str(app,"command") :
                     !strcmp(str(app,"protocol"),"slack") ? "Slack events" : str(app,"kind"));
-                buf(b, "<td>#");
-                escape(b, str(app, "channel"));
-                buf(b, "</td>");
+                bare_html_format(b, "<td>#%s</td>", str(app, "channel"));
                 numeric(b, val(app, "delivered"));
                 numeric(b, val(app, "failed"));
-                buf(b, "<td><button type=\"button\" class=\"secondary\" data-setting=\"integration-toggle\" "
+                bare_html_format(b, "<td><button type=\"button\" class=\"secondary\" data-setting=\"integration-toggle\" "
                        "data-id=\"%lld\" data-enabled=\"%d\">%s</button></td></tr>", val(app, "id"),
                        enabled, enabled ? "Disable" : "Enable");
             }
@@ -685,51 +638,50 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
     } else if (!strcmp(tab, "data")) {
         box(b,"Message editing");
         box_body(b);
-        buf(b,"<form id=\"edit-window\" class=\"form-stack\">");
+        bare_html_format(b,"<form id=\"edit-window\" class=\"form-stack\">");
         char minutes[32];
         snprintf(minutes,sizeof(minutes),"%lld",val(config,"message_edit_minutes"));
         field(b,"minutes","Time allowed to edit a message (minutes)",minutes,
             "type=\"number\" required min=\"0\" max=\"2147483647\" step=\"1\" aria-describedby=\"edit-window-note\"");
-        buf(b,"<p id=\"edit-window-note\">The window starts when the message is sent. Set it to 0 to disable editing.</p>");
+        bare_html_format(b,"<p id=\"edit-window-note\">The window starts when the message is sent. Set it to 0 to disable editing.</p>");
         form_save(b,"Save edit window");
         box_end(b);
         box(b, "Retention");
         box_body(b);
-        buf(b, "<form id=\"retention\" class=\"form-stack\">");
+        bare_html_format(b, "<form id=\"retention\" class=\"form-stack\">");
         char days[32];
         snprintf(days, sizeof(days), "%lld", val(config, "retention"));
         field(b, "days", "Retain messages for this many days", days, "type=\"number\" required min=\"0\" max=\"36500\"");
-        buf(b, "<p>Use 0 to keep history indefinitely. Applying a shorter period removes expired messages and files.</p>");
+        bare_html_format(b, "<p>Use 0 to keep history indefinitely. Applying a shorter period removes expired messages and files.</p>");
         form_save(b, "Save retention");
         box_end(b);
         box(b, "Move workspace content");
         box_body(b);
-        buf(b, "<p>Import a Slack JSON export or download Super Simple Chat content and files you can access.</p><div class=\"flex flex-wrap gap-2\">");
+        bare_html_format(b, "<p>Import a Slack JSON export or download Super Simple Chat content and files you can access.</p><div class=\"flex flex-wrap gap-2\">");
         view_button(b, "data-setting", "import", "secondary", "import", "Import Slack export");
-        buf(b, "<a class=\"secondary\" href=\"/w/%lld/export\">", c->workspace);
+        bare_html_format(b, "<a class=\"secondary\" href=\"/w/%lld/export\">", c->workspace);
         view_icon(b, "download");
-        buf(b, " Export content</a><input id=\"slack-import\" type=\"file\" accept=\".zip,application/zip\" hidden></div>");
+        bare_html_format(b, " Export content</a><input id=\"slack-import\" type=\"file\" accept=\".zip,application/zip\" hidden></div>");
     } else if (!strcmp(tab, "audit")) {
         box(b, "Workspace activity");
         box_body(b);
-        buf(b, "<div id=\"audit-results\"></div>");
+        bare_html_format(b, "<div id=\"audit-results\"></div>");
     } else {
         box(b, "Workspace appearance");
         box_body(b);
-        buf(b,"<div class=\"workspace-identity\">");
+        bare_html_format(b,"<div class=\"workspace-identity\">");
         view_workspace_icon(b,c->workspace,val(config,"icon_version"),str(config,"name"));
-        buf(b,"<div><b>Workspace icon</b><p>PNG, JPEG or WebP up to 1 MiB.</p></div>"
+        bare_html_format(b,"<div><b>Workspace icon</b><p>PNG, JPEG or WebP up to 1 MiB.</p></div>"
             "<label class=\"secondary photo-upload\">Upload icon<input type=\"file\" data-workspace-icon-upload "
             "accept=\"image/png,image/jpeg,image/webp\"></label>");
         if (val(config,"icon_version"))
-            buf(b,"<button type=\"button\" class=\"secondary\" data-setting=\"icon-remove\">Remove icon</button>");
-        buf(b,"</div>");
-        buf(b, "<form id=\"workspace-appearance\" class=\"form-stack\">");
+            bare_html_format(b,"<button type=\"button\" class=\"secondary\" data-setting=\"icon-remove\">Remove icon</button>");
+        bare_html_format(b, "</div><form id=\"workspace-appearance\" class=\"form-stack\">");
         field(b, "name", "Workspace name", str(config, "name"), "required maxlength=\"80\"");
-        buf(b, "<label>Accent color<select name=\"color\">");
+        bare_html_format(b, "<label>Accent color<select name=\"color\">");
         for (size_t i = 0; i < chat_palette_count; ++i)
             view_option(b, chat_palettes[i][0], chat_palettes[i][1], !strcmp(chat_palettes[i][0], str(config, "color")));
-        buf(b, "</select></label>");
+        bare_html_format(b, "</select></label>");
         form_save(b, "Save appearance");
         box_end(b);
         box(b, "Single sign-on");
@@ -750,12 +702,12 @@ bare_response *view_insights(Context *c, Json *data, const char *view, Id days)
         bool page = !cursor && strcmp(view, "search");
         bool threads = !strcmp(view,"threads");
         if (page) {
-            if (threads) buf(&b,"<div class=\"wide-page threads-page\">");
+            if (threads) bare_html_format(&b,"<div class=\"wide-page threads-page\">");
             view_page(&b, threads ? "Threads" : "Saved messages", NULL);
-            buf(&b, "<div class=\"%s\" id=\"result-feed\">",threads ? "feature-list" : "data-box");
+            bare_html_format(&b, "<div class=\"%s\" id=\"result-feed\">",threads ? "feature-list" : "data-box");
         }
         results(&b, data, view, cursor, *query(r, "q") != '\0');
-        if (page) buf(&b, threads ? "</div></div>" : "</div>");
+        if (page) bare_html_format(&b, threads ? "</div></div>" : "</div>");
     } else if (!strcmp(view, "audit")) audit_page(&b, data, cursor);
     else if (!strcmp(view, "settings")) settings_page(&b, c, data, query(r, "tab"));
     else analytics_page(&b, c, data, view, days);
@@ -787,26 +739,22 @@ bare_response *view_channel_directory(bare_request *r)
     chat_close(c.db);
     size_t count = view_count(list);
     Buffer b = {0};
-    buf(&b, "<div data-member-page data-next=\"%lld\">", count > 40 ? val(view_row(list,39),"id") : 0);
+    bare_html_format(&b, "<div data-member-page data-next=\"%lld\">", count > 40 ? val(view_row(list,39),"id") : 0);
     if (!count) caption(&b,"No matching channels.");
     for (size_t i = 0; i < count && i < 40; i++) {
         Json *row = view_row(list,i);
         Id id = val(row,"id");
         bool private = !strcmp(str(row,"kind"),"private");
-        buf(&b,"<a class=\"people-row channel-directory-row\" href=\"");
+        bare_html_format(&b,"<a class=\"people-row channel-directory-row\" href=\"");
         view_conversation_url(&b,c.workspace_key,str(row,"kind"),id,str(row,"name"));
-        buf(&b,"\" data-channel=\"%lld\"><span class=\"directory-channel-icon\">",id);
+        bare_html_format(&b,"\" data-channel=\"%lld\"><span class=\"directory-channel-icon\">",id);
         view_icon(&b,private?"lock":"hash");
-        buf(&b,"</span><span><b>");
-        escape(&b,str(row,"name"));
-        buf(&b,"</b><small>");
-        escape(&b,*str(row,"topic") ? str(row,"topic") : private?"Private channel":"Public channel");
-        buf(&b,"</small></span>");
-        if (flag(row,"joined")) buf(&b,"<span class=\"directory-membership\">Joined</span>");
+        bare_html_format(&b, "</span><span><b>%s</b><small>%s</small></span>", str(row,"name"), *str(row,"topic") ? str(row,"topic") : private?"Private channel":"Public channel");
+        if (flag(row,"joined")) bare_html_format(&b,"<span class=\"directory-membership\">Joined</span>");
         view_icon(&b,"chevron-right");
-        buf(&b,"</a>");
+        bare_html_format(&b,"</a>");
     }
-    buf(&b,"</div>");
+    bare_html_format(&b,"</div>");
     json_object_put(list);
     return html(r,&b,200);
 }
@@ -846,28 +794,25 @@ bare_response *view_group_channels(bare_request *r)
     if (status != 200) return problem(r, status, "Cannot load group channels.");
     size_t count = view_count(channels);
     Buffer b = {0};
-    buf(&b, "<div data-member-page data-next=\"%lld\">", count > 40 ? val(view_row(channels, 39), "id") : 0);
+    bare_html_format(&b, "<div data-member-page data-next=\"%lld\">", count > 40 ? val(view_row(channels, 39), "id") : 0);
     if (!count)
         caption(&b, *needle ? "No channels match your search." : available ? "No more channels are available." :
                 "No auto-join channels yet. Use Add channels to set one up.");
     else {
-        buf(&b, "<ul class=\"group-rows\">");
+        bare_html_format(&b, "<ul class=\"group-rows\">");
         for (size_t i = 0; i < count && i < 40; ++i) {
             Json *ch = view_row(channels, i);
             const char *name = str(ch, "name");
             bool private = !strcmp(str(ch, "kind"), "private"), archived = val(ch, "archived") != 0;
-            buf(&b, "<li><span class=\"directory-channel-icon\">");
+            bare_html_format(&b, "<li><span class=\"directory-channel-icon\">");
             view_icon(&b, private ? "lock" : "hash");
-            buf(&b, "</span><div class=\"group-row-label\"><b>");
-            escape(&b, name);
-            buf(&b, "</b><small>%s%s</small></div>", private ? "Private channel" : "Public channel",
-                archived ? " · Archived, auto-join paused" : "");
+            bare_html_format(&b, "</span><div class=\"group-row-label\"><b>%s</b><small>%s%s</small></div>", name, private ? "Private channel" : "Public channel", archived ? " · Archived, auto-join paused" : "");
             group_row_action(&b, val(ch, "id"), name, available, available ? "plus" : "x");
-            buf(&b, "</li>");
+            bare_html_format(&b, "</li>");
         }
-        buf(&b, "</ul>");
+        bare_html_format(&b, "</ul>");
     }
-    buf(&b, "</div>");
+    bare_html_format(&b, "</div>");
     json_object_put(channels);
     return html(r, &b, 200);
 }
@@ -877,41 +822,40 @@ static void groups_page(Buffer *b, const Context *c, Id after)
     bool manage=admin(c);
     Json *groups=rows(c->db,"SELECT g.id,g.name,(SELECT count(*) FROM group_members gm WHERE gm.group_id=g.id) members "
         "FROM user_groups g WHERE g.workspace_id=? AND g.id>? ORDER BY g.id LIMIT 41","ii",c->workspace,after);
-    buf(b,"<div class=\"wide-page directory-page\"><a href=\"/app/%s/people\" class=\"profile-directory-link\" data-do=\"people\">",
+    bare_html_format(b,"<div class=\"wide-page directory-page\"><a href=\"/app/%s/people\" class=\"profile-directory-link\" data-do=\"people\">",
         c->workspace_key);
     view_icon(b,"arrow-left");
-    buf(b," People</a>");
+    bare_html_format(b," People</a>");
     view_page(b,"User groups",manage?"<button type=\"button\" class=\"primary\" data-setting=\"group-new\">"
         "<i class=\"icon i-plus\" aria-hidden=\"true\"></i> New group</button>":NULL);
-    buf(b,"<div class=\"feature-list group-directory\">");
+    bare_html_format(b,"<div class=\"feature-list group-directory\">");
     if (!view_count(groups)) caption(b,"No user groups on this page.");
     for (size_t i=0;i<view_count(groups) && i<40;i++) {
         Json *group=view_row(groups,i);
         Id id=val(group,"id"), count=val(group,"members");
-        buf(b,"<article class=\"feature-row\"><span class=\"directory-channel-icon\">");
+        bare_html_format(b,"<article class=\"feature-row\"><span class=\"directory-channel-icon\">");
         view_icon(b,"users");
-        buf(b,"</span><div class=\"group-title\"><strong>@");
-        escape(b,str(group,"name"));
-        buf(b,"</strong><small data-group-size=\"%lld\">%lld %s</small></div>",id,count,count==1?"member":"members");
+        bare_html_format(b, "</span><div class=\"group-title\"><strong>@%s"
+                            "</strong><small data-group-size=\"%lld\">%lld %s</small></div>", str(group,"name"), id, count, count==1?"member":"members");
         if (manage) {
-            buf(b,"<div class=\"group-row-actions\">");
+            bare_html_format(b,"<div class=\"group-row-actions\">");
             setting_row_button(b,id,"group-members","Manage members",NULL);
             setting_row_button(b,id,"group-channels","Auto-join channels","hash");
             setting_row_button(b,id,"group-rename","Rename group","edit");
             setting_row_button(b,id,"group-delete","Delete group","trash");
-            buf(b,"</div>");
+            bare_html_format(b,"</div>");
         }
-        buf(b,"</article>");
+        bare_html_format(b,"</article>");
     }
-    buf(b,"</div>");
+    bare_html_format(b,"</div>");
     if (after || view_count(groups)>40) {
-        buf(b,"<nav class=\"directory-pagination\" aria-label=\"User group pages\">");
-        if (after) buf(b,"<button class=\"secondary\" data-group-page=\"0\">First page</button>");
-        if (view_count(groups)>40) buf(b,"<button class=\"secondary\" data-group-page=\"%lld\">Next page</button>",
+        bare_html_format(b,"<nav class=\"directory-pagination\" aria-label=\"User group pages\">");
+        if (after) bare_html_format(b,"<button class=\"secondary\" data-group-page=\"0\">First page</button>");
+        if (view_count(groups)>40) bare_html_format(b,"<button class=\"secondary\" data-group-page=\"%lld\">Next page</button>",
             val(view_row(groups,39),"id"));
-        buf(b,"</nav>");
+        bare_html_format(b,"</nav>");
     }
-    buf(b,"</div>");
+    bare_html_format(b,"</div>");
     json_object_put(groups);
 }
 
@@ -930,39 +874,38 @@ bare_response *view_panel(bare_request *r)
         groups_page(&b,&c,integer(query(r,"after")));
     } else if (!strcmp(view,"people") || !strcmp(view,"channels")) {
         bool channels = !strcmp(view,"channels");
-        buf(&b,"<div class=\"wide-page %s-directory\">",view);
+        bare_html_format(&b,"<div class=\"wide-page %s-directory\">",view);
         view_page(&b,channels ? "Channels" : "People",
             channels && strcmp(c.role,"guest") ?
             "<button type=\"button\" class=\"primary\" data-do=\"new-channel\"><i class=\"icon i-plus\" aria-hidden=\"true\"></i> Create channel</button>" :
             !channels && strcmp(c.role,"guest") ? "<button type=\"button\" class=\"secondary\" data-do=\"groups\">"
             "<i class=\"icon i-users\" aria-hidden=\"true\"></i> User groups</button>" : NULL);
-        buf(&b, "<div class=\"directory-card\">");
+        bare_html_format(&b, "<div class=\"directory-card\">");
         view_browser(&b,&c,view,0,channels?"Search by channel name or topic":"Search by name or display name");
-        buf(&b,"</div>");
-        buf(&b,"</div>");
+        bare_html_format(&b, "</div></div>");
     } else if (!strcmp(view, "dm")) {
-        buf(&b,"<div class=\"wide-page dm-page\">");
+        bare_html_format(&b,"<div class=\"wide-page dm-page\">");
         view_page(&b, "New direct message", "<button type=\"button\" class=\"secondary\" data-do=\"cancel-dm\">Cancel</button>");
-        buf(&b, "<form id=\"new-dm\" class=\"dm-composer\"><div class=\"dm-card\"><div class=\"dm-intro\"><span>");
+        bare_html_format(&b, "<form id=\"new-dm\" class=\"dm-composer\"><div class=\"dm-card\"><div class=\"dm-intro\"><span>");
         view_icon(&b,"messages-square");
-        buf(&b,"</span><div><h2>Choose recipients</h2><p>Send a private message to one teammate or start a conversation with a group.</p></div></div>"
+        bare_html_format(&b,"</span><div><h2>Choose recipients</h2><p>Send a private message to one teammate or start a conversation with a group.</p></div></div>"
             "<div class=\"dm-recipient-field\"><strong>To</strong><div class=\"member-selection\" aria-label=\"Selected recipients\"></div>"
             "<span data-pick-count aria-live=\"polite\">No recipients selected</span></div>");
         view_browser(&b, &c, "dm", 0, "Find a teammate");
-        buf(&b, "<div class=\"dm-footer\"><span>Choose up to 8 teammates</span><button type=\"submit\" class=\"primary\" data-open-dm disabled>"
+        bare_html_format(&b, "<div class=\"dm-footer\"><span>Choose up to 8 teammates</span><button type=\"submit\" class=\"primary\" data-open-dm disabled>"
                 "Open conversation ");
         view_icon(&b,"arrow-right");
-        buf(&b,"</button></div></div></form></div>");
+        bare_html_format(&b,"</button></div></div></form></div>");
     } else if (!strcmp(param(r,"view"),"search")) {
-        buf(&b,"<div class=\"wide-page search-page\">");
+        bare_html_format(&b,"<div class=\"wide-page search-page\">");
         view_page(&b,"Search messages",NULL);
-        buf(&b,"<form class=\"search-page-form\"><label class=\"dialog-search\">");
+        bare_html_format(&b,"<form class=\"search-page-form\"><label class=\"dialog-search\">");
         view_icon(&b,"search");
-        buf(&b,"<input type=\"search\" aria-label=\"Search query\" placeholder=\"Search this workspace…\" maxlength=\"240\">"
+        bare_html_format(&b,"<input type=\"search\" aria-label=\"Search query\" placeholder=\"Search this workspace…\" maxlength=\"240\">"
             "</label><button class=\"primary\">Search</button></form><div class=\"search-filters\">");
         const char *filters[]={"from:","in:","after:","before:","has:file","is:saved","is:thread",NULL};
-        for (size_t i=0;filters[i];i++) buf(&b,"<button type=\"button\" data-search-filter=\"%s\">%s</button>",filters[i],filters[i]);
-        buf(&b,"</div><div id=\"search-result\" class=\"feature-list\" aria-live=\"polite\"></div></div>");
+        for (size_t i=0;filters[i];i++) bare_html_format(&b,"<button type=\"button\" data-search-filter=\"%s\">%s</button>",filters[i],filters[i]);
+        bare_html_format(&b,"</div><div id=\"search-result\" class=\"feature-list\" aria-live=\"polite\"></div></div>");
     } else if (!strcmp(param(r,"view"),"archived")) {
         Id actor=c.actor->id, cursor=integer(query(r,"after"));
         Json *list=rows(c.db,"SELECT c.id,c.name,c.archived,c.kind FROM channels c LEFT JOIN channel_members cm "
@@ -972,26 +915,25 @@ bare_response *view_panel(bare_request *r)
             "(c.kind='private' AND c.members_only=0 AND ?4 IN('owner','admin'))) ORDER BY c.id LIMIT 41",
             "iiis",actor,c.workspace,cursor,c.role);
         if (!cursor) {
-            buf(&b,"<div class=\"wide-page\">");
+            bare_html_format(&b,"<div class=\"wide-page\">");
             view_page(&b,"Archived conversations",NULL);
-            buf(&b,"<div class=\"feature-list\">");
+            bare_html_format(&b,"<div class=\"feature-list\">");
         }
         for (size_t i=0;i<view_count(list) && i<40;i++) {
             Id id=val(view_row(list,i),"id");
             Context channel=c;
             channel.channel=id;
             Json *entry=view_channel(&channel);
-            buf(&b,"<article class=\"feature-row\"><div><strong>");
-            escape(&b,str(entry,"name"));
+            bare_html_format(&b, "<article class=\"feature-row\"><div><strong>%s", str(entry,"name"));
             bool dm = !strcmp(str(entry,"kind"),"dm");
-            buf(&b,"</strong><small>%s</small></div><button class=\"secondary\" type=\"button\" data-archived-open=\"%lld\"%s>%s</button></article>",
+            bare_html_format(&b,"</strong><small>%s</small></div><button class=\"secondary\" type=\"button\" data-archived-open=\"%lld\"%s>%s</button></article>",
                 dm ? "Closed direct message" : "Archived channel", id, dm ? " data-reopen-dm" : "", dm ? "Reopen" : "Open");
             json_object_put(entry);
         }
-        if (!view_count(list) && !cursor) buf(&b,"<p class=\"feature-empty\">No archived channels or closed direct messages.</p>");
-        if (view_count(list)>40) buf(&b,"<button class=\"secondary\" data-archive-after=\"%lld\">Load more</button>",
+        if (!view_count(list) && !cursor) bare_html_format(&b,"<p class=\"feature-empty\">No archived channels or closed direct messages.</p>");
+        if (view_count(list)>40) bare_html_format(&b,"<button class=\"secondary\" data-archive-after=\"%lld\">Load more</button>",
             val(view_row(list,39),"id"));
-        if (!cursor) buf(&b,"</div></div>");
+        if (!cursor) bare_html_format(&b,"</div></div>");
         json_object_put(list);
     } else {
         chat_close(c.db);
@@ -1003,23 +945,22 @@ bare_response *view_panel(bare_request *r)
 
 static void dialog_head(Buffer *b, const char *title, const char *prefix)
 {
-    buf(b, "<div class=\"dialog-head\"><h2>");
-    if (prefix) escape(b, prefix);
-    escape(b, title);
-    buf(b, "</h2><button type=\"button\" class=\"icon-button\" data-close-dialog aria-label=\"Close\">");
+    bare_html_format(b, "<div class=\"dialog-head\"><h2>");
+    if (prefix) bare_html_text(b, prefix);
+    bare_html_format(b, "%s</h2><button type=\"button\" class=\"icon-button\" data-close-dialog aria-label=\"Close\">", title);
     view_icon(b, "x");
-    buf(b, "</button></div><div class=\"dialog-content\">");
+    bare_html_format(b, "</button></div><div class=\"dialog-content\">");
 }
 
 static void dialog_form(Buffer *b, const char *title)
 {
     dialog_head(b, title, NULL);
-    buf(b, "<form>");
+    bare_html_format(b, "<form>");
 }
 
 static void dialog_submit(Buffer *b, const char *label)
 {
-    buf(b, "<p class=\"form-error\" role=\"alert\" hidden></p><div class=\"dialog-buttons\">"
+    bare_html_format(b, "<p class=\"form-error\" role=\"alert\" hidden></p><div class=\"dialog-buttons\">"
            "<button type=\"button\" class=\"secondary\" data-close-dialog>Cancel</button>"
            "<button type=\"submit\" class=\"primary\">%s</button></div></form>", label);
 }
@@ -1027,37 +968,35 @@ static void dialog_submit(Buffer *b, const char *label)
 static void group_dialog(Buffer *b, const Context *c, Id group, const char *name, bool channels)
 {
     dialog_head(b, channels ? "Auto-join channels" : "Group members", NULL);
-    buf(b, "<div class=\"group-settings\" data-group-settings><div class=\"group-settings-intro\">"
+    bare_html_format(b, "<div class=\"group-settings\" data-group-settings><div class=\"group-settings-intro\">"
            "<span class=\"group-settings-icon\">");
     view_icon(b, channels ? "hash" : "users");
-    buf(b, "</span><div><strong>@");
-    escape(b, name);
-    buf(b, "</strong>");
+    bare_html_format(b, "</span><div><strong>@%s</strong>", name);
     caption(b, channels ? "New group members automatically join the channels listed here. Private channels "
             "give new members access to their history. Changes apply to future group members." :
             "Members can be mentioned together using this group’s handle.");
-    buf(b, "</div></div><div class=\"group-settings-modes\" role=\"group\" aria-label=\"%s\">"
+    bare_html_format(b, "</div></div><div class=\"group-settings-modes\" role=\"group\" aria-label=\"%s\">"
            "<button type=\"button\" data-group-mode=\"current\" aria-controls=\"group-current\" aria-pressed=\"true\">",
         channels ? "Channel lists" : "Member lists");
     view_icon(b, channels ? "check" : "users");
-    buf(b, "<span>%s</span></button>"
+    bare_html_format(b, "<span>%s</span></button>"
            "<button type=\"button\" data-group-mode=\"available\" aria-controls=\"group-available\" aria-pressed=\"false\">",
         channels ? "Auto-join list" : "Current members");
     view_icon(b, channels ? "plus" : "user-plus");
-    buf(b, "<span>%s</span></button></div>", channels ? "Add channels" : "Add people");
+    bare_html_format(b, "<span>%s</span></button></div>", channels ? "Add channels" : "Add people");
 
     for (size_t i = 0; i < 2; ++i) {
         const char *mode = i ? "available" : "current";
         const char *label = channels ? (i ? "Find a channel" : "Search auto-join channels")
                                      : (i ? "Find someone to add" : "Search group members");
-        buf(b, "<div id=\"group-%s\" data-group-list=\"%s\"%s>", mode, mode, i ? " hidden" : "");
+        bare_html_format(b, "<div id=\"group-%s\" data-group-list=\"%s\"%s>", mode, mode, i ? " hidden" : "");
         if (channels) {
-            buf(b, "<div data-browser=\"/w/%lld/groups/%lld/channels/%s\">", c->workspace, group, mode);
+            bare_html_format(b, "<div data-browser=\"/w/%lld/groups/%lld/channels/%s\">", c->workspace, group, mode);
             browser_controls(b, label, false);
         } else view_browser(b, c, i ? "group-add" : "group", group, label);
-        buf(b, "</div>");
+        bare_html_format(b, "</div>");
     }
-    buf(b, "<div class=\"group-feedback\"><div role=\"status\" data-group-feedback></div>"
+    bare_html_format(b, "<div class=\"group-feedback\"><div role=\"status\" data-group-feedback></div>"
            "<div role=\"alert\" data-group-error></div></div></div>");
 }
 
@@ -1066,15 +1005,13 @@ static void channel_options(Buffer *b, Context *c, bool optional, Id selected)
     Json *channels = rows(c->db, "SELECT c.id,c.name FROM channels c WHERE c.workspace_id=? AND c.kind<>'dm' AND c.archived IS NULL "
                          "AND (c.members_only=0 OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id "
                          "AND cm.user_id=?)) ORDER BY c.name,c.id", "ii", c->workspace, c->actor->id);
-    buf(b, "<label>%s<select name=\"channel\"%s>", optional ? "Channel (required for guests)" : "Channel", optional ? "" : " required");
+    bare_html_format(b, "<label>%s<select name=\"channel\"%s>", optional ? "Channel (required for guests)" : "Channel", optional ? "" : " required");
     if (optional) view_option(b, "0", "No channel", !selected);
     for (size_t i = 0; i < view_count(channels); ++i) {
         Json *ch = view_row(channels, i);
-        buf(b, "<option value=\"%lld\"%s>#", val(ch, "id"), selected==val(ch,"id") ? " selected" : "");
-        escape(b, str(ch, "name"));
-        buf(b, "</option>");
+        bare_html_format(b, "<option value=\"%lld\"%s>#%s</option>", val(ch, "id"), selected==val(ch,"id") ? " selected" : "", str(ch, "name"));
     }
-    buf(b, "</select></label>");
+    bare_html_format(b, "</select></label>");
     json_object_put(channels);
 }
 
@@ -1086,21 +1023,21 @@ static void signup_policy_dialog(Buffer *b, Context *c)
     bool domain=!strcmp(mode,"domain"), list=!strcmp(mode,"list");
     dialog_form(b,"Workspace signup");
     caption(b,"Eligible addresses confirm their email and join as members.");
-    buf(b,"<label>Who can sign up<select name=\"mode\" data-focus>");
+    bare_html_format(b,"<label>Who can sign up<select name=\"mode\" data-focus>");
     view_option(b,"invite","Invitation only",!domain && !list);
     view_option(b,"domain","People with a matching email domain",domain);
     view_option(b,"list","Specific email addresses",list);
-    buf(b,"</select></label><div data-signup-fields=\"domain\"%s>",domain ? "" : " hidden");
+    bare_html_format(b,"</select></label><div data-signup-fields=\"domain\"%s>",domain ? "" : " hidden");
     field(b,"domain","Email domain",str(setting,"domain"),"placeholder=\"@example.com\" maxlength=\"254\" autocomplete=\"off\"");
-    buf(b,"</div><div data-signup-fields=\"list\"%s><label>Approved email addresses"
+    bare_html_format(b,"</div><div data-signup-fields=\"list\"%s><label>Approved email addresses"
         "<textarea name=\"emails\" rows=\"6\" maxlength=\"120000\" placeholder=\"person@example.com\" "
         "aria-describedby=\"signup-list-help\">",list ? "" : " hidden");
     Json *addresses=rows(c->db,"SELECT email FROM signup_emails WHERE workspace_id=? ORDER BY email","i",c->workspace);
     for (size_t i=0; i<view_count(addresses); ++i) {
-        if (i) buf(b,"\n");
-        escape(b,str(view_row(addresses,i),"email"));
+        if (i) bare_html_format(b,"\n");
+        bare_html_text(b,str(view_row(addresses,i),"email"));
     }
-    buf(b,"</textarea></label><p class=\"caption\" id=\"signup-list-help\">Enter one email address per line.</p></div>");
+    bare_html_format(b,"</textarea></label><p class=\"caption\" id=\"signup-list-help\">Enter one email address per line.</p></div>");
     if (!account_mail_ready(bare_request_app_context(c->req)))
         caption(b,"Email confirmation requires a configured SMTP sender.");
     dialog_submit(b,"Save signup rules");
@@ -1118,7 +1055,7 @@ static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, 
                            c->workspace, c->actor->id, channel);
         Json *sections = rows(c->db, "SELECT id,name FROM sections WHERE workspace_id=? AND user_id=? ORDER BY position,id",
                              "ii", c->workspace, c->actor->id);
-        buf(b, "<label>Section<select name=\"id\">");
+        bare_html_format(b, "<label>Section<select name=\"id\">");
         view_option(b, "0", "Default location", !current);
         for (size_t i = 0; i < view_count(sections); ++i) {
             Json *s = view_row(sections, i);
@@ -1127,22 +1064,22 @@ static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, 
             view_option(b, choice, str(s, "name"), val(s, "id") == current);
         }
         json_object_put(sections);
-        buf(b, "</select></label>");
+        bare_html_format(b, "</select></label>");
         dialog_submit(b, "Move");
     } else {
         dialog_head(b, *builtin ? (!strcmp(builtin,"channels") ? "Channel section options" : "Direct message section options") :
             target ? "Edit section" : "Create section",NULL);
-        buf(b,"<form class=\"section-form\">");
+        bare_html_format(b,"<form class=\"section-form\">");
         if (!*builtin) field(b, "name", "Section name", str(section, "name"), "required maxlength=\"50\" data-focus");
-        buf(b,"<label>Sort conversations<select name=\"sort\">");
+        bare_html_format(b,"<label>Sort conversations<select name=\"sort\">");
         const char *keys[]={"default","alphabetical","recent","oldest"};
         const char *labels[]={"Default order","Alphabetical","Most recent activity first","Oldest activity first"};
         for (size_t i=0;i<4;i++) view_option(b,keys[i],labels[i],!strcmp(str(section,"sort"),keys[i]));
-        buf(b,"</select></label><label class=\"preference-check\"><input type=\"checkbox\" name=\"unread_first\"%s>"
+        bare_html_format(b,"</select></label><label class=\"preference-check\"><input type=\"checkbox\" name=\"unread_first\"%s>"
             "<span>Keep unread conversations at the top</span></label>",flag(section,"unread_first")?" checked":"");
     if (target) {
             Id pos = val(section,"position");
-            buf(b,"<div class=\"section-management\">");
+            bare_html_format(b,"<div class=\"section-management\">");
             if (number(c->db,"SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? AND (position,id)<(?,?) LIMIT 1",
                        "iiii",c->workspace,c->actor->id,pos,target))
                 view_button(b,"data-setting","up","secondary","arrow-up-right","Move up");
@@ -1150,7 +1087,7 @@ static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, 
                        "iiii",c->workspace,c->actor->id,pos,target))
                 view_button(b,"data-setting","down","secondary","arrow-down","Move down");
             view_button(b,"data-setting","delete","danger-button","trash","Delete section");
-            buf(b,"</div>");
+            bare_html_format(b,"</div>");
         }
         dialog_submit(b, target || *builtin ? "Save section" : "Create section");
     }
@@ -1185,9 +1122,9 @@ bare_response *view_dialog(bare_request *r)
         "Start with a letter or number. For example, <code>product-design</code>.</p>";
     if (!strcmp(view, "search")) {
         dialog_head(&b, "Search workspace", NULL);
-        buf(&b, "<div class=\"dialog-search\">");
+        bare_html_format(&b, "<div class=\"dialog-search\">");
         view_icon(&b, "search");
-        buf(&b, "<input type=\"search\" data-focus aria-label=\"Search query\" placeholder=\"Search messages or teammates\">"
+        bare_html_format(&b, "<input type=\"search\" data-focus aria-label=\"Search query\" placeholder=\"Search messages or teammates\">"
                "</div><div id=\"search-result\" aria-live=\"polite\"></div>");
     } else if (!strcmp(view, "new-workspace") && owner && !app->dedicated_workspace) {
         dialog_form(&b, "Create workspace");
@@ -1197,11 +1134,11 @@ bare_response *view_dialog(bare_request *r)
         record = account_profile(c.db,c.actor->id,c.workspace);
         dialog_form(&b, "Preferences");
         field(&b, "name", "Display name", str(record, "name"), "data-focus required maxlength=\"80\"");
-        buf(&b, "<label>Appearance<select name=\"theme\">");
+        bare_html_format(&b, "<label>Appearance<select name=\"theme\">");
         view_option(&b, "light", "Light", true);
         view_option(&b, "dark", "Dark", false);
         view_option(&b, "system", "System", false);
-        buf(&b, "</select></label><div data-outbox></div>");
+        bare_html_format(&b, "</select></label><div data-outbox></div>");
         dialog_submit(&b, "Save preferences");
     } else if (!strcmp(view, "invite")) {
         const char *id=query(r,"invitation");
@@ -1214,17 +1151,17 @@ bare_response *view_dialog(bare_request *r)
         } else {
             record=one(c.db,"SELECT name FROM workspaces WHERE id=?",c.workspace);
             dialog_head(&b,*id ? "Edit invitation" : str(record,"name"),*id ? NULL : "Invite to ");
-            buf(&b,"<form>");
+            bare_html_format(&b,"<form>");
             if (*id) caption(&b,"Saving creates a new seven-day link and revokes the previous link.");
             field(&b,"email","Email address",str(invite,"email"),"type=\"email\" required data-focus maxlength=\"254\"");
-            buf(&b,"<label>Workspace role<select name=\"role\">");
+            bare_html_format(&b,"<label>Workspace role<select name=\"role\">");
             if (owner) view_option(&b,"admin","Admin",!strcmp(role,"admin"));
             view_option(&b,"member","Member",!*role || !strcmp(role,"member"));
             view_option(&b,"guest","Guest",!strcmp(role,"guest"));
-            buf(&b,"</select></label>");
+            bare_html_format(&b,"</select></label>");
             channel_options(&b,&c,true,val(invite,"channel_id"));
             bool mail=account_mail_ready(app);
-            buf(&b,"<label class=\"checkbox\"><input name=\"send_mail\" type=\"checkbox\"%s>"
+            bare_html_format(&b,"<label class=\"checkbox\"><input name=\"send_mail\" type=\"checkbox\"%s>"
                 "<span>Email the invitation</span></label>",mail ? "" : " disabled");
             if (!mail) caption(&b,"Email delivery requires an SMTP sender. You can still copy the invitation link.");
             dialog_submit(&b,*id ? "Save and replace link" : "Create invitation");
@@ -1239,12 +1176,12 @@ bare_response *view_dialog(bare_request *r)
     } else if (!strcmp(view, "integration")) {
         dialog_form(&b, "Add integration");
         field(&b, "name", "Integration name", "", "data-focus required maxlength=\"80\"");
-        buf(&b, "<label>Type<select name=\"kind\">");
+        bare_html_format(&b, "<label>Type<select name=\"kind\">");
         view_option(&b, "inbound", "Inbound message webhook", true);
         view_option(&b, "outbound", "Outbound message webhook", false);
         view_option(&b, "slack-events", "Slack-compatible message events", false);
         view_option(&b, "slack-command", "Slack-compatible slash command", false);
-        buf(&b, "</select></label>");
+        bare_html_format(&b, "</select></label>");
         channel_options(&b, &c, false, 0);
         field(&b, "endpoint", "HTTPS endpoint for outbound webhooks", "", "type=\"url\" maxlength=\"1024\" placeholder=\"https://…\"");
         field(&b, "command", "Slash command (if applicable)", "", "maxlength=\"81\" placeholder=\"/example\"");
@@ -1283,32 +1220,32 @@ bare_response *view_dialog(bare_request *r)
         bool dm = !strcmp(str(record, "kind"), "dm"), manage = !create && !dm && channel_manage(&c);
         if (!strcmp(view, "channel-members")) {
             dialog_head(&b, "Channel members", NULL);
-            buf(&b,"<section class=\"membership-current\"><h3>In this conversation <span>%lld</span></h3>",
+            bare_html_format(&b,"<section class=\"membership-current\"><h3>In this conversation <span>%lld</span></h3>",
                 number(c.db,"SELECT count(*) FROM channel_members WHERE channel_id=?","i",channel));
             view_browser(&b, &c, "channel", channel, "Search members");
-            buf(&b,"</section>");
+            bare_html_format(&b,"</section>");
             if (manage) {
-                buf(&b,"<details class=\"membership-add\"><summary>");
+                bare_html_format(&b,"<details class=\"membership-add\"><summary>");
                 view_icon(&b,"user-plus");
-                buf(&b,"<span>Add teammates</span>");
+                bare_html_format(&b,"<span>Add teammates</span>");
                 view_icon(&b,"chevron-down");
-                buf(&b,"</summary>");
+                bare_html_format(&b,"</summary>");
                 view_browser(&b,&c,"channel-add",channel,"Find someone to add");
-                buf(&b,"</details>");
+                bare_html_format(&b,"</details>");
             }
         } else if (!strcmp(view, "convert-dm") && dm && !guest &&
                    number(c.db, "SELECT count(*) FROM channel_members WHERE channel_id=?", "i", channel) >= 3) {
             dialog_form(&b, "Convert to a private channel");
-            buf(&b, "<p>Everyone in this conversation will keep access. Anyone added to the channel can read its previous messages and files.</p>");
+            bare_html_format(&b, "<p>Everyone in this conversation will keep access. Anyone added to the channel can read its previous messages and files.</p>");
             field(&b, "name", "Channel name", "", slug);
-            buf(&b,"%s",slug_help);
+            html_raw(&b,slug_help);
             dialog_submit(&b, "Convert to private channel");
         } else if ((create && !guest) || (edit && manage)) {
             dialog_form(&b, edit ? "Edit channel" : "Create a channel");
             field(&b, "name", "Channel name", str(record, "name"), slug);
-            buf(&b,"%s",slug_help);
+            html_raw(&b,slug_help);
             field(&b, "topic", "Topic", str(record, "topic"), "maxlength=\"300\" placeholder=\"What is this channel about?\"");
-            if (create) buf(&b, "<label class=\"checkbox\"><input type=\"checkbox\" name=\"private\"> Private channel</label>");
+            if (create) bare_html_format(&b, "<label class=\"checkbox\"><input type=\"checkbox\" name=\"private\"> Private channel</label>");
             dialog_submit(&b, edit ? "Save changes" : "Create channel");
         } else status = 403;
     } else status = 404;
@@ -1318,6 +1255,6 @@ bare_response *view_dialog(bare_request *r)
         clear(&b);
         return problem(r, status, "Dialog unavailable.");
     }
-    buf(&b, "</div>");
+    bare_html_format(&b, "</div>");
     return html(r, &b, 200);
 }

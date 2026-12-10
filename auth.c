@@ -329,16 +329,14 @@ bare_response *home(bare_request *r)
 #ifdef APP_HTML
 static void login_field(Buffer *b, const char *label, const char *name, const char *value, const char *attributes)
 {
-    buf(b,"<label><span>%s</span><input name=\"%s\" value=\"",label,name);
-    escape(b,value);
-    buf(b,"\" %s></label>",attributes);
+    bare_html_format(b, "<label><span>%s</span><input name=\"%s\" value=\"%s\" ", label, name, value);
+    html_raw(b, attributes); /* Trusted attribute literals from login_page. */
+    bare_html_raw(b, BARE_STR("></label>"));
 }
 
 static void login_hidden(Buffer *b, const char *name, const char *value)
 {
-    buf(b,"<input type=\"hidden\" name=\"%s\" value=\"",name);
-    escape(b,value);
-    buf(b,"\">");
+    bare_html_format(b, "<input type=\"hidden\" name=\"%s\" value=\"%s\">", name, value);
 }
 #endif
 
@@ -443,7 +441,7 @@ bare_response *login_page(bare_request *r)
     Buffer body={0}, alternatives={0};
     bool has_form=!unavailable && strcmp(intent,"sso-only");
     if (has_form) {
-        buf(&body,"<form class=\"auth-form\" id=\"login-form\" data-intent=\"%s\">",intent);
+        bare_html_format(&body,"<form class=\"auth-form\" id=\"login-form\" data-intent=\"%s\">",intent);
         if (*invite) login_hidden(&body,"invite",invite);
         if (*verify) login_hidden(&body,"verify",verify);
         if (*reset && resetting) login_hidden(&body,"reset",reset);
@@ -466,8 +464,8 @@ bare_response *login_page(bare_request *r)
             }
         }
         if (signing_in)
-            buf(&body,"<div class=\"auth-form-meta\"><a href=\"/login?view=forgot\">Forgot your password?</a></div>");
-        buf(&body,"<p id=\"login-error\" class=\"form-error\" role=\"alert\" hidden></p>"
+            bare_html_format(&body,"<div class=\"auth-form-meta\"><a href=\"/login?view=forgot\">Forgot your password?</a></div>");
+        bare_html_format(&body,"<p id=\"login-error\" class=\"form-error\" role=\"alert\" hidden></p>"
             "<button type=\"submit\" class=\"primary auth-submit\"><span>%s</span><span class=\"auth-spinner\" aria-hidden=\"true\"></span></button>"
             "</form><p id=\"login-confirmation\" class=\"auth-confirmation\" role=\"status\" hidden></p>",action);
     }
@@ -477,19 +475,19 @@ bare_response *login_page(bare_request *r)
         const char *google=google_issuer(issuer) ? "Continue with Google" : "Continue with SSO";
         const char *suffix=*invitation ? invitation : *accepted_join ? accepted_join : join_key(join) ? join : "";
         const char *argument=*invitation?"%3Finvitation%3D":*suffix?"%3Fjoin%3D":"";
-        if (has_form) buf(&alternatives,"<div class=\"auth-divider\"><span>or</span></div>");
-        buf(&alternatives,"<a class=\"login-sso\" href=\"/oauth2/start?rd=%%2Fauth%%2Fsso%s%s\">%s</a>",
+        if (has_form) bare_html_format(&alternatives,"<div class=\"auth-divider\"><span>or</span></div>");
+        bare_html_format(&alternatives,"<a class=\"login-sso\" href=\"/oauth2/start?rd=%%2Fauth%%2Fsso%s%s\">%s</a>",
             argument,suffix,google);
     }
     if (demo)
-        buf(&alternatives,"<button type=\"button\" class=\"login-sso\" data-demo-member>Try the demo as a workspace member</button>");
-    buf(&alternatives,"<div class=\"auth-links\">");
+        bare_html_format(&alternatives,"<button type=\"button\" class=\"login-sso\" data-demo-member>Try the demo as a workspace member</button>");
+    bare_html_format(&alternatives,"<div class=\"auth-links\">");
     if (signing_in && !join_existing && !unavailable) {
         if (!app->dedicated_workspace && enabled("CHAT_OPEN_SIGNUP"))
-            buf(&alternatives,"<a href=\"/login?view=register\">Create an account</a>");
-        buf(&alternatives,"<a href=\"/login?view=signup\">Sign up or join a workspace</a>");
-    } else buf(&alternatives,"<a href=\"/login\">Back to sign in</a>");
-    buf(&alternatives,"</div>");
+            bare_html_format(&alternatives,"<a href=\"/login?view=register\">Create an account</a>");
+        bare_html_format(&alternatives,"<a href=\"/login?view=signup\">Sign up or join a workspace</a>");
+    } else bare_html_format(&alternatives,"<a href=\"/login\">Back to sign in</a>");
+    bare_html_format(&alternatives,"</div>");
 
     const char *label=*workspace ? workspace : "Your workspace";
     bare_html_field fields[] = {{.name="title",.value={title,strlen(title)}},

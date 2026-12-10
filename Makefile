@@ -117,6 +117,7 @@ check: $(BUILD)/app
 
 test: check $(BUILD)/app-test
 	$(BUILD)/app-test
+	$(PYTHON) tests/html_check.py
 
 -include $(OBJECTS:.o=.d) $(BUILD)/main.d $(BUILD)/tests.d
 
