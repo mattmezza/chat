@@ -10,16 +10,22 @@
   let archived = $derived(Boolean(channel.archived));
   let manage = $derived(Boolean(data.can_manage));
   let guest = $derived(data.role === "guest");
+  let canLeave = $derived(!dm && !archived && !locked && channel.joined);
+  let canArchive = $derived(!dm && manage && !archived && !locked);
+  let canDelete = $derived(!dm && manage && archived && data.can_admin);
+  let canMakePrivate = $derived(!dm && !privateChannel && !archived && !locked && data.can_admin);
   let icon = $derived(dm ? "messages-square" : privateChannel ? "lock" : "hash");
   let kind = $derived(dm ? channel.group_dm ? "Group message" : "Direct message" : privateChannel ? "Private channel" : "Public channel");
 </script>
 
-{#snippet link(symbol, label, action, href = "")}
-  {#if href}
-    <a class="drawer-link" {href}><Icon name={symbol}/><span>{label}</span><Icon name="chevron-right"/></a>
-  {:else}
-    <button type="button" class="drawer-link" data-do={action}><Icon name={symbol}/><span>{label}</span><Icon name="chevron-right"/></button>
-  {/if}
+{#snippet link(symbol, label, action)}
+  <button type="button" class="drawer-link" data-do={action}><Icon name={symbol}/><span>{label}</span><Icon name="chevron-right"/></button>
+{/snippet}
+
+{#snippet conversationAction(symbol, label, action, dialog = true)}
+  <button type="button" class="conversation-action" data-do={action} aria-haspopup={dialog ? "dialog" : undefined}>
+    <Icon name={symbol}/><span>{label}</span>
+  </button>
 {/snippet}
 
 <div class="drawer-cover">
@@ -47,26 +53,32 @@
     {@render link("users", "View members", "channel-members")}
   {/if}
 </section>
-<section class="drawer-block">
-  <h3>Conversation</h3>
-  {#if !archived && channel.joined}{@render link("folder-open", "Move to section", "move-channel")}{/if}
-  {@render link("check", "Mark conversation as read", "mark-read")}
-  {#if dm}
-    {@render link("x", "Close direct message", "hide-chat")}
-  {:else if manage && archived}
-    {@render link("rotate-ccw", "Restore channel", "restore-chat")}
-    {#if data.can_admin}{@render link("trash", "Delete channel", "delete-chat")}{/if}
-  {:else if manage && !locked}
-    {@render link("folder-open", "Archive channel", "archive-chat")}
+<section class="drawer-block conversation-settings" aria-labelledby="conversation-settings-title">
+  <h3 id="conversation-settings-title">Conversation</h3>
+  <div class="conversation-shortcuts">
+    {#if !archived && channel.joined}{@render conversationAction("folder-open", "Move to section", "move-channel")}{/if}
+    {@render conversationAction("circle-check", "Mark as read", "mark-read", false)}
+  </div>
+  {#if manage || data.can_convert || canMakePrivate}
+    <div class="conversation-settings-list">
+      {#if manage && !dm}{@render conversationAction("square-pen", "Edit channel", "edit-channel")}{/if}
+      {#if canMakePrivate}{@render conversationAction("lock", "Make channel private", "make-channel-private")}{/if}
+      {#if data.can_convert}{@render conversationAction("lock", "Convert to private channel", "convert-dm")}{/if}
+      {#if !dm && manage && archived}{@render conversationAction("rotate-ccw", "Restore channel", "restore-chat")}{/if}
+      {#if manage}
+        {@render conversationAction("chart-no-axes-column", "Channel insights", "channel-analytics", false)}
+        <a class="conversation-action" href={base + "/export"}><Icon name="download"/><span>Export conversation</span></a>
+      {/if}
+    </div>
   {/if}
-  {#if !dm && !archived && !locked && channel.joined}{@render link("x", "Leave channel", "leave-channel")}{/if}
-  {#if !dm && !privateChannel && !archived && !locked && data.can_admin}{@render link("lock", "Make channel private", "make-channel-private")}{/if}
-  {#if manage}
-    {@render link("chart-no-axes-column", "Channel insights", "channel-analytics")}
-    {@render link("download", "Export conversation", "", base + "/export")}
+  {#if dm || canArchive || canLeave || canDelete}
+    <div class="conversation-settings-list conversation-exits">
+      {#if dm}{@render conversationAction("x", "Close direct message", "hide-chat")}{/if}
+      {#if canArchive}{@render conversationAction("folder-open", "Archive channel", "archive-chat")}{/if}
+      {#if canLeave}{@render conversationAction("log-out", "Leave channel", "leave-channel")}{/if}
+      {#if canDelete}{@render conversationAction("trash", "Delete channel", "delete-chat")}{/if}
+    </div>
   {/if}
-  {#if data.can_convert}{@render link("lock", "Convert to private channel", "convert-dm")}{/if}
-  {#if manage && !dm}{@render link("square-pen", "Edit channel", "edit-channel")}{/if}
 </section>
 {#if recordings.length}
   <section class="drawer-block">

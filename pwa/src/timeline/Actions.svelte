@@ -3,13 +3,13 @@
   const root = $derived(!message.thread_id);
   const own = $derived(page.me === message.user_id);
   const deleted = $derived(Boolean(message.deleted_at));
+  const editable = $derived(!deleted && !call && page.joined && page.can_post && own && message.edit_deadline > Date.now() / 1000);
   const replyLabel = $derived(message.thread_locked || !page.can_post ? 'View thread' : 'Reply in thread');
   const pinLabel = $derived((message.pinned ? 'Unpin from ' : 'Pin to ') + (message.direct ? 'conversation' : 'channel'));
 </script>
 
 {#snippet item(action, icon, label, marked = false)}
-  <button type="button" class:marked class:message-delete={action === 'delete'} data-action={action}
-    data-edit-deadline={action === 'edit' ? message.edit_deadline : undefined}>
+  <button type="button" class:marked class:message-delete={action === 'delete'} data-action={action}>
     <i class={'icon i-' + icon} aria-hidden="true"></i><span>{label}</span>
   </button>
 {/snippet}
@@ -30,6 +30,10 @@
         <i class="icon i-chat" aria-hidden="true"></i><span class="reply-action-label">{replyLabel}</span>
       </button>
     {/if}
+    {#if editable}
+      <button type="button" class="icon-button message-edit-action" data-action="edit" data-edit-deadline={message.edit_deadline}
+        aria-label="Edit message" title="Edit message"><i class="icon i-edit" aria-hidden="true"></i></button>
+    {/if}
     <button type="button" class="icon-button message-more" data-action="more" title="More message actions"
       aria-label="More message actions" aria-expanded="false"><i class="icon i-ellipsis" aria-hidden="true"></i></button>
   </div>
@@ -40,9 +44,6 @@
         {#if page.can_post}{@render item('quote', 'quote', 'Quote message')}{/if}
       {/if}
       {@render item('save', 'bookmark', message.saved ? 'Remove from saved' : 'Save message', Boolean(message.saved))}
-      {#if !call && page.joined && page.can_post && own && message.edit_deadline > Date.now() / 1000}
-        {@render item('edit', 'edit', 'Edit message')}
-      {/if}
       {#if page.joined && message.pinnable}
         {@render item(message.pinned ? 'unpin' : 'pin', 'pin', pinLabel, Boolean(message.pinned))}
       {/if}

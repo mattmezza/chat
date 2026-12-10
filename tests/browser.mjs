@@ -449,6 +449,26 @@ workflows: try {
         break workflows;
     }
 
+    let loadEmpty;
+    const emptyRequest=new Promise(resolve=>loadEmpty=resolve);
+    await owner.route(url=>url.pathname===`/w/${ws}/c/${channel}/timeline`,async route=>{
+        await emptyRequest;
+        await route.continue();
+    },{times:1});
+    const center=async locator=>{
+        const {x,y,width,height}=await locator.boundingBox();
+        return [x+width/2,y+height/2];
+    };
+    await owner.reload();
+    const loadingMessages=owner.getByRole('status').filter({hasText:'Loading messages…'});
+    await loadingMessages.waitFor(timeout);
+    const loadingCenter=await center(loadingMessages);
+    loadEmpty();
+    const emptyMessages=owner.locator('#timeline .empty-thread');
+    await emptyMessages.getByRole('heading',{name:'A new conversation'}).waitFor(timeout);
+    const emptyCenter=await center(emptyMessages);
+    assert.ok(loadingCenter.every((coordinate,index)=>Math.abs(coordinate-emptyCenter[index])<=1));
+
     // A proxy blocking the upgrade still delivers updates over HTTP until the socket reconnects.
     const fallback=await owner.context().newPage();
     await fallback.addInitScript(()=>Object.defineProperty(document,'hidden',{configurable:true,value:true}));
@@ -682,6 +702,12 @@ workflows: try {
     await badge.getByText('2',{exact:true}).waitFor(timeout);
     assert.equal(await badge.getAttribute('aria-pressed'),'true');
     await row.hover();
+    const quickEdit=row.locator('.message-actions').getByRole('button',{name:'Edit message',exact:true});
+    await quickEdit.press('Enter');
+    await owner.locator('#composer-context').getByText('Editing message',{exact:true}).waitFor(timeout);
+    await owner.locator('#composer-context').getByRole('button',{name:'Cancel',exact:true}).click();
+    const incoming=await message(member,'Browser message');
+    assert.equal(await incoming.locator('.message-actions').getByRole('button',{name:'Edit message',exact:true}).count(),0);
     const desktopActionsButton=row.getByRole('button',{name:'More message actions',exact:true});
     await desktopActionsButton.press('Enter');
     assert.equal(await row.locator('.message-menu > button').last().getAttribute('data-action'),'delete');
@@ -1362,6 +1388,10 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal(await mobile.locator('#channel-topic').isVisible(),false);
     assert.deepEqual(await mobile.locator('#composer .composer-format button').evaluateAll(buttons=>
         [...new Set(buttons.map(button=>button.getBoundingClientRect().top))].length),1);
+    const mobileEdit=mobile.locator('#timeline .message-actions').getByRole('button',{name:'Edit message',exact:true}).last();
+    await mobileEdit.tap();
+    await mobile.locator('#composer-context').getByText('Editing message',{exact:true}).waitFor(timeout);
+    await mobile.locator('#composer-context').getByRole('button',{name:'Cancel',exact:true}).tap();
     const mobileRow=mobile.locator('#timeline .message:not(.system-message)').last();
     const mobileMore=mobileRow.getByRole('button',{name:'More message actions',exact:true});
     const mobileMenu=mobileRow.locator('.message-menu');
@@ -1422,6 +1452,11 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobile.goto(base+`/app/${workspaceKey}/channel/${channel}-general`);
     await openRole(mobile,'general').click();
     await mobile.locator('#drawer').getByText('Public channel',{exact:true}).waitFor(timeout);
+    const mobileConversation=mobile.getByRole('region',{name:'Conversation',exact:true});
+    const markRead=mobileConversation.getByRole('button',{name:'Mark as read',exact:true});
+    assert.ok((await markRead.boundingBox()).height>=44);
+    await markRead.click();
+    await mobile.getByText('Conversation marked as read.',{exact:true}).waitFor(timeout);
     await mobile.locator('#drawer [data-do=close-drawer]').click();
     await mobile.locator('#mobile-sidebar').click();
     assert.equal(await mobile.locator('.sidebar').isVisible(),true);
@@ -1710,6 +1745,42 @@ with sqlite3.connect(sys.argv[1]) as db:
     await viewer.getByRole('button',{name:'Close preview'}).click();
     await member.locator('.files-page .shared-file').filter({hasText:'Welcome.txt'}).getByRole('link',{name:'View message'}).click();
     await member.locator('#timeline').getByText('Welcome.txt').waitFor(timeout);
+    const previewFile={name:'Attachment preview.png',mimeType:'image/png',buffer:Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCe0AAAAASUVORK5CYII=','base64')};
+    await owner.locator('#composer input[name=attachment]').setInputFiles(previewFile);
+    const imageCard=owner.locator('.message-attachment').filter({hasText:previewFile.name});
+    const imageLink=imageCard.getByRole('link',{name:`Preview ${previewFile.name}`});
+    await imageLink.waitFor(timeout);
+    assert.equal(await imageCard.locator('.file-card').count(),1);
+    assert.equal(await imageCard.locator('.file-icon').isVisible(),false);
+    const imageDownload=owner.waitForEvent('download',timeout);
+    await imageCard.getByRole('link',{name:`Download ${previewFile.name}`}).click();
+    assert.equal((await imageDownload).suggestedFilename(),previewFile.name);
+    await imageLink.press('Enter');
+    const imageViewer=owner.getByRole('dialog',{name:previewFile.name});
+    await imageViewer.getByRole('img',{name:previewFile.name}).evaluate(img=>img.decode(),null,timeout);
+    for (const [theme,accent,radius] of [['light','ocean','square'],['dark','rose','large'],['dark','harbor','full']]) {
+        const appearance=await imageViewer.evaluate((dialog,{theme,accent,radius})=>{
+            const root=document.documentElement;
+            const original={theme:root.dataset.theme,accent:root.dataset.accent,radius:root.dataset.radius};
+            Object.assign(root.dataset,{theme,accent,radius});
+            const colors=document.createElement('span');
+            colors.style.cssText='background:var(--soft);color:var(--text);border-color:var(--canvas)';
+            dialog.append(colors);
+            const expected=getComputedStyle(colors);
+            const preview=getComputedStyle(dialog.querySelector('.attachment-preview'));
+            const discussion=getComputedStyle(dialog.querySelector('.attachment-discussion'));
+            const result=[preview.backgroundColor===expected.backgroundColor,discussion.backgroundColor===expected.borderTopColor,
+                discussion.color===expected.color,getComputedStyle(dialog).borderTopLeftRadius];
+            colors.remove();
+            Object.assign(root.dataset,original);
+            return result;
+        },{theme,accent,radius});
+        assert.deepEqual(appearance,[true,true,true,{square:'0px',large:'22px',full:'26px'}[radius]]);
+    }
+    await owner.keyboard.press('Escape');
+    await imageViewer.waitFor({state:'hidden',...timeout});
+    assert.equal(await imageLink.evaluate(link=>document.activeElement===link),true);
     const history=await json(owner,endpoint+'/channel',{name:'history-browser'});
     await json(member,`/w/${ws}/c/${history.id}/details/join`,{});
     const fixture=await owner.evaluate(async ([ws,channel])=>{

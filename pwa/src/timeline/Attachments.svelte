@@ -14,20 +14,29 @@
 {/each}
 {#each message.files as file}
   {@const src = '/files/' + file.public_id}
-  {#if file.mime.startsWith('audio/')}
-    <audio class="message-media" controls preload="metadata" {src}></audio>
-  {:else if file.mime.startsWith('video/')}
-    <video class="message-media" controls preload="metadata" {src}></video>
-  {:else if file.mime.startsWith('image/')}
-    <button type="button" class="attachment-image"><img class="message-image" {src} decoding="async" alt={'Preview ' + file.name}></button>
-  {/if}
-  <div class="file-card">
-    <a class="attachment-open" href={src} data-do="open-attachment" data-chat={page.channel}
-      data-workspace={page.workspace} data-thread={message.thread_id || message.id} data-mime={file.mime} data-name={file.name}>
-      <span class="file-icon"><i class="icon i-file" aria-hidden="true"></i></span><span><strong>{file.name}</strong><small>{size(file.size)}</small></span>
-    </a>
-    <a class="icon-button attachment-download" href={src + '?download=1'} download aria-label="Download attachment">
-      <i class="icon i-download" aria-hidden="true"></i>
-    </a>
+  {@const type = file.mime.split('/')[0]}
+  {@const details = {
+    href: src, 'data-do': 'open-attachment', 'data-chat': page.channel, 'data-workspace': page.workspace,
+    'data-thread': message.thread_id || message.id, 'data-mime': file.mime, 'data-name': file.name,
+  }}
+  <div class="message-attachment">
+    {#if type === 'audio'}
+      <audio class="message-media" controls preload="metadata" {src}></audio>
+    {:else if type === 'video'}
+      <!-- svelte-ignore a11y_media_has_caption (Conversation uploads may have no caption track.) -->
+      <video class="message-media" controls preload="metadata" {src}></video>
+    {:else if type === 'image'}
+      <a class="attachment-image" {...details} aria-label={'Preview ' + file.name}>
+        <img class="message-image" {src} decoding="async" alt="">
+      </a>
+    {/if}
+    <div class="file-card">
+      <a class="attachment-open" {...details} title={'Open ' + file.name}>
+        <span class="file-icon"><i class="icon i-file" aria-hidden="true"></i></span>
+        <span><strong>{file.name}</strong><small>{size(file.size)}</small></span>
+      </a>
+      <a class="icon-button attachment-download" href={src + '?download=1'} download
+        aria-label={'Download ' + file.name} title={'Download ' + file.name}><i class="icon i-download" aria-hidden="true"></i></a>
+    </div>
   </div>
 {/each}

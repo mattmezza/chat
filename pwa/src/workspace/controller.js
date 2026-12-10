@@ -232,10 +232,31 @@ function updateWorkspaceUnread() {
   update({ data: state.data });
 }
 
+let editTimer, nextEditDeadline = Infinity;
+function scheduleEditExpiry(target) {
+  const now = Date.now();
+  let next = nextEditDeadline;
+  for (const edit of target.querySelectorAll(".message-edit-action:not([hidden])")) {
+    const deadline = +edit.dataset.editDeadline * 1000;
+    if (deadline <= now) {
+      if (document.activeElement === edit) $(".message-more", edit.parentElement)?.focus({ preventScroll: true });
+      edit.hidden = true;
+    } else next = Math.min(next, deadline);
+  }
+  if (next >= nextEditDeadline) return;
+  clearTimeout(editTimer);
+  nextEditDeadline = next;
+  editTimer = setTimeout(() => {
+    nextEditDeadline = Infinity;
+    scheduleEditExpiry(document);
+  }, Math.min(next - now, 2147483647));
+}
+
 function prepareTimeline(target) {
   reactions.prepare(target);
   messageTimes(target);
   highlightBlocks(target);
+  scheduleEditExpiry(target);
 }
 
 function openDialog(content, options = {}) {
@@ -561,7 +582,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   if (section) args.set("thread", section);
   if (jump) args.set("around", jump);
   if (day) args.set("day", day);
-  const clean = first && section ? loadingPlaceholder(slot, "Loading messages…", true) : undefined;
+  const clean = first && section ? loadingPlaceholder(slot, "Loading messages…") : undefined;
   if (first && !section) update({ timelineLoading: true });
   if (first) slot.setAttribute("aria-busy", "true");
   const threadBox = section ? threadScroll() : null;
@@ -1716,7 +1737,7 @@ function fitComposerViewport() {
       const height = Math.round(visible), top = Math.round(viewport.offsetTop);
       const next = keyboard ? `${height}:${top}` : "";
       if (next === geometry) return;
-      const readers = [scroller, threadScroll(), $("#attachment-viewer[open] .meeting-chat-messages"),
+      const readers = [scroller, threadScroll(), $("#attachment-viewer[open] .attachment-thread-scroll"),
         $("#meeting[open] .meeting-chat:not([hidden]) .meeting-chat-messages")];
       const stuck = readers.filter(reader => reader && reader.scrollHeight - reader.scrollTop - reader.clientHeight < 100);
       root.toggleAttribute("data-chat-keyboard", keyboard);
@@ -1819,6 +1840,7 @@ function previewAttachment(target) {
   clearAttachment?.();
   clearAttachment = mountAttachment(attachmentViewer, { name, url: source, mime });
   if (!attachmentViewer.open) attachmentViewer.showModal();
+  $("[data-attachment-close]", attachmentViewer).focus({ preventScroll: true });
   const controller = new AbortController();
   attachmentSession = controller;
   const scope = { channel: +channel, thread: +thread, workspace: +(target.dataset.workspace || state.workspace) };
@@ -1843,7 +1865,7 @@ function previewAttachment(target) {
       if (replies.length) host.replaceChildren(...replies);
       else {
         const empty = document.createElement("p");
-        empty.className = "meeting-chat-empty";
+        empty.className = "attachment-thread-empty";
         empty.textContent = "No replies yet.";
         host.replaceChildren(empty);
       }
@@ -2394,7 +2416,7 @@ document.addEventListener("click", async (event) => {
   if (!target || event.defaultPrevented || event.button !== 0) return;
   const data = target.dataset;
   try {
-    if (target.classList.contains("attachment-image")) {
+    if (target.matches("button.attachment-image")) {
       const attachment = $(".attachment-open",target.nextElementSibling);
       if (attachment) previewAttachment(attachment);
       return;
@@ -2464,7 +2486,12 @@ document.addEventListener("click", async (event) => {
         return;
       }
       if (data.action === "edit") {
+        if (+data.editDeadline * 1000 <= Date.now()) {
+          target.hidden = true;
+          return toast("The editing window for this message has closed.");
+        }
         const body = $(".message-body", article);
+        if (state.thread && mobileThread.matches) await selectChannel(state.channel, { push: false });
         state.editing = id;
         state.quote = null;
         restoreMentionPayload(composer, body.dataset.source ?? body.textContent);
