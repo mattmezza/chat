@@ -1,5 +1,6 @@
 #include "chat.h"
 #include "bare_jobs.h"
+#include "bare_webhook.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -285,5 +286,6 @@ static bare_status invitation_mail_job(void *context, const bare_job *job, const
 const bare_job_handler chat_job_handlers[] = {
     {"scheduled_message", scheduled_message_job}, {"notification_delivery", notification_job},
     {"account_mail", account_mail_job}, {"invitation_mail", invitation_mail_job},
+    {BARE_WEBHOOK_DELIVERY_JOB, webhook_job},
 };
 const size_t chat_job_handler_count = sizeof(chat_job_handlers)/sizeof(*chat_job_handlers);

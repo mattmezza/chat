@@ -105,14 +105,14 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     if (drill) fputs("Restore drill mode is active. Background work is paused.\n",stderr);
     const app_state *state=app->context;
     bare_worker_task tasks[6] = {
-        {"schedule", 2000, chat_schedule}, {"deliveries", 2000, chat_deliveries},
-        {"storage-gc", 2000, chat_storage_gc}, {"cleanup", 30000, chat_cleanup},
+        {"schedule", 2000, chat_schedule}, {"storage-gc", 2000, chat_storage_gc}, {"cleanup", 30000, chat_cleanup},
     };
-    size_t task_count=4;
+    size_t task_count=3;
     if (state->call_control) tasks[task_count++]=(bare_worker_task){"meetings", 2000, meeting_task};
     if (strcmp(setting("CHAT_LINK_FETCH","1"),"0")) tasks[task_count++]=(bare_worker_task){"link-previews", 1000, link_task};
+    /* Webhook deliveries share the job threads with scheduled sends, so a slow endpoint must leave threads free. */
     const bare_workers_options background = {.context = app->context, .db = state->db,
-        .handlers = chat_job_handlers, .handler_count = chat_job_handler_count, .job_threads = 2,
+        .handlers = chat_job_handlers, .handler_count = chat_job_handler_count, .job_threads = 4,
         .lease_seconds = 120, .tasks = tasks, .task_count = task_count};
     bare_workers *workers = NULL;
     if (!drill && bare_workers_start(&background, &workers) != BARE_OK)
