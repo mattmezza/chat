@@ -1,7 +1,7 @@
 <script>
   import Icon from "./Icon.svelte";
-  import Avatar from "./Avatar.svelte";
-  import { alternate, name } from "./presentation.js";
+  import Avatar from "../workspace/Avatar.svelte";
+  import { alternate, name, presence } from "./presentation.js";
   let { data, base } = $props();
   let { channel, members = [], recordings = [], member_count: count } = $derived(data);
   let dm = $derived(channel.kind === "dm");
@@ -33,7 +33,7 @@
   {#each members as person (person.id)}
     {@const label = alternate(person, data.show_display)}
     <a class="drawer-user" href={'/app/' + data.workspace_key + '/profile/' + person.profile_key} data-do="mention-profile" aria-haspopup="dialog" data-user={person.id}>
-      <Avatar {person} showPresence/><b>{name(person,data.show_display)}{#if label}{" "}<span class="alternate-name">({label})</span>{/if}{person.id === data.viewer ? ' (you)' : ''}</b>
+      <Avatar {person} presence={presence(person)}/><b>{name(person,data.show_display)}{#if label}{" "}<span class="alternate-name">({label})</span>{/if}{person.id === data.viewer ? ' (you)' : ''}</b>
       <small>{person.manager ? "Manager" : person.role === "guest" ? "Guest" : ""}</small>
     </a>
   {:else}

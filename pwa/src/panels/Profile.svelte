@@ -1,6 +1,6 @@
 <script>
   import Icon from "./Icon.svelte";
-  import Avatar from "./Avatar.svelte";
+  import Avatar from "../workspace/Avatar.svelte";
   import { alternate, name, presence } from "./presentation.js";
   let { person, screen = false } = $props();
   let status = $derived(presence(person));
@@ -38,7 +38,7 @@
   <div class="wide-page profile-page" data-profile-key={person.profile_key}>
     <a href={'/app/' + person.workspace_key + '/people'} class="profile-directory-link" data-do="people"><Icon name="arrow-left"/> People</a>
     <article class="profile-hero"><div class="profile-cover" aria-hidden="true"></div><div class="profile-hero-content">
-      <div class="profile-action-row"><Avatar {person} showPresence/>{@render actions()}</div>
+      <div class="profile-action-row"><Avatar {person} presence={status}/>{@render actions()}</div>
       <h1 tabindex="-1">{label}</h1>
       {#if alias || person.job_title}<p class="profile-job">{[alias && '(' + alias + ')', person.job_title].filter(Boolean).join(' · ')}</p>{/if}
       <div class="profile-availability">{@render availability()}</div>

@@ -1,7 +1,7 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
   import Icon from "./Icon.svelte";
-  import Avatar from "./Avatar.svelte";
+  import Avatar from "../workspace/Avatar.svelte";
   import { conversation, date, modified } from "./presentation.js";
   let { initial, unread, read, base, toggle, snooze, mark, jump, toast, container, register } = $props();
   let data = $state(untrack(() => initial));

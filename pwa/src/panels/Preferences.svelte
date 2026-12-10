@@ -1,8 +1,8 @@
 <script>
   import { onMount, untrack } from "svelte";
-  import Avatar from "./Avatar.svelte";
+  import Avatar from "../workspace/Avatar.svelte";
   import { bindMentions, configurePush, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "./account.js";
-  import { modified } from "./presentation.js";
+  import { modified, presence } from "./presentation.js";
 
   let { data, base, api, onTab, onSave, onUpload, toast, queued, discardJob, workspaceId } = $props();
   const tab = $derived(data.tab);
@@ -29,10 +29,11 @@
   onMount(() => {
     const selected = nav.querySelector("[aria-current]");
     if (selected) nav.scrollLeft = Math.max(0, selected.offsetLeft - nav.offsetLeft + selected.offsetWidth - nav.clientWidth + 8);
+    let releaseMentions;
     if (bio) {
       restoreMentionPayload(bio, account.bio || "");
       bioCount = bio.value.length;
-      bindMentions(bio, bio.closest(".profile-bio"), api, () => base);
+      releaseMentions = bindMentions(bio, bio.closest(".profile-bio"), api, () => base);
     }
     let alive = true;
     if (tab === "notifications") preparePush(api).then(current => {
@@ -41,7 +42,7 @@
       pushStatus = current.bytes ? (current.subscription ? "Push is enabled on this device." : "Push is available on this device.")
         : "Web Push needs to be configured by your administrator.";
     }).catch(error => { if (alive) pushStatus = error.message; });
-    return () => { alive = false; };
+    return () => { alive = false; releaseMentions?.(); };
   });
 
   async function updatePush(enable) {
@@ -134,7 +135,7 @@
     <div class="preference-content"><h2>{section.label}</h2><p>{section.intro}</p>
       {#if tab === "profile"}
         <section class="preference-card">
-          <div class="profile-photo"><Avatar person={photo} showPresence />
+          <div class="profile-photo"><Avatar person={photo} presence={presence(photo)} />
             <div><b>Profile photo</b><p>PNG, JPEG or WebP · up to 4 MiB</p></div>
             <div class="profile-photo-actions"><label class="secondary photo-upload">Upload photo
               <input data-avatar-upload type="file" name="avatar" accept="image/png,image/jpeg,image/webp" disabled={busy}

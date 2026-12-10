@@ -1,6 +1,6 @@
 <script>
   import { onMount, tick, untrack } from "svelte";
-  import Avatar from "./Avatar.svelte";
+  import Avatar from "../workspace/Avatar.svelte";
   import Icon from "./Icon.svelte";
   import { alternate, conversation, date, name, presence, size } from "./presentation.js";
 
@@ -99,7 +99,7 @@
 {/snippet}
 {#snippet personDetails(person)}
   {@const status = presence(person)}
-  <Avatar {person} showPresence/>
+  <Avatar {person} presence={status}/>
   <span><b>{@render personName(person)}</b><small>{person.job_title || person.role}{status === "offline" ? "" : " · " + status}
     {#if person.status_text && (!person.status_until || person.status_until > Date.now() / 1000)} · {person.status_emoji} {person.status_text}{/if}
   </small></span>
@@ -132,7 +132,7 @@
                 <span class="directory-channel-icon"><Icon name={privateChannel ? "lock" : "hash"}/></span>
                 <div class="group-row-label"><b>{label}</b><small>{privateChannel ? "Private channel" : "Public channel"}{row.archived ? " · Archived, auto-join paused" : ""}</small></div>
               {:else}
-                <Avatar person={row} showPresence/><div class="group-row-label"><b>{@render personName(row)}</b><small>{row.job_title ? row.job_title + (row.role === "guest" ? " · Guest" : "") : row.role === "guest" ? "Guest" : "Workspace member"}</small></div>
+                <Avatar person={row} presence={presence(row)}/><div class="group-row-label"><b>{@render personName(row)}</b><small>{row.job_title ? row.job_title + (row.role === "guest" ? " · Guest" : "") : row.role === "guest" ? "Guest" : "Workspace member"}</small></div>
               {/if}
               <button type="button" class={add ? "secondary" : "group-remove"} data-group-action={row.id} data-group-name={label}
                 aria-label={(add ? "Add " : "Remove ") + label} disabled={actionPending} onclick={(event) => action(event, add ? "add" : "remove", row)}>
@@ -170,7 +170,7 @@
             {@const self = row.id === data.viewer}
             {@const guest = row.role === "guest"}
             {@const label = name(row, data.show_display)}
-            <li><Avatar person={row} showPresence/>
+            <li><Avatar person={row} presence={presence(row)}/>
               <span class="channel-member-name"><b>{@render personName(row)}</b><small>{self ? "You" : row.job_title || "Channel member"}</small></span>
               {#if data.can_manage && !self && !guest}
                 <select data-promote={row.id} aria-label={'Role for ' + label} value={row.manager ? "manager" : "member"}
