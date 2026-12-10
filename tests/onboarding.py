@@ -238,8 +238,8 @@ def take_mail(smtp, address, subject):
     html = message.get_body(preferencelist=("html",)).get_content()
     plain = message.get_body(preferencelist=("plain",)).get_content()
     assert "Super Simple Chat" in html and "Super Simple Chat" in plain
-    assert any(part["Content-ID"]=="<product@supersimple.chat>" for part in message.walk())
-    assert 'src="cid:product@supersimple.chat"' in html
+    product_id=re.search(r'src="cid:(product-[0-9a-f]{32}@supersimple.chat)"', html)[1]
+    assert any(part["Content-ID"]==f"<{product_id}>" for part in message.walk())
     if subject.startswith("Reset "):
         assert "<small>Workspace</small>" not in html
     else:

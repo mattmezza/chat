@@ -3,6 +3,7 @@ from base64 import b64decode, urlsafe_b64encode
 from email import policy
 from email.parser import BytesParser
 import os
+import re
 from pathlib import Path
 from queue import Empty, Queue
 import socket
@@ -141,9 +142,11 @@ def run(temp):
             html = mail.get_body(preferencelist=("html",)).get_content()
             assert name in plain and "Design &amp; Research" in html
             images={part["Content-ID"]:part.get_payload(decode=True) for part in mail.walk() if part.get_content_maintype()=="image"}
-            assert images["<workspace@supersimple.chat>"] == logo
-            assert images["<product@supersimple.chat>"] == (Path(__file__).resolve().parents[1]/"pwa/public/icon-192.png").read_bytes()
-            assert 'src="cid:workspace@supersimple.chat"' in html and 'src="cid:product@supersimple.chat"' in html
+            product_id=re.search(r'src="cid:(product-[0-9a-f]{32}@supersimple.chat)"', html)[1]
+            workspace_id=re.search(r'src="cid:(workspace-[0-9a-f]{32}@supersimple.chat)"', html)[1]
+            assert images[f"<{workspace_id}>"] == logo
+            assert images[f"<{product_id}>"] == (Path(__file__).resolve().parents[1]/"pwa/public/icon-192.png").read_bytes()
+            assert {p["Content-ID"] for p in rejected.walk() if p["Content-ID"]}.isdisjoint(images)
             activity = base+f"/app/{root['workspaces'][0]['url_key']}/activity"
             assert "Hi Tess" in plain and "Open Super Simple Chat" in plain and activity in plain
             assert f'href="{activity}"' in html and ">Open Super Simple Chat</a>" in html

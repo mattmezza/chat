@@ -51,7 +51,9 @@ static bool smtp_rendered_mail(const app_state *app, const char *recipient, Json
     const char *from=env("CHAT_MAIL_FROM");
     const bare_curl_endpoint connection=smtp_connection();
     bare_mail_driver driver;
-    if (!from || bare_curl_smtp(&connection,&driver)!=BARE_OK) return false;
+    char nonce[33], workspace_id[64];
+    if (!from || bare_curl_smtp(&connection,&driver)!=BARE_OK || !random_hex(nonce,16)) return false;
+    snprintf(workspace_id,sizeof(workspace_id),"workspace-%s@supersimple.chat",nonce);
 
     Buffer html={0};
     bare_mail_inline images[2];
@@ -65,11 +67,13 @@ static bool smtp_rendered_mail(const app_state *app, const char *recipient, Json
         "border:1px solid #dce1ec;border-radius:14px;text-align:left\"><tr><td style=\"padding:20px 24px;"
         "border-bottom:1px solid #dce1ec;font-weight:bold;font-size:17px\">");
 #ifdef APP_HTML
+    char product_id[64];
+    snprintf(product_id,sizeof(product_id),"product-%s@supersimple.chat",nonce);
     for (size_t i=0;i<app_asset_count;i++) if (!strcmp(app_assets[i].name,"icon-192.png")) {
-        images[count++]=(bare_mail_inline){.content_id=BARE_STR("product@supersimple.chat"),
+        images[count++]=(bare_mail_inline){.content_id=bytes(product_id),
             .content_type=BARE_STR("image/png"),.data=app_assets[i].asset.data};
-        bare_html_format(&html,"<img src=\"cid:product@supersimple.chat\" alt=\"\" width=\"32\" height=\"32\" "
-            "style=\"vertical-align:middle;margin-right:10px\">");
+        bare_html_format(&html,"<img src=\"cid:%s\" alt=\"\" width=\"32\" height=\"32\" "
+            "style=\"vertical-align:middle;margin-right:10px\">",product_id);
         break;
     }
 #endif
@@ -79,10 +83,10 @@ static bool smtp_rendered_mail(const app_state *app, const char *recipient, Json
             "<td align=\"center\" width=\"44\" height=\"44\" style=\"background:#e9edfa;border-radius:8px;color:#334a81;font-weight:bold\">");
         icon=mail_workspace_icon(app,workspace,&size);
         if (icon!=MAP_FAILED) {
-            images[count++]=(bare_mail_inline){.content_id=BARE_STR("workspace@supersimple.chat"),
+            images[count++]=(bare_mail_inline){.content_id=bytes(workspace_id),
                 .content_type=bytes(str(workspace,"icon_mime")),.data=(bare_str){icon,size}};
-            bare_html_format(&html,"<img src=\"cid:workspace@supersimple.chat\" alt=\"\" width=\"44\" height=\"44\" "
-                "style=\"display:block;object-fit:contain;border-radius:8px\">");
+            bare_html_format(&html,"<img src=\"cid:%s\" alt=\"\" width=\"44\" height=\"44\" "
+                "style=\"display:block;object-fit:contain;border-radius:8px\">",workspace_id);
         } else {
             char initials[9];
             workspace_initials(str(workspace,"name"),initials);
@@ -91,6 +95,7 @@ static bool smtp_rendered_mail(const app_state *app, const char *recipient, Json
         bare_html_format(&html,"</td><td style=\"padding-left:10px;line-height:1.35\"><small>Workspace</small><br>"
             "<strong>%s</strong></td></tr></table>",str(workspace,"name"));
     }
+    // bare_mail_render escaped every template field before framing this fragment.
     bare_html_raw(&html,content->html);
     bare_html_format(&html,"</td></tr></table></td></tr></table></body></html>");
     const bare_mail mail={.from=bytes(from),.to=bytes(recipient),.subject=content->subject,.body=content->text,
