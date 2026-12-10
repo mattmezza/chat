@@ -3,7 +3,7 @@ import { get, writable } from "svelte/store";
 import Meeting from "./Meeting.svelte";
 import ParticipantTile from "./ParticipantTile.svelte";
 import { createBackgroundProcessor, supportsBackgroundEffects } from "/assets/chat/background-effects.mjs";
-import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-f82cf6c.js";
+import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-v0.2.0.js";
 
 export function createMeeting(ui) {
   const { api, path, upload, toast, updateMini, getState, refresh, clearOutbox,

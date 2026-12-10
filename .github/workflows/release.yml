@@ -56,9 +56,9 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/mattmezza/videocalls/releases/download/v0.1.0/videocalls-linux-amd64 \
+            https://github.com/mattmezza/videocalls/releases/download/v0.2.0/videocalls-linux-amd64 \
             -o artifacts/videocalls
-          echo '74e027ac5533feb6ed7b9a5596769127443227227aa31589a66619616b756c98  artifacts/videocalls' | sha256sum -c
+          echo '97c9dcc911cad8bfd959d31938d9663dad2380d40516d074e3312ba9c1aded58  artifacts/videocalls' | sha256sum -c
           chmod +x artifacts/videocalls
           npm ci
           npx playwright install --with-deps chromium
@@ -72,9 +72,9 @@ jobs:
           chmod +x artifacts/legacy-chat
           node tests/pwa_upgrade.mjs artifacts/legacy-chat "$CHAT_TEST_APP"
           curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/mattmezza/supersimple.chat/releases/download/v0.10.0/supersimplechat-linux-amd64 \
+            https://github.com/mattmezza/supersimple.chat/releases/download/v0.11.0/supersimplechat-linux-amd64 \
             -o artifacts/svelte-chat
-          echo 'c2b9071a8cda1c217b057b08d5d1ca7606c316633b4dc8d5a7204f44ea9274ae  artifacts/svelte-chat' | sha256sum -c
+          echo 'b3f5edc5a5c7ce40ffdb4880c6966cc492065ef25907436fc92b66f8576a6d38  artifacts/svelte-chat' | sha256sum -c
           chmod +x artifacts/svelte-chat
           node tests/pwa_upgrade.mjs artifacts/svelte-chat "$CHAT_TEST_APP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

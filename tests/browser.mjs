@@ -23,7 +23,7 @@ async function freePort() {
 const port=await freePort();
 const base=`http://127.0.0.1:${port}`;
 env.BARE_LISTEN=`127.0.0.1:${port}`;
-const defaultVideocalls=resolve('build/videocalls-v010/videocalls-linux-'+(process.arch==='arm64'?'arm64':'amd64'));
+const defaultVideocalls=resolve('build/videocalls-v020/videocalls-linux-'+(process.arch==='arm64'?'arm64':'amd64'));
 const videocalls=process.env.SSC_TEST_VIDEOCALLS || (existsSync(defaultVideocalls) && defaultVideocalls);
 let callServer, controlProxy, callServerLog='';
 if (videocalls) {

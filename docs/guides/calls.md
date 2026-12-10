@@ -1,6 +1,6 @@
 ## Run Videocalls
 
-Voice and video messages work in the core app. Live calls use a separate [Videocalls v0.1.0 service](https://github.com/mattmezza/videocalls/tree/v0.1.0) for media over WebRTC. Deploy it with a reachable public media address, UDP range, and TURN endpoints. Configure its allowed origin to the exact Super Simple Chat URL. [Videocalls deployment guide](https://github.com/mattmezza/videocalls/blob/v0.1.0/docs/deployment.md)
+Voice and video messages work in the core app. Live calls use a separate [Videocalls v0.2.0 service](https://github.com/mattmezza/videocalls/tree/v0.2.0) for media over WebRTC. Deploy it with a reachable public media address, UDP range, and TURN endpoints. Configure its allowed origin to the exact Super Simple Chat URL. [Videocalls deployment guide](https://github.com/mattmezza/videocalls/blob/v0.2.0/docs/deployment.md)
 
 | Setting | Purpose |
 | --- | --- |
@@ -21,6 +21,8 @@ Starting a call posts a system message in the conversation. Use **Join call** wh
 Your teammates see **In a call** while you participate. Set your own call status and emoji in **Preferences → Audio & video**. Your regular status returns when you leave.
 
 Open **Devices** to switch your microphone or camera. On a phone, find it under **More**. Browsers that expose speaker selection can switch audio output there too. Devices without browser speaker selection use the system output. Tap **Space** in the call window to mute or unmute. Hold **Space** to push to talk when muted or to mute temporarily when unmuted. Typing in the call chat keeps its usual keyboard behavior. [Browser audio output support](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/setSinkId)
+
+Choose **Portrait blur** or **Standard blur** under **Devices → Camera background**. The browser downloads the effect on first use. Compatible devices run segmentation in a WebAssembly SIMD worker.
 
 To verify a deployment, join from two distinct member accounts and try each microphone and camera, screen sharing, annotations, and the call chat. Test from another network to exercise TURN. Hosts and channel managers can end a call or remove a participant.
 
