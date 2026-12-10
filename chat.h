@@ -128,6 +128,8 @@ void chat_schedule(void *, const bare_worker_control *);
 extern const bare_job_handler chat_job_handlers[];
 extern const size_t chat_job_handler_count;
 bool live_start(app_state *);
+void live_serve(app_state *, bare_server *);
+void live_committed(void *app);
 void live_stop(app_state *);
 bare_response *live_connect(bare_request *);
 /* One live or /changes update; workspace is the sidebar stamp /state reports as sync_stamp. */

@@ -101,6 +101,7 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
         live_stop(app->context);
         return status;
     }
+    live_serve(app->context, server);
     bool drill=!strcmp(setting("CHAT_RESTORE_DRILL","0"),"1");
     if (drill) fputs("Restore drill mode is active. Background work is paused.\n",stderr);
     const app_state *state=app->context;
@@ -126,8 +127,8 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     do {
         status = bare_server_stop(server, 5000);
     } while (status == BARE_DEADLINE);
+    live_stop(app->context); /* It publishes through the server until joined. */
     if (status == BARE_OK) status = bare_server_destroy(server);
-    live_stop(app->context);
     return wait_error ? BARE_IO : status;
 }
 
@@ -252,6 +253,9 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         .max_body = 128 * 1024, .max_response = 1024 * 1024,
         .upload_directory = state->spool_directory, .upload_bytes = upload_limit(state) + 8192, .upload_slots = 4, .file_io = true,
         .timeout_ms = 60000, .handler_ms = 60000, .receive_ms = 60000, .send_ms = 60000,
+        /* One live pass publishes at most a state and a typing frame to each of 1024 sockets:
+         * 2048 messages, 1.3 MiB with topics. Two such passes fit; a full queue retries in 50 ms. */
+        .publish_queue = 4096, .publish_bytes = 4 * 1024 * 1024,
     };
     if (!valid_runtime(state, &options) || !meeting_configure(state)) return BARE_INVALID;
 #ifdef APP_DATABASE
@@ -330,7 +334,7 @@ int main(int argc, char **argv)
          * waits up to busy_ms for write admission, like the 4.5 s busy timeout of the raw connections: under a
          * burst of writes a request queues briefly instead of failing with 503 after bare's default 150 ms. */
         const bare_db_options database = {.path = state.database_path, .connections = 20, .busy_ms = 4500,
-                                          .cache_kib = 512};
+                                          .cache_kib = 512, .committed = live_committed, .commit_context = &state};
         status = bare_db_open(&database, &state.db);
 #endif
         if (status == BARE_OK) status = run(&state, &app, argc, argv);
