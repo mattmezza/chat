@@ -1219,7 +1219,7 @@ async function openThread(id, jump = 0) {
   threadForm.hidden = !channel?.joined || !!channel?.archived;
   bindReplyComposer(threadForm, () => ({ channel: state.channel, workspace: state.workspace, thread: id }), {
     scroll: threadScroll(),
-    placeholder: conversation.textContent ? `Reply in ${conversation.textContent}` : "Reply in thread",
+    placeholder: conversation ? `Reply in ${conversation}` : "Reply in thread",
   });
   watchTyping();
   if (mobileThread.matches) $(".drawer-close").focus({ preventScroll: true });
