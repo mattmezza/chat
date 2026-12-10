@@ -94,21 +94,15 @@ void render_link_cards(Buffer *b,Json *cards)
 {
     for (size_t i=0;i<json_object_array_length(cards);i++) {
         Json *card=json_object_array_get_idx(cards,i);
-        buf(b,"<a class=\"link-preview\" target=\"_blank\" rel=\"noopener noreferrer\" href=\"");
-        escape(b,str(card,"url"));
-        buf(b,"\">");
-        if (flag(card,"icon")) buf(b,"<img alt=\"\" src=\"/link-icons/%lld\" loading=\"lazy\">",val(card,"id"));
-        buf(b,"<span><small>");
-        escape(b,str(card,"host"));
-        buf(b,"</small><strong>");
-        escape(b,*str(card,"title")?str(card,"title"):str(card,"url"));
-        buf(b,"</strong>");
+        bare_html_raw(b, BARE_STR("<a class=\"link-preview\" target=\"_blank\" rel=\"noopener noreferrer\""));
+        bare_html_attr(b, "href", str(card,"url"));
+        bare_html_raw(b, BARE_STR(">"));
+        if (flag(card,"icon")) bare_html_format(b,"<img alt=\"\" src=\"/link-icons/%lld\" loading=\"lazy\">",val(card,"id"));
+        bare_html_format(b, "<span><small>%s</small><strong>%s</strong>", str(card,"host"), *str(card,"title")?str(card,"title"):str(card,"url"));
         if (*str(card,"description")) {
-            buf(b,"<span>");
-            escape(b,str(card,"description"));
-            buf(b,"</span>");
+            bare_html_format(b, "<span>%s</span>", str(card,"description"));
         }
-        buf(b,"</span></a>");
+        bare_html_format(b,"</span></a>");
     }
 }
 
