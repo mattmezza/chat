@@ -1393,8 +1393,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobile.locator('.new-chat').click();
     await mobile.locator('#conversation').getByRole('heading',{name:'New direct message'}).waitFor(timeout);
     assert.equal(await mobile.locator('.sidebar').isVisible(),false);
-    await mobile.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Member');
-    await mobile.locator('[data-pick]').getByText('Browser Member',{exact:true}).click();
+    await mobileRecipient.fill('Browser Member');
+    await mobile.getByRole('option',{name:/Browser Member/}).tap();
     await message(mobile,'One-to-one history survives closing');
     assert.ok(await mobile.locator('#composer .cm-content').isVisible());
     await mobile.goBack();
@@ -1578,8 +1578,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await closeDm();
     await owner.locator(`#sidebar-groups [data-channel="${dm}"]`).waitFor({state:'detached',...timeout});
     await openRole(owner,'DMs').click();
-    await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('Browser Member');
-    await owner.locator('[data-pick]').getByText('Browser Member').click();
+    await chooseRecipient('Browser Member');
     await openRole(owner,'Open conversation').click();
     await message(owner,'One-to-one history survives closing');
     const bell=member.locator('#activity-button');
