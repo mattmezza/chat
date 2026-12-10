@@ -385,65 +385,14 @@ bool slug_ok(const char *s)
            strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-_") == len;
 }
 
-void buf(Buffer *b, const char *fmt, ...)
+void html_raw(Buffer *b, const char *trusted)
 {
-    if (b->failed)
-        return;
-    va_list args, copy;
-    va_start(args, fmt);
-    va_copy(copy, args);
-    int amount = vsnprintf(NULL, 0, fmt, copy);
-    va_end(copy);
-    if (amount < 0 || b->len + (size_t)amount > 32 * 1024 * 1024) {
-        b->failed = true;
-        va_end(args);
-        return;
-    }
-    size_t need = b->len + (size_t)amount + 1;
-    if (need > b->cap) {
-        size_t cap = need * 2 + 256;
-        char *mem = realloc(b->data, cap);
-        if (!mem) {
-            b->failed = true;
-            va_end(args);
-            return;
-        }
-        b->data = mem;
-        b->cap = cap;
-    }
-    vsnprintf(b->data + b->len, b->cap - b->len, fmt, args);
-    va_end(args);
-    b->len += (size_t)amount;
+    if (trusted) bare_html_raw(b, (bare_str){trusted, strlen(trusted)});
 }
 
 void escape(Buffer *b, const char *s)
 {
-    const char *p = s;
-    while (*p) {
-        const char *mark = p + strcspn(p, "&<>\"'");
-        if (mark > p)
-            buf(b, "%.*s", (int)(mark - p), p);
-        p = mark;
-        if (!*p)
-            break;
-        switch (*p++) {
-        case '&':
-            buf(b, "&amp;");
-            break;
-        case '<':
-            buf(b, "&lt;");
-            break;
-        case '>':
-            buf(b, "&gt;");
-            break;
-        case '"':
-            buf(b, "&quot;");
-            break;
-        default:
-            buf(b, "&#39;");
-            break;
-        }
-    }
+    bare_html_text(b, s);
 }
 
 void clear(Buffer *b)
@@ -454,11 +403,7 @@ void clear(Buffer *b)
 
 bare_response *html(bare_request *r, Buffer *b, int status)
 {
-    bare_response *response =
-        b->failed ? bare_error(r, BARE_INTERNAL)
-                  : bare_reply(r, status, "text/html; charset=utf-8", (bare_str){b->data, b->len});
-    clear(b);
-    return response;
+    return bare_html_reply(r, status, b);
 }
 
 bare_response *reply(bare_request *r, Json *j, int status)
