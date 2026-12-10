@@ -16,14 +16,20 @@ RUN curl --fail --silent --show-error --location --retry 3 \
       -DENABLE_ICONV=OFF -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF && \
     cmake --build /archive/build --parallel 4 && cmake --install /archive/build
 # The Alpine 3.23 package rejects valid non-ASCII JSON in strict mode.
+# Backport container cleanup for release builds of the pinned replacement.
+COPY deploy/patches/json-c-release-free.patch tests/json_c_release.c /tmp/
 RUN curl --fail --silent --show-error --location --retry 3 \
     https://s3.amazonaws.com/json-c_releases/releases/json-c-0.19-nodoc.tar.gz \
     -o /tmp/json-c.tar.gz && \
     echo "704927172443309a8efeb162060bb215548e1286e5568514007dd2cc35a0a164  /tmp/json-c.tar.gz" | sha256sum -c && \
     mkdir /json-c && tar -xzf /tmp/json-c.tar.gz -C /json-c --strip-components=1 && \
+    patch --directory=/json-c --strip=1 < /tmp/json-c-release-free.patch && \
     cmake -S /json-c -B /json-c/build -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF && \
-    cmake --build /json-c/build --parallel 4 && cmake --install /json-c/build
+    cmake --build /json-c/build --parallel 4 && cmake --install /json-c/build && \
+    cc -Wall -Wextra -Werror -static -I/usr/local/include /tmp/json_c_release.c \
+      /usr/local/lib/libjson-c.a -Wl,--wrap=free -o /tmp/json-c-release-check && \
+    /tmp/json-c-release-check
 WORKDIR /src
 COPY . .
 ARG CHAT_VERSION=dev-source
