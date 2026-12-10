@@ -232,6 +232,7 @@ workflows: try {
         const privateRoom=(await json(owner,`/w/${ws}/c/${privateId}/meeting/start`,{mode:'voice'})).room;
         await assert.rejects(()=>json(member,`/w/${ws}/c/${privateId}/meeting/join`,{room:privateRoom}),/404/);
         await assert.rejects(()=>json(owner,callPath+'join',{room:privateRoom}),/409/);
+        await json(owner,`/w/${ws}/c/${privateId}/meeting/end`,{room:privateRoom});
         await joinCall(member);
         await Promise.all([connected(owner,1),connected(member,1)]);
         await joinCall(guest);
