@@ -1,8 +1,8 @@
 @import "tailwindcss";
 @import "./icons.css";
 @source "../templates";
-@source "../pwa/src";
-@source "./chat";
+@source "../../pwa/src";
+@source "../../assets/chat";
 @font-face {
   font-family: Inter;
   src: url("/assets/chat/inter.woff2") format("woff2");

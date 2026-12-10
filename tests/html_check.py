@@ -71,7 +71,7 @@ def check(path, source=None):
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent.parent
-    failures = [f for path in sorted(root.glob("*.c")) for f in check(path)]
+    failures = [f for path in sorted((root / "backend").glob("*.c")) for f in check(path)]
     sample = 'bare_response *v(void)\n{\n    buf(&b, "<p>%s</p>", x);\n    html_raw(&b, x);\n    return html(r, &b, 200);\n}\n'
     assert len(check(Path("sample.c"), sample)) == 2, check(Path("sample.c"), sample)
     print("\n".join(failures) or "HTML writers ok")

@@ -8,3 +8,9 @@ objects
 .env
 .env.*
 docs
+
+backend/build
+backend/*.db*
+backend/objects
+www/node_modules
+www/dist

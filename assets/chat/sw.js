@@ -9,6 +9,8 @@ const files = [
   "/assets/chat/auth.js",
   "/assets/chat/markup.js",
   "/assets/chat/code-highlight.js",
+  "/assets/chat/emoji.js",
+  "/assets/chat/recorder.js",
   "/assets/chat/emoji-catalog.json",
   "/assets/chat/geist.woff2",
   "/assets/chat/geist-mono.woff2",

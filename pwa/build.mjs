@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
 
@@ -11,6 +11,9 @@ await build({
     workspace: 'pwa/src/workspace/main.js',
     auth: 'pwa/src/auth/main.js',
     markup: 'pwa/src/editor/markup.js',
+    meeting: 'pwa/src/media/meeting.js',
+    recorder: 'pwa/src/media/recorder.js',
+    emoji: 'pwa/src/media/emoji.js',
     'code-highlight': 'pwa/src/editor/code-highlight.js',
   },
   bundle: true,
@@ -30,7 +33,7 @@ await build({
           generate: 'client',
           css: 'injected',
         });
-        return { contents: result.js.code, resolveDir: resolve(path, '..') };
+        return { contents: result.js.code, resolveDir: dirname(path) };
       });
     },
   }],

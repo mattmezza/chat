@@ -4,7 +4,7 @@
 
 Super Simple Chat is a free, MIT-licensed progressive web app for work and communities. It runs on your infrastructure, keeps your workspace in SQLite, and stores attachments in an S3-compatible bucket. The Linux executable bundles the interface, migrations, and server.
 
-[supersimple.chat](https://supersimple.chat) · [Installation and operations docs](https://supersimple.chat/docs/) · [Performance benchmarks](https://supersimple.chat/benchmarks/) · [Download Super Simple Chat](https://github.com/mattmezza/supersimple.chat/releases/latest) · [Container image](https://github.com/mattmezza/supersimple.chat/pkgs/container/supersimple.chat)
+[Open the app](https://app.supersimple.chat/) · [supersimple.chat](https://supersimple.chat) · [Installation and operations docs](https://supersimple.chat/docs/) · [Performance benchmarks](https://supersimple.chat/benchmarks/) · [Download Super Simple Chat](https://github.com/mattmezza/supersimple.chat/releases/latest) · [Container image](https://github.com/mattmezza/supersimple.chat/pkgs/container/supersimple.chat)
 
 ![Super Simple Chat desktop showing the design channel, a shared file, and channel details in Studio North](docs/media/desktop.webp)
 
@@ -345,9 +345,9 @@ Create integrations in **Workspace settings → Apps**. An inbound integration g
 
 Super Simple Chat uses one server process with eight request workers and dedicated workers for maintenance, live updates, and link metadata. Directory, permission, channel, group, and per-seat storage tables fetch up to 40 rows per page. Conversation details return six member previews and a count. Workspace refreshes carry conversation summaries and omit the full member directory.
 
-Open tabs receive conversation, active call, scheduled message, and Activity updates over an authenticated WebSocket, including in the background. The server sends keepalives, and Super Simple Chat fetches HTML fragments as their versions change. When the browser suspends a tab or the network drops, the app catches up on reconnect. Web Push can deliver alerts while the browser suspends the app on supported devices. While the WebSocket is unavailable, the app checks for changes over HTTP every 10 seconds, subject to browser scheduling. Profile and presence data refresh about every 45 seconds while the tab is visible. If you use a reverse proxy, allow WebSocket upgrades on `/w/*/live`. The included Caddy configuration handles them.
+Open tabs receive conversation, active call, scheduled message, and Activity updates over an authenticated WebSocket, including in the background. The server sends keepalives. The PWA refreshes the affected conversation or panel when its version changes. When the browser suspends a tab or the network drops, the app catches up on reconnect. Web Push can deliver alerts while the browser suspends the app on supported devices. While the WebSocket is unavailable, the app checks for changes over HTTP every 10 seconds, subject to browser scheduling. Profile and presence data refresh about every 45 seconds while the tab is visible. If you use a reverse proxy, allow WebSocket upgrades on `/w/*/live`. The included Caddy configuration handles them.
 
-Super Simple Chat renders timelines, the sidebar, directory pages, profiles, settings, activity, preferences, search results, and analytics in C and swaps the HTML fragments with htmx. JavaScript handles the composer, media, browser interaction, and the offline send queue. Syntax highlighting loads when you open or draft a code block with a language tag. The bundled Videocalls SDK loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
+Bare serves the Svelte PWA from the chat executable. The browser reads private, session-scoped workspace and message data, while Bare handles authorization, CSRF checks, rich-text escaping, uploads, and WebSocket delivery. CodeMirror powers the composer. Syntax highlighting loads when you open or draft a code block with a language tag. The bundled Videocalls SDK loads when you start or join a call. The emoji picker runs locally and uses bundled [Unicode Emoji 17.0 data](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt).
 
 New messages appear in the conversation while they send. If a send fails, retry it from the message using the same delivery ID. Messages composed while offline stay in the local outbox and send when the app reconnects.
 
@@ -371,9 +371,21 @@ The write benchmark sent concurrent `@all` messages to 128 members in a busy wor
 uv run --no-project --with websockets python tests/write_benchmark.py
 ```
 
+## Repository layout
+
+| Directory | Contents |
+| --- | --- |
+| `backend/` | Bare C application, route contracts, database migrations, and HTML entry points |
+| `pwa/` | Svelte browser client, editor, service worker, and installable app assets |
+| `www/` | Public website and static site build |
+| `docs/` | Operator guides, screenshots, and published benchmark data |
+| `android/`, `iOS/` | Reserved for the planned native clients |
+| `tests/` | Browser, HTTP, deployment, and performance tests |
+| `deploy/` | Production deployment configuration |
+
 ## Build and test
 
-On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.9.1](https://github.com/mattmezza/bare/tree/b09a91639d6672e9c5b651d6dcde141aad34226b). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
+On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.9.2](https://github.com/mattmezza/bare/tree/411b4591c9c7968c03e106995b2dbe80a502d33b). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
 
 ```sh
 make -j4 test
@@ -382,7 +394,7 @@ make demo
 
 The demo runs in a separate seeded database. Open [the local demo](http://127.0.0.1:8080/) as Maya Chen, the workspace owner. To try the member view, open [local sign-in](http://127.0.0.1:8080/login) in a private window and select **Try the demo as a workspace member**. This signs you in as Olivia Rhye without a password. The shortcut is available only in local demo mode. To test member access in your own workspace, send an invitation with the **Member** role from **Workspace settings → Permissions**.
 
-Stop the demo and run `make run` for a fresh workspace. For hot reload with `bare dev`, apply migrations first and set `SSC_BLOB_DIR` to an available local directory.
+Stop the demo and run `make run` for a fresh workspace. For hot reload, run Bare from `backend/` using the same database and blob directory as your development instance. After applying migrations, run `bare dev --watch '../pwa/src/**/*' --watch '../pwa/public/*' --watch '../pwa/build.mjs'`. Changes to embedded client code rebuild the executable and restart the development server.
 
 ```sh
 python3 tests/http_flows.py

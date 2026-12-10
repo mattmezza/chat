@@ -9,7 +9,6 @@
 #include <string.h>
 
 #ifdef APP_HTML
-#include "chat_assets.h"
 #ifdef BARE_DEV
 #include "dev.h"
 
@@ -30,8 +29,8 @@ static bare_response *asset(bare_request *r)
     if (matching(path, "/offline"))
         name = "offline.html";
     /* Revalidated by content ETag: a 304 costs one round trip instead of the whole file. */
-    for (size_t i = 0; i < chat_asset_count; i++)
-        if (!strcmp(name, chat_assets[i].name)) return bare_asset_reply(r, &chat_assets[i].asset, false);
+    for (size_t i = 0; i < app_asset_count; i++)
+        if (!strcmp(name, app_assets[i].name)) return bare_asset_reply(r, &app_assets[i].asset, false);
     return problem(r, 404, "Asset unavailable.");
 }
 

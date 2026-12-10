@@ -15,3 +15,7 @@ __pycache__/
 /www/dist/
 /www/node_modules/
 /www/.wrangler/
+
+/backend/build/
+/backend/*.db*
+/backend/objects/
