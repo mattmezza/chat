@@ -61,6 +61,30 @@ static void untrusted_text(void)
     }
 }
 
+/* Message text, link previews and names reach markup only escaped, and script URLs never become links. */
+static void escaped_markup(void)
+{
+    Buffer b = {0};
+    message_markup(&b, "<img src=x onerror=alert(1)> [x](javascript:alert(1)) `<b>`", &(Context){0}, false);
+    assert(b.data && !strstr(b.data, "<img") && !strstr(b.data, "<b>") && !strstr(b.data, "href=\"javascript:") &&
+           strstr(b.data, "&lt;img src=x onerror=alert(1)&gt;") && strstr(b.data, "<code>&lt;b&gt;</code>"));
+    clear(&b);
+    Json *cards = json_tokener_parse("[{\"url\":\"javascript:alert(1)\",\"host\":\"<h>\",\"title\":\"<t>\","
+                                     "\"description\":\"\\\"><script>\"}]");
+    render_link_cards(&b, cards);
+    assert(b.data && strstr(b.data, "href=\"about:invalid\"") && strstr(b.data, "&lt;h&gt;") && strstr(b.data, "&lt;t&gt;") &&
+           strstr(b.data, "&quot;&gt;&lt;script&gt;") && !strstr(b.data, "<script"));
+    clear(&b);
+    json_object_put(cards);
+    Json *person = json_tokener_parse("{\"name\":\"O'Neil <b>\",\"initials\":\"<i\",\"color\":\"x\\\" onclick=\\\"\"}");
+    view_avatar(&b, person, NULL);
+    view_person_name(&b, person, false, false);
+    assert(b.data && strstr(b.data, "title=\"O&#39;Neil &lt;b&gt;\"") && strstr(b.data, "&lt;i</span>") &&
+           !strstr(b.data, "onclick") && !strstr(b.data, "<b>"));
+    clear(&b);
+    json_object_put(person);
+}
+
 static bool contains(bare_str body, const char *needle)
 {
     return body.data && memmem(body.data, body.len, needle, strlen(needle)) != NULL;
@@ -122,6 +146,7 @@ int main(void)
 {
     alarm(60); /* A parser that stops advancing fails the run instead of hanging it. */
     untrusted_text();
+    escaped_markup();
     Json *unicode = read_json(BARE_STR("{\"status\":\"réunion ✍️ 🎧\"}"));
     assert(unicode && !strcmp(str(unicode, "status"), "réunion ✍️ 🎧"));
     json_object_put(unicode);
