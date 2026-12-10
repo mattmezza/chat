@@ -663,6 +663,7 @@ workflows: try {
     assert.equal(await badge.getAttribute('aria-pressed'),'true');
     await row.hover();
     await row.getByRole('button',{name:'More message actions',exact:true}).click();
+    assert.equal(await row.locator('.message-menu > button').last().getAttribute('data-action'),'delete');
     await row.getByRole('button',{name:'Add reaction',exact:true}).click();
     const reaction=owner.getByRole('dialog',{name:'Add reaction'});
     await reaction.getByRole('button',{name:'Recent',exact:true}).waitFor(timeout);
@@ -974,17 +975,34 @@ with sqlite3.connect(sys.argv[1]) as db:
     const thirdInvite=await json(owner,endpoint+'/invite',{email:'third@example.test',role:'member'});
     await register(third,'Browser Third','third@example.test',thirdInvite.url);
     const conversation=owner.locator('#conversation');
-    const recipient=owner.getByRole('searchbox',{name:'Find a teammate'});
+    const recipient=owner.getByRole('combobox',{name:/Find a teammate/});
+    const suggestions=conversation.getByRole('listbox',{name:'Teammates'});
     const chooseRecipient=async name=>{
         await recipient.fill(name);
-        await owner.locator('[data-pick]').getByText(name,{exact:true}).click();
+        await suggestions.getByRole('option',{name:new RegExp(name)}).click();
     };
     await openRole(owner,'DMs').click();
     await conversation.getByRole('heading',{name:'New direct message'}).waitFor(timeout);
     assert.equal(await owner.locator('#dialog').evaluate(dialog=>dialog.open),false);
     assert.equal(await owner.locator('#panel-page').isVisible(),false);
     assert.equal(new URL(owner.url()).pathname.split('/').at(-1),'dm');
-    await chooseRecipient('Browser Member');
+    await suggestions.getByRole('option',{name:/Browser Member/}).waitFor(timeout);
+    assert.ok(await conversation.locator('.recipient-results').evaluate(el=>parseFloat(getComputedStyle(el).borderTopLeftRadius)>0));
+    await recipient.press('Escape');
+    assert.equal(await recipient.getAttribute('aria-expanded'),'false');
+    assert.equal(await recipient.evaluate(el=>document.activeElement===el && getComputedStyle(el).outlineStyle==='none'),true);
+    await recipient.fill('Browser Member');
+    const memberOption=suggestions.getByRole('option',{name:/Browser Member/});
+    await memberOption.waitFor(timeout);
+    await recipient.press('ArrowDown');
+    assert.equal(await memberOption.getAttribute('aria-selected'),'true');
+    assert.equal(await recipient.getAttribute('aria-activedescendant'),await memberOption.getAttribute('id'));
+    await recipient.press('Enter');
+    await openRole(owner,'Remove Browser Member').waitFor(timeout);
+    await recipient.click();
+    await suggestions.getByRole('option',{name:/Browser Third/}).waitFor(timeout);
+    assert.equal(await memberOption.count(),0);
+    await recipient.press('Escape');
     await message(owner,'One-to-one history survives closing');
     await writeEditor(editor(owner),'Draft for one recipient');
     const existingCount=(await json(owner,`/w/${ws}/state`)).channels.length;
@@ -1094,6 +1112,16 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobile.locator('#mobile-sidebar').tap();
     await mobile.locator('#workspace-sidebar').waitFor({state:'hidden',...timeout});
     if (process.env.CHAT_SCREENSHOTS) await mobile.screenshot({path:'build/chat-mobile-dm.png'});
+    await mobile.locator('#mobile-sidebar').tap();
+    await openRole(mobile,'New message').tap();
+    const mobileRecipient=mobile.getByRole('combobox',{name:/Find a teammate/});
+    const mobileOption=mobile.getByRole('option',{name:/Browser Third/});
+    await mobileOption.waitFor(timeout);
+    assert.ok(await mobileOption.evaluate(el=>el.getBoundingClientRect().height>=44));
+    await mobileOption.tap();
+    await openRole(mobile,'Remove Browser Third').waitFor(timeout);
+    assert.equal(await mobileRecipient.getAttribute('aria-expanded'),'false');
+    await openRole(mobile,'Cancel').tap();
     const convert=owner.getByRole('button',{name:'Convert to private channel',exact:true});
     if (!await convert.isVisible()) await openRole(owner,'Browser Member, Browser Third').click();
     await convert.click();
@@ -1252,6 +1280,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.keyboard.press('Escape');
     await recent.waitFor({state:'hidden'});
     assert.equal(await openRole(owner,'Recent chats').evaluate(el=>document.activeElement===el),true);
+    assert.ok(await openRole(owner,'Recent chats').evaluate(el=>parseFloat(getComputedStyle(el).outlineWidth)<=1));
     await owner.keyboard.press('Enter');
     await recent.waitFor(timeout);
     await owner.mouse.click(16,100);
@@ -1275,6 +1304,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.ok(await editor(mobile).evaluate(el=>parseFloat(getComputedStyle(el).fontSize))>=16);
     assert.equal(await editor(mobile).getAttribute('autocorrect'),'on');
     assert.equal(await editor(mobile).getAttribute('enterkeyhint'),'enter');
+    assert.ok(await mobile.locator('#composer').evaluate(el=>innerHeight-el.getBoundingClientRect().bottom>=12));
     await writeEditor(editor(mobile),'First line');
     await editor(mobile).press('Enter');
     await mobile.keyboard.insertText('Second line');
@@ -1303,6 +1333,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobileMore.click();
     assert.equal(await mobileMenu.getByRole('button',{name:'Reply in thread',exact:true}).count(),1);
     assert.equal(await mobileMenu.locator('.quick-reactions button').count(),3);
+    assert.equal(await mobileMenu.locator(':scope > button').last().getAttribute('data-action'),'delete');
     await mobileMore.click();
     await mobileMenu.waitFor({state:'hidden',...timeout});
     await mobileMore.click();
@@ -1314,6 +1345,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal((await mobile.locator('#drawer').boundingBox()).width,390);
     assert.equal(await editor(mobile).isVisible(),false);
     assert.equal(await mobile.locator('#thread-form .cm-content').getAttribute('aria-label'),'Reply in #general');
+    assert.ok(await mobile.locator('#thread-form').evaluate(el=>innerHeight-el.getBoundingClientRect().bottom>=16));
     await backThread.click();
     await mobile.waitForURL(url=>!url.searchParams.has('t'));
     await editor(mobile).waitFor(timeout);
@@ -1413,7 +1445,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await members.getByRole('button',{name:'Close',exact:true}).click();
 
     await openRole(owner,'DMs').click();
-    await owner.getByRole('searchbox',{name:'Find a teammate'}).waitFor(timeout);
+    await recipient.waitFor(timeout);
     if (process.env.CHAT_SCREENSHOTS) await owner.screenshot({path:'build/chat-dm-v030.png'});
     await openRole(owner,'Cancel').click();
     await editor(owner).waitFor(timeout);

@@ -1705,7 +1705,7 @@ function fitComposerViewport() {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
       const visible = viewport.height, width = viewport.width;
-      const editing = document.activeElement?.closest(".composer-input");
+      const editing = document.activeElement?.closest(".composer-input, #dm-recipient-search");
       if (Math.abs(width - previousWidth) > 30) fullHeight = visible;
       previousWidth = width;
       if (!editing) fullHeight = visible;

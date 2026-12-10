@@ -40,11 +40,8 @@
         {#if page.can_post}{@render item('quote', 'quote', 'Quote message')}{/if}
       {/if}
       {@render item('save', 'bookmark', message.saved ? 'Remove from saved' : 'Save message', Boolean(message.saved))}
-      {#if !call && page.joined}
-        {#if page.can_post && own && message.edit_deadline > Date.now() / 1000}
-          {@render item('edit', 'edit', 'Edit message')}
-        {/if}
-        {#if own || page.manage}{@render item('delete', 'trash', 'Delete message')}{/if}
+      {#if !call && page.joined && page.can_post && own && message.edit_deadline > Date.now() / 1000}
+        {@render item('edit', 'edit', 'Edit message')}
       {/if}
       {#if page.joined && message.pinnable}
         {@render item(message.pinned ? 'unpin' : 'pin', 'pin', pinLabel, Boolean(message.pinned))}
@@ -55,6 +52,9 @@
     {/if}
     {#if root && page.admin && message.pinnable}
       {@render item(message.thread_locked ? 'unlock' : 'lock', 'lock', message.thread_locked ? 'Unlock thread' : 'Lock thread')}
+    {/if}
+    {#if !deleted && !call && page.joined && (own || page.manage)}
+      {@render item('delete', 'trash', 'Delete message')}
     {/if}
   </div>
 {/if}

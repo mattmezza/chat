@@ -189,11 +189,11 @@
             <div id="channel-resources"></div>
             <div id="call-banner" class="call-banner" hidden={!channel?.joined || !channel?.room}><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button data-do="join-call">Join call</button></div>
             <div class="timeline-window">
-                <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
+                <div class="chat-scroll" id="chat-scroll" tabindex="0" aria-label="Conversation messages"><div id="timeline" aria-live="polite"></div></div>
                 {#if $ui.timelineLoading}<div class="timeline-loading"><Loading label="Loading messages…" /></div>{/if}
                 {#if compose?.pending}<div class="timeline-loading"><Loading label="Looking up conversation…" /></div>
                 {:else if compose?.error}<p class="dm-empty" role="alert">{compose.error}</p>
-                {:else if compose && !channel}<p class="dm-empty" role="status">{compose.ready ? 'This will start a new conversation.' : 'Choose a recipient to write a message.'}</p>{/if}
+                {:else if compose && !channel}<p class="dm-empty" class:dm-empty-ready={compose.ready} role="status">{compose.ready ? 'This will start a new conversation.' : 'Choose a recipient to write a message.'}</p>{/if}
                 <button class="secondary timeline-latest" type="button" id="timeline-latest" data-do="latest" hidden={!$ui.anchored}>Jump to newest <i class="icon i-arrow-down" aria-hidden="true"></i></button>
             </div>
             <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>

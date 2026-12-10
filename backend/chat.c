@@ -752,19 +752,17 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
     bare_html_format(b,"</button></div><div class=\"message-menu\" popover=\"manual\" role=\"group\" aria-label=\"More message actions\">");
     static const char *const actions[][3] = {
         {"react", "smile", "Add reaction"},   {"quote", "quote", "Quote message"},
-        {"save", "bookmark", "Save message"}, {"edit", "edit", "Edit message"},
-        {"delete", "trash", "Delete message"}};
+        {"save", "bookmark", "Save message"}, {"edit", "edit", "Edit message"}};
     Id author = val(m, "user_id");
     Id deadline=val(m,"edit_deadline");
     for (size_t i = 0; !deleted && i < sizeof(actions) / sizeof(*actions); i++) {
         if ((!joined && i != 2) || (i >= 3 && call_summary) ||
             ((i == 1 || i == 3) && !can_post) ||
-            (i == 3 && (author != c->actor->id || deadline<=time(NULL))) ||
-            (i == 4 && author != c->actor->id && !manage))
+            (i == 3 && (author != c->actor->id || deadline<=time(NULL))))
             continue;
         bool saved = i == 2 && val(m, "saved");
         bare_html_format(b, "<button type=\"button\" class=\"%s\" data-action=\"%s\"",
-            saved ? "marked" : i == 4 ? "message-delete" : "", actions[i][0]);
+            saved ? "marked" : "", actions[i][0]);
         if (i==3) bare_html_format(b," data-edit-deadline=\"%lld\"",deadline);
         bare_html_format(b,">");
         icon(b, actions[i][1]);
@@ -791,6 +789,11 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
         bare_html_format(b,"<button type=\"button\" data-action=\"%s\">",locked ? "unlock" : "lock");
         icon(b,"lock");
         bare_html_format(b,"<span>%s</span></button>",locked ? "Unlock thread" : "Lock thread");
+    }
+    if (!deleted && joined && !call_summary && (author == c->actor->id || manage)) {
+        bare_html_format(b,"<button type=\"button\" class=\"message-delete\" data-action=\"delete\">");
+        icon(b,"trash");
+        bare_html_format(b,"<span>Delete message</span></button>");
     }
     bare_html_format(b,"</div>");
 }
