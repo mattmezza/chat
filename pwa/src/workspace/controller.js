@@ -5,7 +5,7 @@ import { readLocation, returnLocation, screenLocation } from "../navigation.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, setMarkupPlaceholder, syncMarkup,
-} from "/assets/chat/markup.js?v=16";
+} from "/assets/chat/markup.js";
 import { dismissReadNotifications, observeActivity } from "./read-activity.js";
 import { createReactions } from "./reactions.js";
 import { canPost } from "./presentation.js";
@@ -1777,7 +1777,7 @@ async function recordMessage(mode, form) {
 let meeting;
 async function runMeeting(action, value) {
   const version = selectedGeneration;
-  meeting ??= import("/assets/chat/meeting.js?v=8").then(({ createMeeting }) =>
+  meeting ??= import("/assets/chat/meeting.js").then(({ createMeeting }) =>
     createMeeting({ api, path, upload, toast, updateMini, getState: () => state, refresh: refreshState,
       fragment: timelineFragment, prepareTimeline, nonce, renderOutbox, clearOutbox, bindReplyComposer, loadingPlaceholder, watchTyping,
       openThread: async (ws, channel, thread) => {

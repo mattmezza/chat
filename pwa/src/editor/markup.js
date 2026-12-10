@@ -18,7 +18,7 @@ const quotePrefix = /^( {0,3})>[ \t]?/;
 const syntaxReady = StateEffect.define();
 let syntax, loadingSyntax;
 function loadSyntax() {
-  return loadingSyntax ||= import("/assets/chat/code-highlight.js?v=13").then(module => syntax = module);
+  return loadingSyntax ||= import("/assets/chat/code-highlight.js").then(module => syntax = module);
 }
 
 export function highlightBlocks(root) {

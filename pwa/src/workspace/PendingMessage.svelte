@@ -1,5 +1,5 @@
 <script>
-  import { previewMessageMarkup } from "/assets/chat/markup.js?v=16";
+  import { previewMessageMarkup } from "/assets/chat/markup.js";
   import Avatar from "./Avatar.svelte";
   import { displayName } from "./presentation.js";
 

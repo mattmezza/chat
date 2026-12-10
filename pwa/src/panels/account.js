@@ -1,6 +1,6 @@
 import { flushSync, mount, unmount } from "svelte";
 import Suggestions from "./Suggestions.svelte";
-import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js?v=16";
+import { mapOutsideCode, markupInCode, markupInput, markupSelection, replaceMarkup } from "/assets/chat/markup.js";
 
 const dateField = (date) => {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
