@@ -461,6 +461,9 @@ bool context_write(Context *c)
 /* Commits the context's work now. c->db then reads a fresh snapshot, so code after the commit keeps working. */
 bool context_commit(Context *c)
 {
+    if (c->db && c->workspace && c->role && !admin(c))
+        run_sql(c->db,"UPDATE members SET seen=unixepoch() WHERE workspace_id=?1 AND user_id=?2 AND seen<unixepoch()-60 "
+            "AND EXISTS(SELECT 1 FROM workspaces WHERE id=?1 AND inactive_member_days>0)","ii",c->workspace,c->actor->id);
     bool committed = request_commit(c->req);
     c->db = request_db(c->req, false);
     return committed;

@@ -67,7 +67,8 @@
   </DataBox>
   <DataBox title="Workspace signup">
     {#snippet actions()}<button type="button" class="secondary" data-setting="signup-policy" onclick={() => action("signup-policy")}>Edit signup rules</button>{/snippet}
-    <p class="form-caption">{data.signup_enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation."}</p>
+    <p class="form-caption">{config.signup_mode === "public" ? "Anyone with the signup link can join after confirming their email."
+      : data.signup_enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation."}</p>
     {#if data.signup_enabled}<button type="button" class="secondary" data-setting="signup-link" data-url={'/login?join=' + key}
       onclick={() => action("signup-link", '/login?join=' + key)}>Copy signup link</button>{/if}
   </DataBox>
@@ -106,6 +107,14 @@
       <label>Retain messages for this many days<input name="days" value={config.retention} type="number" required min="0" max="36500"/></label>
       <p>Use 0 to keep history indefinitely. Applying a shorter period removes expired messages and files.</p>
       <button type="submit" class="primary" disabled={saving}>Save retention</button>
+    </form>
+  </DataBox>
+  <DataBox title="Inactive members">
+    <form id="inactive-members" class="form-stack" onsubmit={(event) => submit(event, "inactive-members")}>
+      <label>Remove access after this many days of inactivity<input name="days" value={config.inactive_member_days}
+        type="number" required min="0" max="36500" aria-describedby="inactive-members-note"/></label>
+      <p id="inactive-members-note">Use 0 to turn off automatic removal. This applies to members and guests in this workspace. Owners, admins, and chat history are kept. Changing the period gives everyone the new period before removal can start.</p>
+      <button type="submit" class="primary" disabled={saving}>Save inactivity period</button>
     </form>
   </DataBox>
   <DataBox title="Move workspace content">

@@ -123,8 +123,11 @@ def run(temp):
             assert mail["To"] == "member@example.test"
             assert mail["Subject"] == "Your Super Simple Chat activity digest"
             assert mail.get_content_type() == "multipart/alternative"
-            assert "Hi Tess" in mail.get_body(preferencelist=("plain",)).get_content()
-            assert base+f"/app/{root['workspaces'][0]['url_key']}/activity" in mail.get_body(preferencelist=("html",)).get_content()
+            plain = mail.get_body(preferencelist=("plain",)).get_content()
+            html = mail.get_body(preferencelist=("html",)).get_content()
+            activity = base+f"/app/{root['workspaces'][0]['url_key']}/activity"
+            assert "Hi Tess" in plain and "Open Super Simple Chat" in plain and activity in plain
+            assert f'href="{activity}"' in html and ">Open Super Simple Chat</a>" in html
             print("Configured upload limit, Web Push registration and TLS multipart digest passed")
         finally:
             proc.terminate()

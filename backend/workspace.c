@@ -173,6 +173,38 @@ static bool retire_group_dms(Context *c, Id user)
                    "ii", c->workspace, user);
 }
 
+static bool remove_workspace_member(Context *c, Id user)
+{
+    return retire_group_dms(c,user) &&
+        run_sql(c->db,"DELETE FROM channel_members WHERE user_id=? AND channel_id IN "
+            "(SELECT id FROM channels WHERE workspace_id=?)","ii",user,c->workspace) &&
+        run_sql(c->db,"DELETE FROM group_members WHERE user_id=? AND group_id IN "
+            "(SELECT id FROM user_groups WHERE workspace_id=?)","ii",user,c->workspace) &&
+        run_sql(c->db,"DELETE FROM members WHERE workspace_id=? AND user_id=?","ii",c->workspace,user) &&
+        sqlite3_changes(c->db)>0;
+}
+
+void remove_inactive_members(const app_state *app)
+{
+    bare_tx *tx;
+    sqlite3 *db=db_begin(app,true,&tx);
+    if (!db) return;
+    Json *expired=rows(db,"SELECT w.id workspace_id,m.user_id FROM workspaces w JOIN members m ON m.workspace_id=w.id "
+        "WHERE w.inactive_member_days>0 AND w.inactive_member_since<=unixepoch()-w.inactive_member_days*86400 "
+        "AND m.role IN ('member','guest') AND m.seen<=unixepoch()-w.inactive_member_days*86400 LIMIT 50", "");
+    bool success=expired!=NULL;
+    for (size_t i=0; success && i<json_object_array_length(expired); i++) {
+        Json *row=json_object_array_get_idx(expired,i);
+        Context c={.db=db,.workspace=val(row,"workspace_id")};
+        Id user=val(row,"user_id");
+        success=remove_workspace_member(&c,user) && run_sql(db,
+            "INSERT INTO audit(workspace_id,action,detail) VALUES(?,'member.inactive_removed','Reference '||?)",
+            "ii",c.workspace,user);
+    }
+    json_object_put(expired);
+    db_end(tx,success);
+}
+
 bare_response *workspace_action(bare_request *r)
 {
     const char *action = param(r, "action");
@@ -302,16 +334,7 @@ bare_response *workspace_action(bare_request *r)
                                       "(SELECT id FROM channels WHERE workspace_id=?)",
                                       "ii", user, ws);
             } else if (!strcmp(action, "remove")) {
-                success = retire_group_dms(&c, user) &&
-                    run_sql(c.db,
-                            "DELETE FROM channel_members WHERE user_id=? AND channel_id IN (SELECT id FROM "
-                            "channels WHERE workspace_id=?)",
-                            "ii", user, ws) &&
-                    run_sql(c.db,
-                            "DELETE FROM group_members WHERE user_id=? AND group_id IN (SELECT id FROM "
-                            "user_groups WHERE workspace_id=?)",
-                            "ii", user, ws) &&
-                    run_sql(c.db, "DELETE FROM members WHERE workspace_id=? AND user_id=?", "ii", ws, user);
+                success=remove_workspace_member(&c,user);
             }
         }
     } else if (choice(action, "group", "group-delete") || choice(action, "group-member", "group-channel")) {
@@ -353,6 +376,12 @@ bare_response *workspace_action(bare_request *r)
         denied=!admin(&c);
         if (!denied && p.has_minutes && minutes>=0 && minutes<=2147483647)
             success=run_sql(c.db,"UPDATE workspaces SET message_edit_minutes=? WHERE id=?","ii",minutes,ws);
+    } else if (!strcmp(action,"inactive-members")) {
+        denied=!admin(&c);
+        if (!denied && p.has_days)
+            success=run_sql(c.db,"UPDATE workspaces SET inactive_member_days=?1, inactive_member_since=CASE "
+                "WHEN ?1=0 THEN 0 WHEN inactive_member_days<>?1 THEN unixepoch() ELSE inactive_member_since END "
+                "WHERE id=?2","ii",(Id)p.days,ws);
     } else if (!strcmp(action, "retention")) {
         Id days = p.days;
         denied = !admin(&c);
@@ -431,7 +460,7 @@ bare_response *workspace_action(bare_request *r)
             snprintf(detail, sizeof(detail), "%s", name);
         if (!strcmp(action, "invite"))
             snprintf(detail, sizeof(detail), "Invitation for %s", request_string(r, p.email));
-        else if (!strcmp(action, "retention"))
+        else if (choice(action,"retention","inactive-members"))
             snprintf(detail, sizeof(detail), "%lld days", (Id)p.days);
         else if (!strcmp(action,"edit-window"))
             snprintf(detail,sizeof(detail),"%lld minutes",(Id)p.minutes);
@@ -767,7 +796,9 @@ bare_response *insights(bare_request *r)
                  "iii",ws,before ? before : (Id)9223372036854775807LL,(Id)prefers_display_names(&c)));
     } else if (!strcmp(view, "settings") && permitted) {
         add(out, "workspace", rows(c.db,
-            "SELECT id,name,color,retention,icon_version,message_edit_minutes FROM workspaces WHERE id=?", "i", ws));
+            "SELECT w.id,w.name,w.color,w.retention,w.icon_version,w.message_edit_minutes,w.inactive_member_days,"
+            "coalesce(s.mode,'invite') signup_mode FROM workspaces w LEFT JOIN signup_rules s ON s.workspace_id=w.id "
+            "WHERE w.id=?", "i", ws));
 #ifdef APP_HTML
         if (!fragment || !strcmp(query(r, "tab"), "apps"))
 #endif

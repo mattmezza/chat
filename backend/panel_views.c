@@ -599,8 +599,10 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
         box(b, "Workspace signup");
         view_button(b, "data-setting", "signup-policy", "secondary", NULL, "Edit signup rules");
         box_body(b);
-        Id enabled=number(c->db,"SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode<>'invite'","i",c->workspace);
-        caption(b,enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation.");
+        const char *mode=str(config,"signup_mode");
+        bool enabled=*mode && strcmp(mode,"invite");
+        caption(b,!strcmp(mode,"public") ? "Anyone with the signup link can join after confirming their email." :
+            enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation.");
         if (enabled)
             bare_html_format(b,"<button type=\"button\" class=\"secondary\" data-setting=\"signup-link\" data-url=\"/login?join=%s\">Copy signup link</button>",
                 c->workspace_key);
@@ -654,6 +656,17 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
         field(b, "days", "Retain messages for this many days", days, "type=\"number\" required min=\"0\" max=\"36500\"");
         bare_html_format(b, "<p>Use 0 to keep history indefinitely. Applying a shorter period removes expired messages and files.</p>");
         form_save(b, "Save retention");
+        box_end(b);
+        box(b,"Inactive members");
+        box_body(b);
+        bare_html_format(b,"<form id=\"inactive-members\" class=\"form-stack\">");
+        snprintf(days,sizeof(days),"%lld",val(config,"inactive_member_days"));
+        field(b,"days","Remove access after this many days of inactivity",days,
+            "type=\"number\" required min=\"0\" max=\"36500\" aria-describedby=\"inactive-members-note\"");
+        bare_html_format(b,"<p id=\"inactive-members-note\">Use 0 to turn off automatic removal. This applies to members and "
+            "guests in this workspace. Owners, admins, and chat history are kept. Changing the period gives everyone the "
+            "new period before removal can start.</p>");
+        form_save(b,"Save inactivity period");
         box_end(b);
         box(b, "Move workspace content");
         box_body(b);
@@ -1073,13 +1086,14 @@ static void signup_policy_dialog(Buffer *b, Context *c)
     Json *settings=rows(c->db,"SELECT mode,domain FROM signup_rules WHERE workspace_id=?","i",c->workspace);
     Json *setting=view_row(settings,0);
     const char *mode=str(setting,"mode");
-    bool domain=!strcmp(mode,"domain"), list=!strcmp(mode,"list");
+    bool domain=!strcmp(mode,"domain"), list=!strcmp(mode,"list"), public_signup=!strcmp(mode,"public");
     dialog_form(b,"Workspace signup");
     caption(b,"Eligible addresses confirm their email and join as members.");
     bare_html_format(b,"<label>Who can sign up<select name=\"mode\" data-focus>");
-    view_option(b,"invite","Invitation only",!domain && !list);
+    view_option(b,"invite","Invitation only",!domain && !list && !public_signup);
     view_option(b,"domain","People with a matching email domain",domain);
     view_option(b,"list","Specific email addresses",list);
+    view_option(b,"public","Anyone with the signup link",public_signup);
     bare_html_format(b,"</select></label><div data-signup-fields=\"domain\"%s>",domain ? "" : " hidden");
     field(b,"domain","Email domain",str(setting,"domain"),"placeholder=\"@example.com\" maxlength=\"254\" autocomplete=\"off\"");
     bare_html_format(b,"</div><div data-signup-fields=\"list\"%s><label>Approved email addresses"

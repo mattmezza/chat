@@ -4,6 +4,8 @@ Workspaces are invitation-only by default. In **Workspace settings → Permissio
 
 Under **Workspace signup → Edit signup rules**, allow an exact email domain such as `@example.com` or enter an approved address per line. Share **Copy signup link** with the people you want to onboard. Signup sends a 60-minute confirmation link, checks the current rule again when the recipient uses it and adds them as a member. An exact domain only includes addresses at that domain. A Google or OIDC identity that the broker has verified can also join through the workspace signup link. Verified Gmail sign-in recognizes dots and plus tags that map to the same Gmail inbox when checking invitation and approved email addresses.
 
+For a public community, choose **Anyone with the signup link**. Each applicant opens a confirmation link sent via SMTP before creating an account or signing in to join. The same email confirmation is required for Google and OIDC sign-in in this mode. Changing the rule to **Invitation only** closes public signup, including outstanding confirmation links. Existing members keep their access. An expired membership can sign up again while the public rule is active.
+
 Use the authenticated sender address in `SSC_MAIL_FROM` and set `BARE_ORIGIN` to the public HTTPS address. Confirm it receives an invitation at an external mailbox before sharing a signup link. See the [SMTP settings](#notifications) below.
 
 ### Password resets

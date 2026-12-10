@@ -64,7 +64,7 @@
     <p class="form-caption">Eligible addresses confirm their email and join as members.</p>
     <label>Who can sign up<select name="mode" data-focus bind:value={mode}>
       <option value="invite">Invitation only</option><option value="domain">People with a matching email domain</option>
-      <option value="list">Specific email addresses</option>
+      <option value="list">Specific email addresses</option><option value="public">Anyone with the signup link</option>
     </select></label>
     <div data-signup-fields="domain" hidden={mode !== "domain"}><label>Email domain<input name="domain" value={record.domain || ""}
       placeholder="@example.com" maxlength="254" autocomplete="off"/></label></div>

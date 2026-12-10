@@ -184,6 +184,38 @@ static void legacy_attachment(const app_state *state)
     free(data);
 }
 
+static void inactive_members(const app_state *state)
+{
+    sqlite3 *db=chat_db(state);
+    assert(db && sqlite3_exec(db,
+        "UPDATE members SET seen=0 WHERE workspace_id=1 AND user_id IN (1,2,3,4);"
+        "UPDATE members SET role='admin' WHERE workspace_id=1 AND user_id=3;"
+        "UPDATE members SET role='guest' WHERE workspace_id=1 AND user_id=4;"
+        "INSERT INTO members(workspace_id,user_id,role) VALUES(2,2,'member');"
+        "INSERT INTO channel_members(channel_id,user_id,manager) VALUES(90,2,0);"
+        "INSERT INTO user_groups VALUES(2,2,'elsewhere');"
+        "INSERT INTO group_members VALUES(2,2);",NULL,NULL,NULL)==SQLITE_OK);
+    remove_inactive_members(state);
+    assert(number(db,"SELECT count(*) FROM members WHERE workspace_id=1", "")==6);
+    assert(run_sql(db,"UPDATE workspaces SET inactive_member_days=1,inactive_member_since=unixepoch() WHERE id=1",""));
+    remove_inactive_members(state);
+    assert(number(db,"SELECT count(*) FROM members WHERE workspace_id=1", "")==6);
+
+    assert(run_sql(db,"UPDATE workspaces SET inactive_member_since=unixepoch()-90000 WHERE id=1",""));
+    remove_inactive_members(state);
+    remove_inactive_members(state);
+    assert(number(db,"SELECT count(*) FROM members WHERE workspace_id=1 AND user_id IN (1,3,5,6)", "")==4);
+    assert(number(db,"SELECT count(*) FROM members WHERE workspace_id=1 AND user_id IN (2,4)", "")==0);
+    assert(number(db,"SELECT count(*) FROM channel_members WHERE channel_id=1 AND user_id=2", "")==0);
+    assert(number(db,"SELECT count(*) FROM group_members WHERE group_id=1 AND user_id IN (2,4)", "")==0);
+    assert(number(db,"SELECT count(*) FROM members WHERE workspace_id=2 AND user_id=2", "")==1);
+    assert(number(db,"SELECT count(*) FROM channel_members WHERE channel_id=90 AND user_id=2", "")==1);
+    assert(number(db,"SELECT count(*) FROM group_members WHERE group_id=2 AND user_id=2", "")==1);
+    assert(number(db,"SELECT count(*) FROM messages WHERE id=1 AND user_id=2", "")==1);
+    assert(number(db,"SELECT count(*) FROM audit WHERE workspace_id=1 AND action='member.inactive_removed'", "")==2);
+    chat_close(db);
+}
+
 int main(void)
 {
     alarm(60); /* A parser that stops advancing fails the run instead of hanging it. */
@@ -264,6 +296,7 @@ int main(void)
     bare_test_response_destroy(&out);
 #endif
     live_scope(&state);
+    inactive_members(&state);
     assert(bare_db_close(state.db) == BARE_OK);
     unlink(path);
     return 0;

@@ -373,7 +373,7 @@ export function createPanels(ui) {
         await settings("people");
         toast("Signup rules saved.");
       }),
-      "signup-link": (url) => secret("Workspace signup", "Share this link with people covered by your signup rules.",
+      "signup-link": (url) => secret("Workspace signup", "Share this link to let people sign up for this workspace.",
         "Signup link", new URL(url, location.href).href),
       integration: () => dialogView("integration", {}, async fields => {
         const kind = fields.get("kind");
@@ -408,6 +408,11 @@ export function createPanels(ui) {
           toast("Retention updated.");
           await settings("data");
         });
+      },
+      "inactive-members": async fields => {
+        await save("inactive-members", { days: Number(fields.get("days")) });
+        await settings("data");
+        toast("Inactivity period saved.");
       },
       icon: async file => {
         await api(base + "/icon", file);

@@ -1,6 +1,7 @@
 """Exercise the workspace signup, invitations, and password reset with a TLS mail relay."""
 from email import policy
 from email.parser import BytesParser
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -148,8 +149,9 @@ def exercise(directory):
             resetter.call("/authenticate/login",{"email":"new@example.test","password":"chat-test-pwd"},code=401)
             resetter.call("/authenticate/login",{"email":"new@example.test","password":password})
             resetter.session()
+            public_community(owner,member,base,ws,smtp,denied_google)
             assert smtp.captured.empty()
-            print("Workspace signup rules, code verification, MIME invitations, trusted Google claims and password reset passed")
+            print("Workspace signup rules, public verification, MIME invitations, trusted Google claims and password reset passed")
         finally:
             proc.terminate()
             proc.wait(timeout=10)
@@ -165,7 +167,66 @@ def take_mail(smtp, address, subject):
     html = message.get_body(preferencelist=("html",)).get_content()
     plain = message.get_body(preferencelist=("plain",)).get_content()
     assert "Super Simple Chat" in html and "Super Simple Chat" in plain
+    app_url = re.search(r"Open Super Simple Chat\r?\n(http://127\.0\.0\.1:[0-9]+/)\r?\n",plain)[1]
+    assert f'href="{app_url}"' in html and ">Open Super Simple Chat</a>" in html
     return plain
+
+
+def public_community(owner, member, base, private_ws, smtp, broker):
+    community = owner.settings(private_ws,"workspace",{"name":"Community"})["id"]
+    workspace = next(row for row in owner.call("/state")["workspaces"] if row["id"] == community)
+    key = workspace["url_key"]
+    endpoint = f"/w/{community}"
+    assert owner.call(endpoint+"/insights/settings")["workspace"][0]["inactive_member_days"] == 0
+    owner.settings(community,"signup-policy",{"mode":"public"})
+    owner.settings(community,"inactive-members",{"days":30})
+    assert b"Save inactivity period" in owner.call(endpoint+"/insights/settings?fragment=1&tab=data")
+    settings = owner.call(endpoint+"/insights/settings?data=1")["workspace"][0]
+    assert settings["signup_mode"] == "public" and settings["inactive_member_days"] == 30
+    owner.settings(community,"inactive-members",{},code=422)
+    owner.settings(community,"inactive-members",{"days":-1},code=422)
+
+    newcomer = Client(base)
+    page = newcomer.call(f"/login?join={key}")
+    assert b"Send confirmation link" in page and b"Continue with Google" not in page
+    email = "visitor@public.test"
+    fields = {"name":"New community member","email":email,"password":"chat-test-pwd"}
+    newcomer.call("/authenticate/register",fields,code=422)
+    newcomer.call("/authenticate/request-join",{"email":email,"join":key})
+    mail = take_mail(smtp,email,"Confirm your email for Community")
+    verify = re.search(r"/login\?verify=([a-f0-9]{64})",mail)[1]
+    assert newcomer.call("/authenticate/register",dict(fields,verify=verify)) == {"ok":True}
+    newcomer.session()
+    assert [(row["id"],row["role"]) for row in newcomer.call("/state")["workspaces"]] == [(community,"member")]
+    newcomer.call(f"/w/{private_ws}/state",code=403)
+    newcomer.settings(community,"inactive-members",{"days":0},code=403)
+    newcomer.settings(community,"signup-policy",{"mode":"invite"},code=403)
+
+    google = Client(base)
+    gmail = "publicvisitor@gmail.com"
+    claims = dict(broker,**{"X-Chat-SSO-Subject":"public-visitor","X-Chat-SSO-Email":gmail})
+    google.call(f"/auth/sso?join={key}",headers=claims,code=403)
+    google.call("/authenticate/request-join",{"email":gmail,"join":key})
+    mail = take_mail(smtp,gmail,"Confirm your email for Community")
+    verify = re.search(r"/login\?verify=([a-f0-9]{64})",mail)[1]
+    digest = sha256(verify.encode()).hexdigest()
+    link = f"/auth/sso?verify={digest}"
+    assert ("%3Fverify%3D"+digest).encode() in google.call(f"/login?verify={verify}")
+    Client(base).call(link,headers=claims,code=403)
+    google.call(link,headers=dict(claims,**{"X-Chat-SSO-Email":"different@gmail.com"}),code=403)
+    google.call(link,headers=dict(claims,**{"X-Chat-SSO-Email-Verified":"false"}),code=403)
+    google.call(link,headers=claims)
+    assert [(row["id"],row["role"]) for row in google.call("/state")["workspaces"]] == [(community,"member")]
+    google.call(link,headers=claims,code=403)
+
+    existing_email = "new@example.test"
+    member.call("/authenticate/request-join",{"email":existing_email,"join":key})
+    mail = take_mail(smtp,existing_email,"Confirm your email for Community")
+    verify = re.search(r"/login\?verify=([a-f0-9]{64})",mail)[1]
+    owner.settings(community,"signup-policy",{"mode":"invite"})
+    assert b"was revoked" in member.call(f"/login?verify={verify}")
+    owner.settings(community,"signup-policy",{"mode":"public"})
+    member.call("/authenticate/login",{"email":existing_email,"password":"another-test-password","verify":verify},code=401)
 
 
 if __name__ == "__main__":

@@ -29,14 +29,19 @@ static bool domain_name(const char *domain)
 
 bool signup_policy_save(Context *c, const char *mode, const char *domain, const char *list)
 {
-    bool by_domain = !strcmp(mode, "domain"), by_list = !strcmp(mode, "list");
+    bool by_domain = !strcmp(mode, "domain"), by_list = !strcmp(mode, "list"), open = !strcmp(mode, "public");
     if (*domain == '@') domain++;
-    if ((!by_domain && !by_list && strcmp(mode,"invite")) || (by_domain && !domain_name(domain)) ||
+    if ((!by_domain && !by_list && !open && strcmp(mode,"invite")) || (by_domain && !domain_name(domain)) ||
         (by_list && (strlen(list) > 120000 || !*list))) return false;
+    bool closing_public=!open && number(c->db,"SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode='public'",
+        "i",c->workspace);
     bool saved = run_sql(c->db, "INSERT INTO signup_rules(workspace_id,mode,domain) VALUES(?,?,lower(?)) "
         "ON CONFLICT(workspace_id) DO UPDATE SET mode=excluded.mode,domain=excluded.domain",
         "iss",c->workspace,mode,by_domain ? domain : "") &&
         run_sql(c->db, "DELETE FROM signup_emails WHERE workspace_id=?", "i", c->workspace);
+    if (saved && closing_public)
+        saved=run_sql(c->db,"DELETE FROM account_tokens WHERE kind='join' AND workspace_id=?","i",c->workspace) &&
+            run_sql(c->db,"DELETE FROM account_mail_requests WHERE kind='join' AND workspace_id=?","i",c->workspace);
     if (!saved || !by_list) return saved;
     char *addresses = strdup(list);
     if (!addresses) return false;
@@ -69,7 +74,9 @@ bool signup_allowed_identity(sqlite3 *db, Id workspace, const char *email, const
 
 bool signup_allowed(sqlite3 *db, Id workspace, const char *email)
 {
-    return signup_allowed_identity(db,workspace,email,"");
+    return (workspace && account_email(email) && number(db,
+        "SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode='public'","i",workspace)) ||
+        signup_allowed_identity(db,workspace,email,"");
 }
 
 bool account_mail_ready(const app_state *app)
@@ -105,7 +112,7 @@ static bool send_account_mail(const app_state *app, const char *to, const char *
         .subject=reset ? BARE_STR("Reset your Super Simple Chat password") :
             invited ? BARE_STR("{{inviter}} invited you to {{workspace}}") : BARE_STR("Confirm your email for {{workspace}}"),
         .text=BARE_STR("{{heading}}\n\n{{why}}\n\n{{action}}\n{{url}}\n\n{{expiry}}\n{{ignore}}\n\n"
-            "This email was sent to {{email}} by Super Simple Chat at {{origin}}.\n"),
+            "Open Super Simple Chat\n{{origin}}/\n\nThis email was sent to {{email}} by Super Simple Chat.\n"),
         .html=BARE_STR("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{{heading}}</title></head>"
             "<body style=\"margin:0;background:#f0f3f9;color:#1b2b47;font:16px/1.6 Arial,sans-serif\">"
@@ -118,7 +125,8 @@ static bool send_account_mail(const app_state *app, const char *to, const char *
             "style=\"border-radius:9px\"><a href=\"{{url}}\" style=\"display:inline-block;color:white;padding:11px 20px;"
             "text-decoration:none;font-weight:bold\">{{action}}</a></td></tr></table><p>{{expiry}} {{ignore}}</p>"
             "<p style=\"font-size:13px;border-top:1px solid #dfe6f3;padding-top:16px;color:#51627a\">"
-            "This email was sent to {{email}} by Super Simple Chat at {{origin}}.</p></td></tr></table></td></tr></table></body></html>")
+            "<a href=\"{{origin}}/\" style=\"color:{{accent}};font-weight:bold\">Open Super Simple Chat</a><br>"
+            "This email was sent to {{email}} by Super Simple Chat.</p></td></tr></table></td></tr></table></body></html>")
     };
     char explanation[400];
     if (invited) snprintf(explanation, sizeof(explanation), "%s invited you to join %s on Super Simple Chat.", inviter, workspace);

@@ -52,4 +52,8 @@ Uploads, downloads, and export staging use anonymous files on tmpfs. ZIP imports
 
 Open **Workspace settings → Permissions** to invite teammates or guests and review their roles. Use **People → User groups** to assign groups and set up automatic channel enrollment. Joining a private channel through a group gives the new member access to that channel’s history.
 
+For a community workspace, choose **Anyone with the signup link** under **Workspace signup → Edit signup rules**. New members confirm their address through the configured SMTP relay. Copy the signup link from the same panel. Workspaces start with invitation-only access. [Invitations and workspace signup](/docs/identity-notifications/#invitations-and-workspace-signup)
+
+Under **Workspace settings → Data management → Inactive members**, set the number of days of inactivity before a member or guest loses access to that workspace. A visit or successful write in the workspace counts as activity. Enabling cleanup or changing the period gives existing members the full period before removals begin. Set `0` to disable cleanup, which is the default. Owners and admins are exempt. Accounts, chat history, and memberships in other workspaces are preserved. Each removal appears in the workspace audit log.
+
 Set message retention from **Workspace settings → Data management**. Enter `0` to keep history indefinitely. A shorter period removes expired messages and schedules attachment cleanup. Back up and check your retention settings before reducing the period. Review administrative changes in **Workspace settings → Audit log**.

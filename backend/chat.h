@@ -201,6 +201,7 @@ bare_response *scheduled_edit_fields(bare_request *);
 bare_status webhook_job(void *, const bare_job *, const bare_worker_control *);
 void chat_storage_gc(void *, const bare_worker_control *);
 void chat_cleanup(void *, const bare_worker_control *);
+void remove_inactive_members(const app_state *);
 bare_status chat_authorize(bare_request *, bare_access);
 bare_response *chat_error(bare_request *, bare_status);
 bare_response *home(bare_request *);

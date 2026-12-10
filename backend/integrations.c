@@ -182,6 +182,7 @@ void chat_storage_gc(void *app, const bare_worker_control *control)
 void chat_cleanup(void *app, const bare_worker_control *control)
 {
     (void)control;
+    remove_inactive_members(app);
     bare_tx *tx;
     sqlite3 *db = db_begin(app, false, &tx);
     if (!db) return;
