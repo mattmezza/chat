@@ -129,11 +129,10 @@ try {
     assert.equal('sha256-' + createHash('sha256').update(script).digest('base64'), assets[path]);
     const staleBuild = (build[0] === '0' ? '1' : '0') + build.slice(1);
     assert.equal((await fetch(base + path.replace(build, staleBuild))).status, 404);
-    const tensorflow = `/assets/pwa/${build}/effects-tf.js`;
-    if (assets[tensorflow]) {
-        const model = await publicAsset(tensorflow, /immutable/);
-        assert.ok(model.length > 1024 * 1024);
-        assert.equal('sha256-' + createHash('sha256').update(model).digest('base64'), assets[tensorflow]);
+    for (const name of ['background-segmenter.mjs', 'tf.mjs', 'tfjs-backend-wasm-simd.wasm', 'model.json', 'group1-shard1of1.bin']) {
+        const url = `/assets/pwa/${build}/${name}`;
+        const bytes = await publicAsset(url, /immutable/);
+        assert.equal('sha256-' + createHash('sha256').update(bytes).digest('base64'), assets[url], name);
     }
     const privateResponse = await warm.request.get(base + workspaceApi + '/state');
     assert.match(privateResponse.headers()['cache-control'], /private.*no-store/);

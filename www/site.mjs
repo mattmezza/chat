@@ -2,7 +2,7 @@ export const origin = "https://supersimple.chat";
 export const app = "https://app.supersimple.chat";
 const community = `${app}/login?join=d6311514e6`;
 export const repo = "https://github.com/mattmezza/supersimple.chat";
-export const version = process.env.SSC_SITE_VERSION ?? "v0.11.0";
+export const version = process.env.SSC_SITE_VERSION ?? "v0.12.0";
 if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) throw new Error("SSC_SITE_VERSION must be a stable release tag");
 export const install = "curl -fsSL https://supersimple.chat/install.sh | sudo sh";
 export const mailbox = "info@supersimple.chat";
