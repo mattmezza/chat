@@ -81,7 +81,6 @@
           {:else}
             {#if section.custom}<small class="loading-label">Move a channel here from its details.</small>{/if}
           {/each}
-          {#if section.key === "direct"}<button type="button" class="side-add" data-do="dms"><i class="icon i-plus" aria-hidden="true"></i> New message</button>{/if}
         </div>
       </section>
     {/each}

@@ -3,6 +3,7 @@
   import ComposerActions from "./ComposerActions.svelte";
   import ComposerFormat from "./ComposerFormat.svelte";
   import ConversationBadge from "./ConversationBadge.svelte";
+  import Loading from "./Loading.svelte";
   import SidebarGroups from "./SidebarGroups.svelte";
   import WorkspaceIcon from "./WorkspaceIcon.svelte";
   import { displayName, presence, unreadLabel } from "./presentation.js";
@@ -119,6 +120,9 @@
         <div class="side-scroll" id="side-scroll">
             <div class="side-primary">
                 <button class="sidebar-recent" type="button" data-do="recent" aria-haspopup="dialog" aria-expanded="false"><i class="icon i-clock" aria-hidden="true"></i> Recent chats</button>
+                <button class="sidebar-activity" type="button" data-do="activity" aria-label={activityLabel} aria-current={$ui.view === "activity" ? "page" : undefined}><i class="icon i-bell" aria-hidden="true"></i> Activity
+                    {#if $ui.unread}<span class="count">{unreadLabel($ui.unread)}</span>{/if}
+                </button>
                 <button data-do="threads" aria-current={$ui.view === "threads" ? "page" : undefined}><i class="icon i-messages-square" aria-hidden="true"></i> Threads</button>
                 <button data-do="people" aria-current={$ui.view === "people" ? "page" : undefined}><i class="icon i-users" aria-hidden="true"></i> People</button>
                 <button data-do="channels" aria-current={$ui.view === "channels" ? "page" : undefined}><i class="icon i-hash" aria-hidden="true"></i> Channels</button>
@@ -166,10 +170,14 @@
                     </div>
                 {/if}
             </div>
+            {#if $ui.resourcesLoading}
+                <div class="channel-resources resource-skeleton loading-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
+            {/if}
             <div id="channel-resources"></div>
             <div id="call-banner" class="call-banner" hidden={!channel?.joined || !channel?.room}><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button data-do="join-call">Join call</button></div>
             <div class="timeline-window">
                 <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
+                {#if $ui.timelineLoading}<div class="timeline-loading"><Loading label="Loading messages…" /></div>{/if}
                 <button class="secondary timeline-latest" type="button" id="timeline-latest" data-do="latest" hidden={!$ui.anchored}>Jump to newest <i class="icon i-arrow-down" aria-hidden="true"></i></button>
             </div>
             <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>

@@ -425,6 +425,7 @@ async function loadDetails() {
   detailRequest = request;
   const channel = state.channel;
   const generation = selectedGeneration;
+  if (!channelDetails) update({ resourcesLoading: true });
   const clean = !channelDetails && !state.thread && !grid.classList.contains("no-drawer")
     ? loadingPlaceholder(detailsBody, "Loading channel details…") : undefined;
   try {
@@ -439,7 +440,10 @@ async function loadDetails() {
     if (!request.signal.aborted && generation === selectedGeneration) throw reason;
   } finally {
     clean?.();
-    if (detailRequest === request) detailRequest = undefined;
+    if (detailRequest === request) {
+      detailRequest = undefined;
+      if (generation === selectedGeneration) update({ resourcesLoading: false });
+    }
   }
 }
 
@@ -482,15 +486,15 @@ async function showRecent(trigger) {
   function position() {
     const bounds = trigger.getBoundingClientRect();
     const { offsetLeft = 0, offsetTop = 0, width = innerWidth, height = innerHeight } = window.visualViewport || {};
-    const gutter = 8, panelWidth = Math.min(380, width - 2 * gutter);
+    const gutter = 8, preferredHeight = 360, panelWidth = Math.min(380, width - 2 * gutter);
     const below = offsetTop + height - bounds.bottom - 2 * gutter;
     const above = bounds.top - offsetTop - 2 * gutter;
-    const placeAbove = below < 260 && above > below;
-    const panelHeight = Math.max(gutter, placeAbove ? above : below);
+    const placeAbove = below < preferredHeight && above > below;
+    const panelHeight = Math.max(gutter, Math.min(preferredHeight, placeAbove ? above : below));
     dialog.style.setProperty("--recent-width", `${panelWidth}px`);
     dialog.style.setProperty("--recent-height", `${panelHeight}px`);
     dialog.style.setProperty("--recent-left", `${Math.max(offsetLeft + gutter, Math.min(bounds.left, offsetLeft + width - gutter - panelWidth))}px`);
-    const top = placeAbove ? bounds.top - dialog.offsetHeight : bounds.bottom;
+    const top = placeAbove ? bounds.top - panelHeight : bounds.bottom;
     dialog.style.setProperty("--recent-top", `${top + (placeAbove ? -gutter : gutter)}px`);
   }
   position();
@@ -501,10 +505,7 @@ async function showRecent(trigger) {
     if (!navigator.onLine) throw Error("Reconnect to load recent chats.");
     const params = new URLSearchParams({ channels: JSON.stringify(ids), data: "1" });
     const items = await api("/recent-chats?" + params, undefined, { signal: request.signal });
-    if (!request.signal.aborted) {
-      recent.update({ items });
-      position();
-    }
+    if (!request.signal.aborted) recent.update({ items });
   } catch (error) {
     if (!request.signal.aborted) recent.update({ error: error.message });
   }
@@ -522,12 +523,12 @@ function setUrl(push = true, extra = {}) {
   }
 }
 
-async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, latest = false, unread = false, live = false } = {}) {
+async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, latest = false, live = false } = {}) {
   if (!state.channel || !navigator.onLine) return;
   const generation = selectedGeneration;
   const route = path() + "/timeline";
   const slot = section ? $("#thread-timeline") : timeline;
-  if (!slot || (!section && state.timelineVersion?.anchored && !jump && !day && !latest && !unread)) return;
+  if (!slot || (!section && state.timelineVersion?.anchored && !jump && !day && !latest)) return;
   const first = !slot.querySelector(".message-page");
   const order = Symbol();
   slot.chatOrder = order;
@@ -541,8 +542,8 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   if (section) args.set("thread", section);
   if (jump) args.set("around", jump);
   if (day) args.set("day", day);
-  if (unread) args.set("unread", "1");
-  const clean = first ? loadingPlaceholder(slot, "Loading messages…", true) : undefined;
+  const clean = first && section ? loadingPlaceholder(slot, "Loading messages…", true) : undefined;
+  if (first && !section) update({ timelineLoading: true });
   if (first) slot.setAttribute("aria-busy", "true");
   const threadBox = section ? threadScroll() : null;
   const threadAtBottom = threadBox && threadBox.scrollHeight - threadBox.scrollTop - threadBox.clientHeight < 100;
@@ -551,7 +552,10 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
     result = await timelineFragment(route + "?" + args);
   } finally {
     clean?.();
-    if (slot.chatOrder === order) slot.removeAttribute("aria-busy");
+    if (slot.chatOrder === order) {
+      slot.removeAttribute("aria-busy");
+      if (first && !section && generation === selectedGeneration) update({ timelineLoading: false });
+    }
     if (slot.chatLoading === order) slot.chatLoading = null;
   }
   const page = result.firstElementChild;
@@ -565,7 +569,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   prepareTimeline(page);
   if (!section) {
     const focus = Number(page.dataset.focusMessage) || jump;
-    if (!jump && !day && !latest && !unread && slot.querySelector(".message-page[data-older]")) {
+    if (!jump && !day && !latest && slot.querySelector(".message-page[data-older]")) {
       const previous = slot.querySelector(".message-page:not([data-older])");
       const overlap = new Set(
         [...page.querySelectorAll("[data-message]")].map(
@@ -594,7 +598,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
       anchored: !!focus,
       unseen: background && !!Number(page.dataset.latest),
     };
-    if (jump || day || latest || unread) {
+    if (jump || day || latest) {
       timeline.style.removeProperty("padding-top");
       timeline.style.removeProperty("padding-bottom");
     }
@@ -786,7 +790,7 @@ async function selectChannel(
     state.thread = 0;
     state.canManageChannel = false;
     channelDetails = null;
-    update({ details: null, commandReply: "", anchored: false, typing: "" });
+    update({ details: null, commandReply: "", anchored: false, typing: "", timelineLoading: false, resourcesLoading: false });
     disposeThread();
     panels.clearDetails?.();
     state.timelineVersion = null;
@@ -805,7 +809,6 @@ async function selectChannel(
   refreshHeader();
   renderPending();
   const revealDetails = innerWidth > 920 && local.get(drawerPreference(), local.get("chat-drawer", "1")) === "1";
-  const unread = !thread && !jump && !leavingThread && !!selected()?.unread;
   if (!change && !jump && !thread) {
     if (leavingThread) {
       stopTyping();
@@ -816,8 +819,8 @@ async function selectChannel(
     }
     if (returning || leavingThread) drawerOpen(revealDetails);
     if (returning && revealDetails) await loadDetails();
-    if (!state.timelineVersion || state.timelineVersion.anchored || unread)
-      await loadTimeline({ scroll: true, latest: !unread, unread });
+    if (!state.timelineVersion || state.timelineVersion.anchored)
+      await loadTimeline({ scroll: true, latest: true });
     else {
       if (returning) await refreshTimelines();
       scroller.scrollTop = scroller.scrollHeight;
@@ -830,11 +833,15 @@ async function selectChannel(
     detailsBody.replaceChildren();
   }
   if (thread) openThread(thread, jump).catch(showError);
+  const generation = selectedGeneration;
   await Promise.all([
-    loadTimeline({ scroll: true, jump: thread || jump, latest: !thread && !jump && !unread, unread }),
+    loadTimeline({ scroll: true, jump: thread || jump, latest: !thread && !jump }),
     loadDetails(),
     loadScheduled(),
   ]);
+  if (!thread && !jump && generation === selectedGeneration &&
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90)
+    scroller.scrollTop = scroller.scrollHeight;
 }
 async function collectChannels(id, data) {
   let next = data.next_channel;

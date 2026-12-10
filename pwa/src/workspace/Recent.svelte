@@ -1,5 +1,6 @@
 <script>
   import ConversationBadge from "./ConversationBadge.svelte";
+  import Loading from "./Loading.svelte";
   import { screenLocation } from "../navigation.js";
   let { recent } = $props();
   const now = Date.now() / 1000;
@@ -17,7 +18,9 @@
       </a></li>
     {/each}
   </ul>
+{:else if $recent.items || $recent.error}
+  <p class="recent-status">{$recent.error || "Other conversations you open will appear here."}</p>
 {:else}
-  <p class="recent-status">{$recent.error || ($recent.items ? "Other conversations you open will appear here." : "Loading recent chats…")}</p>
+  <Loading label="Loading recent chats…" />
 {/if}
 </div>

@@ -372,7 +372,7 @@ a {
   font-size: 12px;
   font-weight: 650;
 }
-#mobile-sidebar, .side-primary .sidebar-recent {
+#mobile-sidebar, .side-primary .sidebar-recent, .side-primary .sidebar-activity {
   display: none;
 }
 .search-trigger {
@@ -672,17 +672,15 @@ a {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.side-row { color: var(--text); font-weight: 550; }
+.side-row { color: var(--text); font-weight: 400; }
 .side-row.on {
   color: var(--brand-ink);
   background: var(--brand-soft);
-  font-weight: 700;
 }
-.side-row.unread:not(.on) {
-  color: var(--text);
+.side-row.unread {
   font-weight: 750;
 }
-.side-row .count {
+.side-row .count, .sidebar-activity .count {
   font-size: 12px;
   margin-left: auto;
   color: var(--brand-ink);
@@ -1721,12 +1719,17 @@ a {
   position: fixed;
   inset: var(--recent-top, var(--top-height)) auto auto var(--recent-left, 8px);
   width: var(--recent-width, min(380px, calc(100vw - 16px)));
-  max-height: var(--recent-height, calc(100dvh - var(--top-height) - 8px));
+  height: var(--recent-height, min(360px, calc(100dvh - var(--top-height) - 8px)));
+  max-height: none;
+  overflow: hidden;
   margin: 0;
 }
+.dialog:has(.recent-chats) #dialog-body { display: flex; flex-direction: column; height: 100%; }
 .dialog:has(.recent-chats)::backdrop { background: #170c2c38; backdrop-filter: none; }
 .dialog:has(.recent-chats) .dialog-head { padding-block: 6px; }
-.dialog-content:has(.recent-chats) { padding: 6px; }
+.dialog-content:has(.recent-chats) { display: flex; flex: 1; min-height: 0; overflow: auto; padding: 6px; }
+.recent-chats { flex: 1; }
+.recent-chats[aria-busy="true"] { display: grid; place-items: center; }
 .recent-chats .recent-status { margin: 0; padding: 11px 13px; }
 .recent-list { margin: 0; padding: 0; list-style: none; }
 .recent-link {
@@ -2376,7 +2379,7 @@ a {
   .top-right { gap: 0; }
   .top-profile .avatar { width: 26px; height: 26px; }
   .network { font-size: 0; }
-  .side-primary .sidebar-recent { display: flex; }
+  .side-primary :is(.sidebar-recent, .sidebar-activity) { display: flex; }
   .body-grid,
   .body-grid.no-drawer {
     grid-template-columns: 1fr;
@@ -2396,7 +2399,8 @@ a {
     left: 59px;
     top: 44px;
     bottom: 0;
-    width: var(--sidebar-width, min(245px, calc(100vw - 59px)));
+    right: 0;
+    width: auto;
     z-index: 11;
     box-shadow: var(--shadow);
   }
@@ -2949,6 +2953,8 @@ button.mention:hover { text-decoration: underline; }
 .composer-format i.code-block-icon { border: 1px solid currentColor; border-radius: 3px; padding: 1px; font-size: 12px; }
 .message-body :is(ul, ol) { padding-inline-start: 1.4em; margin-block: 5px; }
 .message-body ul { list-style: disc; }
+.message-body ul ul { list-style: circle; }
+.message-body ul ul ul { list-style: square; }
 .message-body ol { list-style: decimal; }
 .message-body li + li { margin-top: 2px; }
 
@@ -2969,8 +2975,6 @@ button.mention:hover { text-decoration: underline; }
 .message-code pre code { padding: 0; color: var(--text); background: none; }
 .hljs-keyword, .hljs-literal, .hljs-type, .hljs-selector-tag { color: var(--brand-ink); font-weight: 700; }
 .hljs-string, .hljs-regexp, .hljs-addition { color: var(--code-string, #176641); }
-.message-body ul ul { list-style: circle; }
-.message-body ul ul ul { list-style: square; }
 .hljs-number, .hljs-variable, .hljs-attr, .hljs-attribute { color: var(--code-value, #87431e); }
 .hljs-comment, .hljs-quote { color: var(--muted); font-style: italic; }
 .hljs-title, .hljs-built_in, .hljs-property { color: var(--code-name, #265994); }
@@ -3182,6 +3186,10 @@ button.mention:hover { text-decoration: underline; }
 .channel-preview-banner button { flex: none; }
 
 .channel-resources { position: relative; z-index: 2; display: flex; align-items: start; gap: 10px; padding: 6px 13px; border-bottom: 1px solid var(--line); }
+.resource-skeleton { align-items: center; min-height: 41px; }
+.resource-skeleton span { width: 64px; height: 15px; }
+.resource-skeleton span:nth-child(2) { width: 84px; }
+.resource-skeleton span:nth-child(3) { width: 46px; }
 .bookmark-bar { display: flex; flex-wrap: wrap; flex: 1; align-items: center; gap: 4px 7px; min-width: 0; }
 .resource-button, .bookmark-folder > summary, .bookmark-item > a {
   display: inline-flex; align-items: center; gap: 6px; min-height: 31px; padding: 4px 7px;
@@ -3361,7 +3369,7 @@ button.mention:hover { text-decoration: underline; }
   font-size: calc(var(--chat-reading-size) + var(--message-scale));
 }
 .message-byline { flex-wrap: wrap; column-gap: 8px; row-gap: 1px; }
-.message-byline time { font-size: calc(var(--chat-time-size) + var(--message-scale)); }
+.message-byline time { font-size: calc(var(--chat-time-size) - 2px + var(--message-scale)); font-weight: 400; color: var(--muted-2); }
 .composer textarea, .composer-input .cm-editor {
   font-size: max(var(--composer-font-floor, 0px), calc(var(--chat-reading-size) + var(--message-scale)));
 }
@@ -3662,7 +3670,7 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
   .channel-heading h1 { font-size: 18px; }
   .rail, .sidebar { top: var(--top-height); bottom: var(--chat-inset-bottom); }
   .rail { left: var(--chat-inset-left); }
-  .sidebar { left: calc(59px + var(--chat-inset-left)); }
+  .sidebar { left: calc(59px + var(--chat-inset-left)); right: var(--chat-inset-right); }
   .workspace-menu { left: calc(var(--chat-inset-left) + 10px); width: min(320px, calc(100vw - var(--chat-inset-left) - var(--chat-inset-right) - 20px)); max-width: none; }
   .shell:has(.side-open) .side-dismiss { display: block; }
 }
@@ -3691,6 +3699,7 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
 /* The thread and its composer keep independent layout as the feed loads. */
 .timeline-window { position: relative; display: flex; flex: 1; min-height: 0; }
 .timeline-window .chat-scroll { flex: 1; min-width: 0; }
+.timeline-loading { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .timeline-latest { position: absolute; z-index: 3; inset: auto 16px 12px auto; box-shadow: var(--shadow); gap: 8px; }
 .date-rule button:hover { color: var(--brand-ink); background: var(--brand-soft); }
 :where(.chat-scroll,.thread-reader) .message.highlight { background: var(--brand-soft); box-shadow: inset 3px 0 var(--brand); }

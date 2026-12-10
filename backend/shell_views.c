@@ -134,7 +134,6 @@ static void section(Buffer *b, const char *ws, const char *name, const char *key
         nav_row(b, ws, view_row(channels, i));
     if (custom && !view_count(channels))
         bare_html_format(b, "<small class=\"loading-label\">Move a channel here from its details.</small>");
-    if (dm) view_button(b, "data-do", op, "side-add", "plus", "New message");
     bare_html_format(b, "</div></section>");
 }
 
