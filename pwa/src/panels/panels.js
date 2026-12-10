@@ -1,21 +1,11 @@
 import { flushSync, mount, unmount } from "svelte";
-import Activity from "./Activity.svelte";
-import Analytics from "./Analytics.svelte";
-import Archived from "./Archived.svelte";
-import Bots from "./Bots.svelte";
 import ChannelResources from "./ChannelResources.svelte";
-import Directory from "./Directory.svelte";
 import Drawer from "./Drawer.svelte";
-import Files from "./Files.svelte";
-import Groups from "./Groups.svelte";
 import MembersDialog from "./MembersDialog.svelte";
 import Pins from "./Pins.svelte";
-import Preferences from "./Preferences.svelte";
 import Profile from "./Profile.svelte";
-import ResultPage from "./ResultPage.svelte";
 import Scheduled from "./Scheduled.svelte";
 import Secret from "./Secret.svelte";
-import Settings from "./Settings.svelte";
 import WorkspaceDialog from "./WorkspaceDialog.svelte";
 
 function render(component, target, props) {
@@ -88,11 +78,11 @@ export function createPanels(ui) {
     const version = viewVersion();
     const done = pageProgress("Loading view…");
     try {
-      const data = request ? await request(controller.signal) : {};
+      const [screen, data] = await Promise.all([component, request ? request(controller.signal) : {}]);
       if (controller.signal.aborted || version !== viewVersion()) return;
       panelContent?.();
       const target = slot();
-      panelContent = render(component, target, { ...props, ...(typeof props === "function" ? props(data) : {}), data });
+      panelContent = render(screen.default || screen, target, { ...props, ...(typeof props === "function" ? props(data) : {}), data });
       const params = nav === "profile" ? { profile: data.profile_key }
         : nav === "preferences" ? { tab: data.tab } : options?.params;
       showPanel(nav, target, { ...options, params });
@@ -146,7 +136,7 @@ export function createPanels(ui) {
 
   function directory(view, filters = {}, options) {
     const base = workspacePath();
-    return page(view, Directory, signal => read(base + "/panels/" + view, {}, signal), { ...options, params: filters },
+    return page(view, import("./Directory.svelte"), signal => read(base + "/panels/" + view, {}, signal), { ...options, params: filters },
       data => ({ view, read, base, key: key(), role: data.role, filters, setUrl: setViewUrl }));
   }
 
@@ -165,7 +155,7 @@ export function createPanels(ui) {
       await selectChannel(id, { push: false, force: true });
       await refresh();
     };
-    return page("dms", Directory, signal => read(base + "/panels/dm", {}, signal), options,
+    return page("dms", import("./Directory.svelte"), signal => read(base + "/panels/dm", {}, signal), options,
       data => ({ view: "dm", read, base, key: key(), role: data.role, openDM, findDM, sendDM, nonce, prepareTimeline, toast,
         sendOnEnter: getState().data.me.send_enter !== 0 }),
       () => panel.querySelector("input[type=search]")?.focus());
@@ -187,13 +177,13 @@ export function createPanels(ui) {
   function search(initial = "", options) {
     if (!getState().workspace) return;
     const base = workspacePath();
-    return page("search", ResultPage, signal => read(base + "/panels/search", {}, signal), { ...options, params: { q: initial } },
+    return page("search", import("./ResultPage.svelte"), signal => read(base + "/panels/search", {}, signal), { ...options, params: { q: initial } },
       { view: "search", read, base, initial, setUrl: setViewUrl, jump, toast },
       () => panel.querySelector("input[type=search]")?.focus());
   }
   function resultPage(view, options) {
     const base = workspacePath();
-    return page(view, ResultPage, signal => read(base + "/insights/" + view, {}, signal), options, { view, read, base, jump, toast });
+    return page(view, import("./ResultPage.svelte"), signal => read(base + "/insights/" + view, {}, signal), options, { view, read, base, jump, toast });
   }
 
   function syncActivity(version = activityVersion) {
@@ -226,7 +216,7 @@ export function createPanels(ui) {
       refreshActivity = callback;
       return () => { if (refreshActivity === callback) refreshActivity = undefined; };
     };
-    return page("activity", Activity, signal => read(base + "/activity", { unread: +unread }, signal),
+    return page("activity", import("./Activity.svelte"), signal => read(base + "/activity", { unread: +unread }, signal),
       { ...options, params: { unread: +unread } }, initial => ({
         initial, unread, read, base, toggle, snooze, mark, jump: jumpToActivity, toast, container: panel, register,
       }), () => { void syncActivity(); });
@@ -239,7 +229,7 @@ export function createPanels(ui) {
       await selectChannel(entry.id, { force: true });
       await refresh();
     });
-    return page("archived", Archived, signal => read(route, {}, signal), options, initial => ({
+    return page("archived", import("./Archived.svelte"), signal => read(route, {}, signal), options, initial => ({
       initial, open, toast, load: after => read(route, { after }),
     }));
   }
@@ -271,14 +261,14 @@ export function createPanels(ui) {
       toast("Preferences saved.");
       return account;
     };
-    return page("preferences", Preferences, signal => read(route, {}, signal), options, {
+    return page("preferences", import("./Preferences.svelte"), signal => read(route, {}, signal), options, {
       api, base, onTab: preferences, onSave, onUpload, toast, queued, discardJob, workspaceId,
     });
   }
 
   function files(filters = {}, options) {
     const base = workspacePath();
-    return page("files", Files, signal => read(base + "/files", filters, signal),
+    return page("files", import("./Files.svelte"), signal => read(base + "/files", filters, signal),
       { ...options, params: filters }, rows => ({
         rows, filters, key: key(), load: files,
         jump: safely(file => selectChannel(file.channel, { jump: file.message, thread: file.thread_id || 0 })),
@@ -289,7 +279,7 @@ export function createPanels(ui) {
     if (view === "channel" && !getChannel()) return;
     const base = workspacePath();
     const route = (view === "channel" ? path() : base) + "/insights/" + view;
-    return page("analytics", Analytics, signal => read(route, { days, channel: getChannel()?.id || 0 }, signal),
+    return page("analytics", import("./Analytics.svelte"), signal => read(route, { days, channel: getChannel()?.id || 0 }, signal),
       { ...options, params: { scope: view, days } }, { view, days, show: analytics, read, base, key: key() });
   }
 
@@ -320,7 +310,7 @@ export function createPanels(ui) {
         },
       });
     });
-    return page("groups", Groups, signal => read(base + "/panels/groups", { after }, signal),
+    return page("groups", import("./Groups.svelte"), signal => read(base + "/panels/groups", { after }, signal),
       { ...options, params: { after } }, { key: workspaceKey, after, show: groups, action });
   }
 
@@ -339,7 +329,7 @@ export function createPanels(ui) {
       return confirmAction(rotate ? "Rotate bot token" : "Disable bot token", "The current token will immediately stop working.",
         rotate ? "Rotate token" : "Disable token", () => change(method, { id }));
     });
-    return page("bots", Bots, signal => read(route, { bot: id, after }, signal),
+    return page("bots", import("./Bots.svelte"), signal => read(route, { bot: id, after }, signal),
       { ...options, params: { bot: id, after } }, { key: key(), id, after, action, show: bots });
   }
 
@@ -465,7 +455,7 @@ export function createPanels(ui) {
         await refresh();
       },
     };
-    return page("settings", Settings, signal => read(base + "/insights/settings", { tab }, signal),
+    return page("settings", import("./Settings.svelte"), signal => read(base + "/insights/settings", { tab }, signal),
       { ...options, params: { tab } }, { tab, base, key: key(), read, toast, show: settings, memberAction,
         action: safely((type, data) => actions[type]?.(data)) });
   }
