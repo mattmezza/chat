@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { version } from "./site.mjs";
 
 const root = new URL("./dist/", import.meta.url);
 const generated = await readdir(root, { recursive: true });
@@ -52,6 +53,10 @@ for (const [file, page] of html) {
   }
 }
 assert.match(html.get("index.html"), /href="https:\/\/app\.supersimple\.chat\/login\?join=d6311514e6"[^>]*>Try the demo/);
+assert.ok(html.get("index.html").includes(`"softwareVersion":"${version}"`));
+const installGuide = html.get("docs/install/index.html");
+assert.ok(installGuide.includes(`sudo sh install.sh --version ${version}`));
+assert.ok(installGuide.includes(`ghcr.io/mattmezza/supersimple.chat:${version}`));
 const shippedInstaller = await readFile(new URL("install.sh", root));
 const sourceInstaller = await readFile(new URL("../install.sh", import.meta.url));
 assert.ok(shippedInstaller.equals(sourceInstaller), "The website must serve the current repository installer.");
@@ -67,6 +72,7 @@ assert.equal(await readFile(new URL("llm.txt", root), "utf8"), llms);
 assert.equal(await readFile(new URL("llm-full.txt", root), "utf8"), fullText);
 const benchmark = html.get("benchmarks/index.html");
 assert.match(benchmark, /<meter /);
+assert.ok(benchmark.includes("Published results · v0.9.0"));
 assert.equal((benchmark.match(/<figure class="chart">/g) ?? []).length, 3);
 for (const [key, name] of [["workspace", "benchmark"], ["writes", "write-benchmark"]]) {
   const original = await readFile(new URL(`../docs/${name}.json`, import.meta.url));

@@ -1,5 +1,6 @@
-import { escape, link, repo, version } from "./site.mjs";
+import { escape, link, repo } from "./site.mjs";
 
+const benchmarkVersion = "v0.9.0";
 const number = new Intl.NumberFormat("en-US");
 const decimal = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const milliseconds = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -53,7 +54,7 @@ export function benchmarks(http, writes) {
   const dedicatedP95 = milliseconds.format(writes.dedicated_under_load.quiet_send.p95_ms);
   const html = `
   <section class="wrap page-intro benchmark-intro">
-    <p class="eyebrow">Published results · ${version}</p><h1>What does it take to run team chat?</h1>
+    <p class="eyebrow">Published results · ${benchmarkVersion}</p><h1>What does it take to run team chat?</h1>
     <p>We measured memory and response times with ${number.format(fixture.users)} members and ${number.format(fixture.messages)} messages. The fixtures and raw results are public.</p>
     <div class="actions">${link("Read the methodology", "#methodology", "button outline")}${link("Download the data", "#benchmark-data", "text-link")}</div>
   </section>
@@ -74,7 +75,7 @@ export function benchmarks(http, writes) {
     </section>
     <section class="bench-section methodology" id="methodology">
       <div><h2>How we measured it</h2><p>The server and clients ran on a Linux x86-64 machine with an Intel Core Ultra 5 235U. Disk speed, message history, and concurrent writes affect how these figures translate to a deployment.</p><p>${scope}</p><p>${writeScope}</p><p>${link("Run the benchmarks yourself", "/docs/operations/#benchmark", "text-link")}</p></div>
-      <div id="benchmark-data"><h3>Raw results</h3><div class="data-links">${link("Workspace benchmark JSON", "/benchmarks/workspace.json", "button outline")}${link("Write benchmark JSON", "/benchmarks/writes.json", "button outline")}${link("Benchmark scripts on GitHub", `${repo}/tree/${version}/tests`, "text-link", "corner")}</div></div>
+      <div id="benchmark-data"><h3>Raw results</h3><div class="data-links">${link("Workspace benchmark JSON", "/benchmarks/workspace.json", "button outline")}${link("Write benchmark JSON", "/benchmarks/writes.json", "button outline")}${link("Benchmark scripts on GitHub", `${repo}/tree/${benchmarkVersion}/tests`, "text-link", "corner")}</div></div>
     </section>
   </div>`;
 
@@ -82,7 +83,7 @@ export function benchmarks(http, writes) {
 
 ${benchmarkSummary}
 
-Measured on Super Simple Chat ${version} on an Intel Core Ultra 5 235U Linux host. ${scope}
+Measured on Super Simple Chat ${benchmarkVersion} on an Intel Core Ultra 5 235U Linux host. ${scope}
 
 - RAM after setup: ${setupRam} MiB RSS.
 - Peak RAM: ${peakRam} MiB.

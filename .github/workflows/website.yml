@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
     paths: ['www/**', 'docs/guides/**', 'docs/*benchmark.json', 'pwa/public/brand-mark.png', 'install.sh', 'Makefile', '.github/workflows/website.yml']
+  workflow_run:
+    workflows: [Release Super Simple Chat]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -16,16 +19,35 @@ concurrency:
 
 jobs:
   site:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.event_name == 'workflow_run' && 'refs/heads/main' || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: www/package-lock.json
+      - name: Resolve the latest complete stable release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq -er '
+            [ .[][]
+              | select(.published_at and (.draft | not) and (.prerelease | not))
+              | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              | select((["supersimplechat-linux-amd64", "supersimplechat-linux-arm64", "SHA256SUMS"] -
+                  [.assets[] | select(.state == "uploaded" and .size > 0) | .name]) | length == 0)
+            ] | max_by(.published_at).tag_name')
+          echo "SSC_SITE_VERSION=$version" >> "$GITHUB_ENV"
       - run: make www-check
       - name: Check the Workers build
         if: github.event_name == 'pull_request'
