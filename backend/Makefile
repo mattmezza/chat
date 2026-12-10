@@ -74,13 +74,18 @@ ifeq ($(BROWSER),1)
 assets: $(BUILD)/chat.assets.c
 endif
 
-PWA_SOURCES := $(shell find ../pwa/src -type f)
+PWA_SOURCES := $(shell find ../pwa/src -type f | sort)
+PWA_PUBLIC := $(wildcard ../pwa/public/*)
+$(BUILD)/pwa.list: FORCE | $(BUILD)
+	@printf '%s\n' $(PWA_SOURCES) $(PWA_PUBLIC) > $@.tmp
+	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+
 TAILWIND ?= $(BARE_HOME)/tools/frontend/node_modules/.bin/tailwindcss
 TAILWIND_STAMP = $(BARE_HOME)/tools/frontend/node_modules/.package-lock.json
 $(TAILWIND_STAMP): $(BARE_HOME)/tools/frontend/package-lock.json
 	npm --prefix $(BARE_HOME)/tools/frontend ci --no-audit --no-fund
 
-$(BUILD)/app.css: $(BUILD)/templates.list ../pwa/styles/app.css ../pwa/styles/icons.css $(wildcard ../pwa/public/*.js) $(PWA_SOURCES) $(TEMPLATES) $(TAILWIND_STAMP)
+$(BUILD)/app.css: $(BUILD)/templates.list $(BUILD)/pwa.list ../pwa/styles/app.css ../pwa/styles/icons.css $(filter %.js,$(PWA_PUBLIC)) $(PWA_SOURCES) $(TEMPLATES) $(TAILWIND_STAMP)
 	NODE_PATH=$(abspath $(BARE_HOME)/tools/frontend/node_modules) $(TAILWIND) -i ../pwa/styles/app.css -o $@ --minify
 
 $(BUILD)/dev.o: $(BARE_HOME)/tools/scaffolds/reload/dev.c $(BUILD)/configuration
@@ -122,16 +127,11 @@ $(BUILD)/main.o: CPPFLAGS += -DCHAT_SVELTE_VERSION='"$(shell $(PYTHON) -c "impor
 ../node_modules/.package-lock.json: ../package.json ../package-lock.json
 	npm --prefix .. ci --no-audit --no-fund
 
-PWA_BUNDLES = $(addprefix $(BUILD)/,workspace.js auth.js meeting.js recorder.js emoji.js markup.js code-highlight.js)
-$(PWA_BUNDLES) &: $(PWA_SOURCES) ../pwa/build.mjs ../node_modules/.package-lock.json | $(BUILD)
-	cd .. && node pwa/build.mjs $(BUILD)
-
-CHAT_ASSETS = $(wildcard ../pwa/public/*) $(PWA_BUNDLES)
 $(BUILD)/assets.gen.c: $(BUILD)/templates.list $(TEMPLATES) $(BUILD)/app.css $(BARE_HOME)/tools/embed.py
 	$(PYTHON) $(BARE_HOME)/tools/embed.py $@ --templates templates --css $(BUILD)/app.css
 
-$(BUILD)/chat.assets.c: $(CHAT_ASSETS) $(BARE_HOME)/tools/embed.py
-	$(PYTHON) $(BARE_HOME)/tools/embed.py $@ --assets $(CHAT_ASSETS)
+$(BUILD)/chat.assets.c: $(BUILD)/pwa.list $(PWA_SOURCES) $(PWA_PUBLIC) ../pwa/build.mjs ../node_modules/.package-lock.json $(BUILD)/app.css $(BARE_HOME)/tools/embed.py
+	cd .. && node pwa/build.mjs "$@" "$(BUILD)/app.css" "$(BARE_HOME)/tools/embed.py" $(PYTHON)
 
 $(BUILD)/chat.assets.o: $(BUILD)/chat.assets.c $(BUILD)/configuration
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@

@@ -1,37 +1,24 @@
-const SHELL = "supersimplechat-shell-v9";
 const appPath = /^\/app\/[a-f0-9]{10}(?:\/|$)/;
-const files = [
-  "/offline",
-  "/manifest.webmanifest",
-  "/assets/app.css",
-  "/assets/chat/theme.js",
-  "/assets/chat/workspace.js",
-  "/assets/chat/auth.js",
-  "/assets/chat/markup.js",
-  "/assets/chat/code-highlight.js",
-  "/assets/chat/emoji.js",
-  "/assets/chat/recorder.js",
-  "/assets/chat/emoji-catalog.json",
-  "/assets/chat/geist.woff2",
-  "/assets/chat/geist-mono.woff2",
-  "/assets/chat/register.js",
-  "/assets/chat/login.css",
-  "/assets/chat/icon-192.png",
-  "/assets/chat/notification-badge.png",
-  "/assets/chat/icon-512.png",
-  "/assets/chat/icon-maskable.png",
-  "/assets/chat/brand-mark.png",
-  "/assets/chat/inter.woff2",
-  "/assets/chat/manrope.woff2",
-  "/assets/chat/icons.woff2",
-];
-self.addEventListener("install", (event) =>
-  event.waitUntil(
-    caches
-      .open(SHELL)
-      .then((cache) => cache.addAll(files)),
-  ),
-);
+const chunkPath = /^\/assets\/chat\/chunk-[A-Z0-9]+\.js$/;
+const cached = (path) => caches.match(path, { cacheName: SHELL });
+
+async function installShell() {
+  const assets = await Promise.all(Object.entries(ASSET_INTEGRITY).map(async ([url, integrity]) => {
+    const response = await fetch(url, { cache: "no-store", credentials: "omit", redirect: "error", integrity });
+    if (!response.ok || /\b(?:private|no-store)\b/i.test(response.headers.get("Cache-Control") || ""))
+      throw Error(`Unable to cache public asset ${url}`);
+    return [url, response];
+  }));
+  const cache = await caches.open(SHELL);
+  try {
+    await Promise.all(assets.map(([url, response]) => cache.put(url, response)));
+  } catch (error) {
+    await caches.delete(SHELL);
+    throw error;
+  }
+}
+
+self.addEventListener("install", (event) => event.waitUntil(installShell()));
 self.addEventListener("activate", (event) =>
   event.waitUntil(
     caches
@@ -54,22 +41,13 @@ self.addEventListener("fetch", (event) => {
     request.mode === "navigate" &&
     (url.pathname === "/" || url.pathname === "/login" || appPath.test(url.pathname))
   ) {
-    event.respondWith(fetch(request).catch(() => caches.match("/offline")));
-  } else if (files.includes(url.pathname)) {
-    event.respondWith(
-      (async () => {
-        try {
-          const response = await fetch(request);
-          if (response.ok) {
-            const cache = await caches.open(SHELL);
-            await cache.put(url.pathname, response.clone());
-          }
-          return response;
-        } catch {
-          return (await caches.match(url.pathname)) || Response.error();
-        }
-      })(),
-    );
+    event.respondWith(fetch(request).catch(async () => await cached("/offline") || Response.error()));
+  } else if (Object.hasOwn(ASSET_INTEGRITY, url.pathname)) {
+    // Chunk names identify their contents. Stable URLs check the server for updates.
+    if (chunkPath.test(url.pathname))
+      event.respondWith(cached(url.pathname).then((response) => response || fetch(request)));
+    else
+      event.respondWith(fetch(request).catch(async () => await cached(url.pathname) || Response.error()));
   }
 });
 

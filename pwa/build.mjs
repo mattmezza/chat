@@ -1,12 +1,22 @@
-import { readFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
 
-const outdir = process.argv[2];
-if (!outdir) throw new Error('Usage: node pwa/build.mjs OUTPUT_DIRECTORY');
+const [output, css, embedder, python, ...pythonArgs] = process.argv.slice(2);
+if (!python) throw new Error('Usage: node pwa/build.mjs OUTPUT_C CSS EMBED_PY PYTHON');
+const run = promisify(execFile);
+const publicDirectory = 'pwa/public';
+const publicPaths = new Map([
+  ['manifest.webmanifest', '/manifest.webmanifest'],
+  ['offline.html', '/offline'],
+]);
+const integrity = (bytes) => 'sha256-' + createHash('sha256').update(bytes).digest('base64');
 
-await build({
+const options = {
   entryPoints: {
     workspace: 'pwa/src/workspace/main.js',
     auth: 'pwa/src/auth/main.js',
@@ -17,13 +27,15 @@ await build({
     'code-highlight': 'pwa/src/editor/code-highlight.js',
   },
   bundle: true,
+  splitting: true,
+  chunkNames: 'chunk-[hash]',
+  write: false,
   format: 'esm',
   conditions: ['browser'],
   platform: 'browser',
   target: 'es2022',
   external: ['/assets/chat/*'],
   minify: true,
-  outdir,
   plugins: [{
     name: 'svelte',
     setup(builder) {
@@ -37,4 +49,36 @@ await build({
       });
     },
   }],
-});
+};
+
+const temp = await mkdtemp(join(dirname(output), '.pwa-'));
+try {
+  const { outputFiles } = await build({ ...options, outdir: temp });
+  const publicFiles = (await readdir(publicDirectory, { withFileTypes: true }))
+    .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name !== 'sw.js')
+    .map((entry) => join(publicDirectory, entry.name))
+    .sort();
+  const [publicAssets, stylesheet, worker] = await Promise.all([
+    Promise.all(publicFiles.map(async (path) => ({ path, contents: await readFile(path) }))),
+    readFile(css),
+    readFile(join(publicDirectory, 'sw.js'), 'utf8'),
+  ]);
+  const assets = [...outputFiles, ...publicAssets];
+  const integrityByUrl = Object.fromEntries(assets.map(({ path, contents }) => {
+    const name = basename(path);
+    return [publicPaths.get(name) || '/assets/chat/' + name, integrity(contents)];
+  }));
+  integrityByUrl['/assets/app.css'] = integrity(stylesheet);
+  const manifest = JSON.stringify(integrityByUrl, Object.keys(integrityByUrl).sort());
+  const cacheVersion = createHash('sha256').update(manifest).update(worker).digest('hex').slice(0, 24);
+  const workerPath = join(temp, 'sw.js');
+  await Promise.all([
+    ...outputFiles.map(({ path, contents }) => writeFile(path, contents)),
+    writeFile(workerPath, `const SHELL = "supersimplechat-shell-${cacheVersion}";\nconst ASSET_INTEGRITY = ${manifest};\n${worker}`),
+  ]);
+  const embedded = join(temp, 'chat.assets.c');
+  await run(python, [...pythonArgs, embedder, embedded, '--assets', ...assets.map((asset) => asset.path), workerPath]);
+  await rename(embedded, output);
+} finally {
+  await rm(temp, { recursive: true, force: true });
+}
