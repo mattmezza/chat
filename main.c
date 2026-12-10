@@ -334,7 +334,9 @@ int main(int argc, char **argv)
          * waits up to busy_ms for write admission, like the 4.5 s busy timeout of the raw connections: under a
          * burst of writes a request queues briefly instead of failing with 503 after bare's default 150 ms. */
         const bare_db_options database = {.path = state.database_path, .connections = 20, .busy_ms = 4500,
-                                          .cache_kib = 512, .committed = live_committed, .commit_context = &state};
+                                          .cache_kib = 512, .committed = live_committed, .commit_context = &state,
+                                          /* S3-only hosts keep no local files: temporary tables and sorts stay in memory. */
+                                          .memory_temp = !strcmp(setting("CHAT_S3_ONLY", "0"), "1")};
         status = bare_db_open(&database, &state.db);
 #endif
         if (status == BARE_OK) status = run(&state, &app, argc, argv);
