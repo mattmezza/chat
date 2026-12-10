@@ -5,6 +5,7 @@
   const now = Date.now() / 1000;
 </script>
 
+<div class="recent-chats" aria-live="polite" aria-busy={!$recent.items && !$recent.error}>
 {#if $recent.items?.length}
   <ul class="recent-list" role="list">
     {#each $recent.items as { channel, workspace, workspace_name, url_key } (channel.id)}
@@ -19,3 +20,4 @@
 {:else}
   <p class="recent-status">{$recent.error || ($recent.items ? "Other conversations you open will appear here." : "Loading recent chats…")}</p>
 {/if}
+</div>

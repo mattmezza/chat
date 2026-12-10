@@ -1,4 +1,4 @@
-import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "../panels/account.js";
+import { bindMentions, configurePush, forgetMentions, mentionPayload, preparePush, restoreMentionPayload } from "../panels/account.js";
 import { resizePanels } from "./layout.js";
 import { liveUpdates } from "./live.js";
 import { readLocation, returnLocation, screenLocation } from "../navigation.js";
@@ -9,7 +9,9 @@ import {
 import { createReactions } from "./reactions.js";
 
 export function startWorkspace({
-  update, updateMini, createPanels, mountRecent, mountPending, mountThread, mountAttachment, mountScheduleFields, timelineFragment, reactionFragment,
+  update, updateMini, createPanels, mountRecent, mountPending, mountThread, mountAttachment,
+  mountScheduleFields, mountPopup, mountPromptFields, mountNotice, mountPlaceholder, dayDivider,
+  timelineFragment, reactionFragment,
 }) {
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -212,39 +214,15 @@ function prepareTimeline(target) {
   reactions.prepare(target);
   messageTimes(target);
   highlightBlocks(target);
-  labelDates(target);
-}
-function labelDates(target) {
-  const now = new Date(),
-    yesterday = new Date();
-  yesterday.setDate(yesterday.getDate() - 1);
-  for (const el of target.querySelectorAll("[data-day]:empty")) {
-    const date = new Date(+el.dataset.day * 1000);
-    el.title = "Jump to date";
-    el.textContent =
-      date.toDateString() === now.toDateString()
-        ? "Today"
-        : date.toDateString() === yesterday.toDateString()
-          ? "Yesterday"
-          : date.toLocaleDateString(undefined, {
-              weekday: "long",
-              month: "short",
-              day: "numeric",
-              year:
-                date.getFullYear() !== now.getFullYear()
-                  ? "numeric"
-                  : undefined,
-            });
-  }
 }
 
 function openDialog(content, options = {}) {
   if (!dialog.open) focused = document.activeElement;
   /* The previous dialog's cleanup, also when its close event is still queued: it was closed and reopened at once. */
+  destroyMarkup(dialogBody);
   modalOptions.close?.();
   panels.clearDialog?.();
   modalOptions = options;
-  destroyMarkup(dialogBody);
   dialogBody.replaceChildren(content);
   const heading = $("h2", dialogBody);
   if (heading) {
@@ -256,25 +234,25 @@ function openDialog(content, options = {}) {
   if (focus) focus.focus({ preventScroll: true });
   return dialogBody;
 }
-function template(name) {
-  return document.getElementById(`template-${name}`).content.cloneNode(true);
-}
-function popup(title, content, options) {
-  const layout = template("dialog");
-  $("h2", layout).textContent = title;
-  $(".dialog-content", layout).append(content);
-  return openDialog(layout, options);
+function popup(title, fields, options, form) {
+  const { content, close } = mountPopup({ title, content: fields?.content, ...form });
+  return openDialog(content, {
+    close() {
+      options?.close?.();
+      fields?.close?.();
+      close();
+    },
+  });
 }
 function loadingPlaceholder(host, label, skeleton = false) {
-  const placeholder = template(skeleton ? "timeline-loading" : "loading").firstElementChild;
-  const text = $("[data-loading-label]", placeholder);
-  if (text) text.textContent = label;
+  let dispose;
   const timer = setTimeout(() => {
-    if (host.isConnected && !host.childElementCount) host.append(placeholder);
+    if (host.isConnected && !host.childElementCount)
+      dispose = mountPlaceholder(host, { label, skeleton });
   }, 180);
   return () => {
     clearTimeout(timer);
-    placeholder.remove();
+    dispose?.();
   };
 }
 let progressToken, progressFocus, progressTimer;
@@ -308,33 +286,10 @@ function buttonPending(button, active) {
   if (active) button.setAttribute("aria-busy", "true");
   else button.removeAttribute("aria-busy");
 }
-function modalForm(title, fields, label, submit, options) {
-  const content = template("dialog-form");
-  $("[data-form-fields]", content).replaceWith(fields);
-  $(".primary", content).textContent = label;
-  const box = popup(title, content, options);
-  bindForm(box, submit);
-  return box;
-}
-function bindForm(box, submit) {
-  $("form", box).addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget,
-      button = form.querySelector(".primary"),
-      error = form.querySelector(".form-error");
-    buttonPending(button, true);
-    error.hidden = true;
-    try {
-      if ((await submit(new FormData(form))) !== false && form.isConnected && dialog.open)
-        dialog.close();
-    } catch (reason) {
-      error.textContent = reason.message;
-      error.hidden = false;
-    } finally {
-      buttonPending(button, false);
-    }
+function modalForm(title, fields, label, submit) {
+  return popup(title, fields, undefined, {
+    label, submit, onSuccess: () => { if (dialog.open) dialog.close(); },
   });
-  return box;
 }
 dialog.addEventListener("cancel", (event) => {
   event.preventDefault();
@@ -342,10 +297,10 @@ dialog.addEventListener("cancel", (event) => {
 });
 dialog.addEventListener("close", () => {
   if (dialog.open) return;
+  destroyMarkup(dialogBody);
   modalOptions.close?.();
   panels.clearDialog?.();
   modalOptions = {};
-  destroyMarkup(dialogBody);
   focused?.focus?.();
 });
 let backdropPointer;
@@ -358,9 +313,7 @@ dialog.addEventListener("click", (event) => {
   backdropPointer = false;
 });
 function confirmAction(title, body, label, callback) {
-  const fields = template("confirm");
-  $("p", fields).textContent = body;
-  return modalForm(title, fields, label, callback);
+  return modalForm(title, mountPromptFields({ kind: "confirm", value: body }), label, callback);
 }
 
 function setTheme(choice) {
@@ -517,9 +470,8 @@ function rememberConversation(id) {
 async function showRecent(trigger) {
   const request = new AbortController();
   const options = { signal: request.signal };
-  let recent;
-  const body = popup("Recent chats", template("recent"), { close: () => {
-    recent?.clear();
+  const recent = mountRecent();
+  popup("Recent chats", recent, { close: () => {
     request.abort();
     trigger.setAttribute("aria-expanded", "false");
     for (const name of ["--recent-left", "--recent-top", "--recent-height", "--recent-width"])
@@ -544,9 +496,6 @@ async function showRecent(trigger) {
   position();
   window.addEventListener("resize", position, options);
   window.visualViewport?.addEventListener("resize", position, options);
-  const list = $(".recent-chats", body);
-  list.replaceChildren();
-  recent = mountRecent(list);
   const ids = recentChannels().filter((id) => state.view !== "chat" || id !== state.channel);
   try {
     if (!navigator.onLine) throw Error("Reconnect to load recent chats.");
@@ -558,8 +507,6 @@ async function showRecent(trigger) {
     }
   } catch (error) {
     if (!request.signal.aborted) recent.update({ error: error.message });
-  } finally {
-    list.removeAttribute("aria-busy");
   }
 }
 
@@ -674,12 +621,9 @@ function normalizeDates() {
       const key = new Date(Number(time) * 1000).toDateString();
       if (date === key) continue;
       date = key;
-      const marker = template("timeline-date");
-      $("[data-day]",marker).dataset.day = time;
-      message.before(marker);
+      message.before(dayDivider(time));
     }
   }
-  labelDates(timeline);
 }
 function reveal(id, scope = timeline) {
   const message = scope.querySelector(`[data-message="${Number(id)}"]`);
@@ -747,29 +691,8 @@ scroller.addEventListener("scroll", () => {
 }, { passive: true });
 
 function jumpToDate(when) {
-  const layout = template("jump-date");
-  const input = $("input", layout);
-  const shortcuts = $(".jump-date-options", layout);
-  const today = new Date();
-  const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
-  input.value = localDateTime(when).slice(0, 10);
-  input.max = localDateTime(+today / 1000).slice(0, 10);
-  for (let offset = 0; offset <= 7; offset++) {
-    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, 12);
-    const option = template("jump-date-option");
-    const button = $("button", option);
-    button.dataset.quickDate = localDateTime(+date / 1000).slice(0, 10);
-    button.textContent = offset === 0 ? "Today" : offset === 1 ? "Yesterday" : `Last ${weekday.format(date)}`;
-    shortcuts.append(option);
-  }
-  shortcuts.onclick = (event) => {
-    const button = event.target.closest("[data-quick-date]");
-    if (button && !$(".primary", input.form).disabled) {
-      input.value = button.dataset.quickDate;
-      input.form.requestSubmit();
-    }
-  };
-  modalForm("Jump to date", layout, "Jump", async (values) => {
+  const fields = mountPromptFields({ kind: "date", value: when });
+  modalForm("Jump to date", fields, "Jump", async (values) => {
     const day = new Date(values.get("day") + "T00:00:00");
     if (Number.isNaN(+day)) throw Error("Choose a date.");
     await loadTimeline({ day: Math.floor(+day / 1000) });
@@ -794,7 +717,19 @@ function clearContext(reset = false) {
   forgetMentions(composer);
   updateComposerContext();
 }
+let closeEmpty;
+function clearEmpty() {
+  closeEmpty?.();
+  closeEmpty = null;
+}
+function showEmptyWorkspace(kind) {
+  panels.clear();
+  const { content, close } = mountNotice(kind);
+  showPanel("chat", content);
+  closeEmpty = close;
+}
 function showChat() {
+  clearEmpty();
   ++viewEpoch;
   state.view = "chat";
   update({ panel: false, view: state.view });
@@ -803,6 +738,7 @@ function showChat() {
   watchLive();
 }
 function showPanel(nav, content, { history: updateHistory = true, params } = {}) {
+  clearEmpty();
   ++viewEpoch;
   state.view = nav;
   update({ panel: true, view: nav });
@@ -934,7 +870,7 @@ async function switchWorkspace(id, target = 0, push = true) {
   else {
     state.channel = 0;
     drawerOpen(false);
-    showPanel("chat", template("empty-workspace"));
+    showEmptyWorkspace("empty-workspace");
     setUrl(push);
   }
 }
@@ -986,7 +922,7 @@ async function refreshWorkspace(ws) {
       state.thread = 0;
       clearOutbox(timeline);
       timeline.replaceChildren();
-      showPanel("chat", template("empty-workspace"));
+      showEmptyWorkspace("empty-workspace");
       setUrl(false);
     }
     return;
@@ -1145,7 +1081,7 @@ async function handleLiveUpdate(ws, channel, update) {
     else {
       state.workspace = state.channel = state.thread = 0;
       await syncSidebar();
-      showPanel("chat", template("no-workspaces"));
+      showEmptyWorkspace("no-workspaces");
       history.replaceState(null, "", "/");
     }
     return;
@@ -1641,8 +1577,7 @@ async function uploadAttachments(form, files) {
 function format(type, field = composer) {
   const [from, to] = markupSelection(field);
   if (type === "link" && from !== to) {
-    const fields = template("link-fields");
-    $("[name=label]", fields).value = field.value.slice(from, to);
+    const fields = mountPromptFields({ kind: "link", value: field.value.slice(from, to) });
     modalForm(
       "Insert link",
       fields,
@@ -1667,7 +1602,7 @@ const reactions = createReactions({ api, fragment: reactionFragment, showError }
 async function emojiPicker({ reactionMessage, field = composer, status = false, onPick } = {}) {
   let canceled = false, cleanup;
   const box = popup(reactionMessage ? "Add reaction" : status ? "Choose status emoji" : "Insert emoji",
-    document.createDocumentFragment(), {
+    undefined, {
       close: () => {
         canceled = true;
         cleanup?.();
@@ -1778,7 +1713,7 @@ async function recordMessage(mode, form) {
   const target = composerInfo(form);
   if (!target.channel || (form.id !== "composer" && !target.thread)) return;
   let canceled = false, cleanup;
-  const box = popup(video ? "Record a video message" : "Record a voice message", document.createDocumentFragment(), {
+  const box = popup(video ? "Record a video message" : "Record a voice message", undefined, {
     close: () => {
       canceled = true;
       cleanup?.();
@@ -1951,8 +1886,7 @@ function schedule(field) {
   const body = mentionPayload(field).trim();
   if (!body) return toast("Write a message first.");
   const route = path(target.channel, target.workspace), quote = thread ? 0 : state.quote?.id || 0;
-  const fields = document.createDocumentFragment();
-  const close = mountScheduleFields(fields, { clockOptions: clockOptions() });
+  const fields = mountScheduleFields({ clockOptions: clockOptions() });
   const key = nonce();
   return modalForm("Schedule message", fields, "Schedule send", async (data) => {
     const due = Math.round(new Date(data.get("send_at")).getTime() / 1000);
@@ -1969,7 +1903,7 @@ function schedule(field) {
       await composerScopes.get(field.form)?.refresh?.();
     }
     toast("Message scheduled.");
-  }, { close });
+  });
 }
 
 async function refreshScheduledView() {
@@ -1981,9 +1915,8 @@ async function editScheduled(target) {
   const base = workspacePath(), version = viewEpoch, id = +target.dataset.scheduleId;
   const editor = await api(base + "/scheduled/" + id + "?data=1");
   if (base !== workspacePath() || version !== viewEpoch) return;
-  const fields = document.createDocumentFragment();
-  const close = mountScheduleFields(fields, { editor, clockOptions: clockOptions() });
-  const field = $("textarea", fields);
+  const fields = mountScheduleFields({ editor, clockOptions: clockOptions() });
+  const field = $("textarea", fields.content);
   const route = base + "/c/" + editor.channel_id;
   restoreMentionPayload(field, field.value);
   const box = modalForm("Edit scheduled message", fields, "Save scheduled message", async (data) => {
@@ -1991,7 +1924,7 @@ async function editScheduled(target) {
     await api(route + "/scheduled", { id, generation: editor.generation, due, body: mentionPayload(field).trim() });
     await refreshScheduledView();
     toast("Scheduled message updated.");
-  }, { close });
+  });
   bindMarkup(field);
   bindMentions(field, $("form", box), api, () => route);
 }
@@ -2019,7 +1952,7 @@ function conversationAction(action, title, detail) {
         state.thread = 0;
         clearOutbox(timeline);
         timeline.replaceChildren();
-        showPanel("chat", template("empty-workspace"));
+        showEmptyWorkspace("empty-workspace");
         setUrl(false);
       }
     }
@@ -2082,9 +2015,9 @@ const operations = {
   "cancel-dm": () => {
     if (history.state?.dmFromChat) history.back();
     else if (state.channel) return selectChannel(state.channel, { push: false });
-    else showPanel("chat", template("empty-workspace"));
+    else showEmptyWorkspace("empty-workspace");
   },
-  help: () => popup("Using Super Simple Chat", template("help")),
+  help: () => popup("Using Super Simple Chat", mountNotice("help")),
   details: () => {
     if (!grid.classList.contains("no-drawer")) closeDrawer();
     else {
@@ -2114,10 +2047,9 @@ const operations = {
   "record-voice": (target) => recordMessage("voice", target.form),
   "record-video": (target) => recordMessage("video", target.form),
   call: () => {
-    if (!state.data.calls) return popup("Calls aren’t configured", template("calls-unavailable"));
+    if (!state.data.calls) return popup("Calls aren’t configured", mountNotice("calls-unavailable"));
     if (selected().room) return runMeeting("join", selected().room);
-    const fields = template("call-fields");
-    $("select", fields).value = state.data.me.call_mode || "video";
+    const fields = mountPromptFields({ kind: "call", value: state.data.me.call_mode || "video" });
     return modalForm(
           "Start a call",
           fields,
@@ -2153,7 +2085,7 @@ const operations = {
         return;
       } catch {}
     }
-    popup("Install Super Simple Chat", template("install"));
+    popup("Install Super Simple Chat", mountNotice("install"));
   },
   signout: async () => {
     await preparePush(api).then((device) => configurePush(api, false, device)).catch(() => {});
@@ -2444,7 +2376,7 @@ async function boot() {
   if (ws) await switchWorkspace(ws.id, Number(openAt.get("c")), null);
   else {
     await syncSidebar();
-    showPanel("chat", template("no-workspaces"));
+    showEmptyWorkspace("no-workspaces");
   }
   const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (detected && detected !== root.me.detected_timezone) {

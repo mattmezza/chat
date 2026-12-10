@@ -5,7 +5,6 @@
   import ConversationBadge from "./ConversationBadge.svelte";
   import SidebarGroups from "./SidebarGroups.svelte";
   import WorkspaceIcon from "./WorkspaceIcon.svelte";
-  import WorkspaceTemplates from "./WorkspaceTemplates.svelte";
   import { displayName, presence, unreadLabel } from "./presentation.js";
 
   let { ui } = $props();
@@ -246,4 +245,3 @@
     </div>
 </section>
 <div id="toast" class="toast" role="status" hidden={!$ui.toast}>{$ui.toast || ""}</div>
-<WorkspaceTemplates />

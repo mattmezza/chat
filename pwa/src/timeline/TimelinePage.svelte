@@ -1,4 +1,5 @@
 <script>
+  import DayDivider from './DayDivider.svelte';
   import Message from './Message.svelte';
   let { page, thread, showEmpty } = $props();
 </script>
@@ -11,7 +12,7 @@
   {/if}
   {#each page.messages as message, index (message.id)}
     {#if !thread && (!index || Math.floor(page.messages[index - 1].created / 86400) !== Math.floor(message.created / 86400))}
-      <div class="date-rule"><button type="button" data-do="jump-date" aria-label="Jump to date" data-day={message.created}></button></div>
+      <DayDivider day={message.created} />
     {/if}
     <Message {message} {page} />
   {:else}
