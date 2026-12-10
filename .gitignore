@@ -18,4 +18,8 @@ __pycache__/
 
 /backend/build/
 /backend/*.db*
+/backend/mail/
+/backend/files/
+/backend/exports/
+/backend/uploads/
 /backend/objects/

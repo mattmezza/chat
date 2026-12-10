@@ -4,6 +4,9 @@ build
 node_modules
 uploads
 objects
+mail
+files
+exports
 *.db*
 .env
 .env.*
@@ -11,6 +14,13 @@ docs
 
 backend/build
 backend/*.db*
+backend/.env
+backend/.env.*
+backend/mail
+backend/files
+backend/exports
+backend/uploads
 backend/objects
 www/node_modules
 www/dist
+www/.wrangler
