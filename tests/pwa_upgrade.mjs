@@ -9,14 +9,13 @@ import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 
-// Use a legacy browser binary from v0.7.8 or v0.9.0.
 const [legacyPath, currentPath = 'build/supersimplechat'] = process.argv.slice(2);
 assert.ok(legacyPath, 'Usage: node tests/pwa_upgrade.mjs LEGACY_BINARY [CURRENT_BINARY]');
 const legacy = resolve(legacyPath), current = resolve(currentPath);
 const version = app => JSON.parse(execFileSync(app, ['version', '--json'], {encoding:'utf8'}));
 const previous = version(legacy);
 const previousVersion = previous.supersimplechat.replace(/^v/, '');
-assert.ok(['0.7.8', '0.9.0'].includes(previousVersion) && !previous.svelte);
+assert.ok(previous.svelte || ['0.7.8', '0.9.0'].includes(previousVersion));
 const release = version(current);
 assert.ok(release.svelte);
 
@@ -92,7 +91,8 @@ try {
     const {channels:[channel]} = await (await original.request.get(base + workspaceApi + '/state')).json();
     const conversation = `${workspacePath}/channel/${channel.id}`;
     await original.goto(base + conversation);
-    assert.equal(await original.locator('script[src^="/assets/chat/app.js"]').count(), 1);
+    const previousScript = previous.svelte ? 'script[src$="/workspace.js"]' : 'script[src^="/assets/chat/app.js"]';
+    assert.equal(await original.locator(previousScript).count(), 1);
     const csrf = await original.locator('meta[name="csrf-token"]').getAttribute('content');
     const body = 'Kept across the application upgrade';
     const before = await original.request.post(base + `${workspaceApi}/c/${channel.id}/messages/send`, {
@@ -102,7 +102,7 @@ try {
     await original.getByText(body, {exact:true}).waitFor(timeout);
     await original.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, timeout);
     const [legacyCache] = await original.evaluate(() => caches.keys());
-    assert.match(legacyCache, /^supersimplechat-shell-v\d+$/);
+    assert.match(legacyCache, previous.svelte ? /^supersimplechat-shell-[a-f0-9]{24}$/ : /^supersimplechat-shell-v\d+$/);
 
     await stop();
     await start(current);
@@ -119,7 +119,10 @@ try {
     assert.equal(shell.status(), 200);
     assert.match(shell.headers()['cache-control'], /private.*no-store/);
     await warm.getByText(`Version ${release.supersimplechat}`, {exact:true}).waitFor(timeout);
-    assert.equal(await original.locator('meta[name="application-version"]').count(), 0);
+    if (previous.svelte) {
+        assert.equal(await original.locator('meta[name="application-version"]').getAttribute('content'), previous.supersimplechat);
+        assert.notEqual(cache, legacyCache);
+    } else assert.equal(await original.locator('meta[name="application-version"]').count(), 0);
     const path = await warm.locator('script[src$="/workspace.js"]').getAttribute('src');
     const [, build] = /^\/assets\/pwa\/([a-f0-9]{24})\/workspace\.js$/.exec(path);
     const script = await publicAsset(path, /public.*max-age=31536000.*immutable/);

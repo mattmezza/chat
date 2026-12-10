@@ -71,6 +71,12 @@ jobs:
           echo 'a097d1d1daeff1d5f4c0ea19668a610306a2f283d21d697ad4e68db11d8b0cca  artifacts/legacy-chat' | sha256sum -c
           chmod +x artifacts/legacy-chat
           node tests/pwa_upgrade.mjs artifacts/legacy-chat "$CHAT_TEST_APP"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/mattmezza/supersimple.chat/releases/download/v0.10.0/supersimplechat-linux-amd64 \
+            -o artifacts/svelte-chat
+          echo 'c2b9071a8cda1c217b057b08d5d1ca7606c316633b4dc8d5a7204f44ea9274ae  artifacts/svelte-chat' | sha256sum -c
+          chmod +x artifacts/svelte-chat
+          node tests/pwa_upgrade.mjs artifacts/svelte-chat "$CHAT_TEST_APP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: supersimplechat-${{ matrix.arch }}
