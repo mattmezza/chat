@@ -28,9 +28,14 @@ static bare_response *asset(bare_request *r)
         name = "manifest.webmanifest";
     if (matching(path, "/offline"))
         name = "offline.html";
-    /* Revalidated by content ETag: a 304 costs one round trip instead of the whole file. */
+    const char *build = param(r, "build");
+    bool versioned = *build != '\0';
+    if (versioned && strcmp(build, app_asset_build))
+        return problem(r, 404, "This asset belongs to a different release.");
+    /* Esbuild chunk names also identify their bytes on the older URL scheme. */
+    bool immutable = versioned || !strncmp(name, "chunk-", 6);
     for (size_t i = 0; i < app_asset_count; i++)
-        if (!strcmp(name, app_assets[i].name)) return bare_asset_reply(r, &app_assets[i].asset, false);
+        if (!strcmp(name, app_assets[i].name)) return bare_asset_reply(r, &app_assets[i].asset, immutable);
     return problem(r, 404, "Asset unavailable.");
 }
 
@@ -149,6 +154,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/app/{key}/{screen}/{selection}", BARE_OPTIONAL_SESSION, home),
     ROUTE(BARE_GET, "/login", BARE_PUBLIC, login_page),
     ROUTE(BARE_GET, "/assets/app.css", BARE_PUBLIC, css),
+    ROUTE(BARE_GET, "/assets/pwa/{build}/{asset}", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/assets/chat/{asset}", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/sw.js", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/manifest.webmanifest", BARE_PUBLIC, asset),

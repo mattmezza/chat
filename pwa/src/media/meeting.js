@@ -1,8 +1,9 @@
 import { flushSync, mount, unmount } from "svelte";
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import Meeting from "./Meeting.svelte";
 import ParticipantTile from "./ParticipantTile.svelte";
-import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-v0.1.0.js";
+import { createBackgroundProcessor, supportsBackgroundEffects } from "./background-effects.js";
+import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-f82cf6c.js";
 
 export function createMeeting(ui) {
   const { api, path, upload, toast, updateMini, getState, refresh, clearOutbox,
@@ -133,6 +134,8 @@ export function createMeeting(ui) {
       waiting: true,
       controls: {},
       devices: {},
+      effectsAvailable: supportsBackgroundEffects(),
+      background: "off",
     });
     mountedCall = current;
     current.component = flushSync(() => mount(Meeting, { target: root, props: { view: current.view } }));
@@ -620,6 +623,21 @@ export function createMeeting(ui) {
     await Promise.all(outputs.map((element) => element.setSinkId(value)));
     current.speaker = value;
   }
+  root.addEventListener("change", async (event) => {
+    const current = call;
+    if (!event.target.matches("[data-camera-background]") || !current?.sdk) return;
+    const value = event.target.value;
+    render({ backgroundBusy: true }, current);
+    try {
+      await current.sdk.setCameraProcessor(value === "off" ? null : createBackgroundProcessor({ mode: "blur", strength: value }));
+      render({ background: value }, current);
+    } catch (reason) {
+      event.target.value = get(current.view).background;
+      notice(reason.message || "Camera background could not be applied.");
+    } finally {
+      render({ backgroundBusy: false }, current);
+    }
+  });
   root.addEventListener("change", async (event) => {
     const { device } = event.target.dataset;
     const current = call;

@@ -3,18 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="application-version" content="{{version}}">
 <meta name="theme-color" content="#142749">
 <meta name="csrf-token" content="{{csrf}}">
 <meta property="og:site_name" content="Super Simple Chat">
 <meta property="og:image" content="{{social_preview}}">
 <meta name="description" content="Super Simple Chat is your team’s workspace for messages, files, and meetings.">
 <title>Super Simple Chat · Workspace</title>
-<link rel="icon" href="/assets/chat/icon-192.png">
-<link rel="apple-touch-icon" href="/assets/chat/icon-192.png">
+<link rel="icon" href="/assets/pwa/{{asset_build}}/icon-192.png">
+<link rel="apple-touch-icon" href="/assets/pwa/{{asset_build}}/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="/assets/app.css">
-<script defer src="/assets/chat/theme.js"></script>
-<script type="module" src="/assets/chat/workspace.js"></script>
+<link rel="stylesheet" href="/assets/pwa/{{asset_build}}/app.css">
+<script defer src="/assets/pwa/{{asset_build}}/theme.js"></script>
+<script type="module" src="/assets/pwa/{{asset_build}}/workspace.js"></script>
 {{{reload}}}
 </head>
 <body>

@@ -6,6 +6,7 @@ import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, setMarkupPlaceholder, syncMarkup,
 } from "/assets/chat/markup.js?v=16";
+import { dismissReadNotifications, observeActivity } from "./read-activity.js";
 import { createReactions } from "./reactions.js";
 import { canPost } from "./presentation.js";
 
@@ -16,6 +17,7 @@ export function startWorkspace({
 }) {
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
+observeActivity(document.body, ids => api("/activity", { ids }));
 const grid = $("#body-grid");
 const detailsBody = $("#drawer-body");
 const threadScroll = () => $(".thread-reader",detailsBody);
@@ -203,6 +205,7 @@ touchKeyboard.addEventListener("change", () => update({ hideComposerHint: state.
 
 function updateActivity(count = 0, snoozing = false) {
   update({ unread: count, snoozing });
+  if (!count) void dismissReadNotifications();
   if (navigator.setAppBadge && count && !snoozing) navigator.setAppBadge(count).catch(() => {});
   else if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
 }

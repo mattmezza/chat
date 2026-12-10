@@ -1,14 +1,21 @@
 const appPath = /^\/app\/[a-f0-9]{10}(?:\/|$)/;
-const chunkPath = /^\/assets\/chat\/chunk-[A-Z0-9]+\.js$/;
+const immutablePath = /^\/assets\/pwa\/[a-f0-9]{24}\//;
 const cached = (path) => caches.match(path, { cacheName: SHELL });
 
+async function publicAsset(url) {
+  const response = await fetch(url, {
+    cache: immutablePath.test(url) ? "default" : "no-cache",
+    credentials: "omit", redirect: "error", integrity: ASSET_INTEGRITY[url],
+  });
+  if (!response.ok || /\b(?:private|no-store)\b/i.test(response.headers.get("Cache-Control") || ""))
+    throw Error(`Unable to cache public asset ${url}`);
+  return response;
+}
+
 async function installShell() {
-  const assets = await Promise.all(Object.entries(ASSET_INTEGRITY).map(async ([url, integrity]) => {
-    const response = await fetch(url, { cache: "no-store", credentials: "omit", redirect: "error", integrity });
-    if (!response.ok || /\b(?:private|no-store)\b/i.test(response.headers.get("Cache-Control") || ""))
-      throw Error(`Unable to cache public asset ${url}`);
-    return [url, response];
-  }));
+  // Video effects are optional and can be fetched when the user first enables one.
+  const urls = Object.keys(ASSET_INTEGRITY).filter(url => !/\/effects-[^/]+$/.test(url));
+  const assets = await Promise.all(urls.map(async url => [url, await publicAsset(url)]));
   const cache = await caches.open(SHELL);
   try {
     await Promise.all(assets.map(([url, response]) => cache.put(url, response)));
@@ -43,9 +50,15 @@ self.addEventListener("fetch", (event) => {
   ) {
     event.respondWith(fetch(request).catch(async () => await cached("/offline") || Response.error()));
   } else if (Object.hasOwn(ASSET_INTEGRITY, url.pathname)) {
-    // Chunk names identify their contents. Stable URLs check the server for updates.
-    if (chunkPath.test(url.pathname))
-      event.respondWith(cached(url.pathname).then((response) => response || fetch(request)));
+    if (immutablePath.test(url.pathname))
+      event.respondWith((async () => {
+        const hit = await cached(url.pathname);
+        if (hit) return hit;
+        const response = await publicAsset(url.pathname);
+        const cache = await caches.open(SHELL);
+        await cache.put(url.pathname, response.clone());
+        return response;
+      })());
     else
       event.respondWith(fetch(request).catch(async () => await cached(url.pathname) || Response.error()));
   }
@@ -58,7 +71,7 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(data.title || "Super Simple Chat", {
       body: data.body || "You have unread activity.",
       icon: "/assets/chat/icon-192.png", badge: "/assets/chat/notification-badge.png",
-      tag: "chat-activity", renotify: false, data: { workspace: data.workspace },
+      tag: "chat-activity", renotify: false, data: { workspace: data.workspace, activity: data.activity },
     }),
     count && self.navigator.setAppBadge ? self.navigator.setAppBadge(count).catch(() => {}) : Promise.resolve(),
   ]));

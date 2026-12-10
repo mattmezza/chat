@@ -497,8 +497,16 @@ bare_response *activity_write(bare_request *r)
     Context c;
     if (!context_open(&c,r,true)) return problem(r,403,"Please sign in.");
     Id id=p.id;
-    bool saved=run_sql(c.db,"UPDATE activity SET read_at=unixepoch() WHERE user_id=?1 AND read_at IS NULL AND (?2=0 OR id=?2)",
-        "ii",c.actor->id,id) && context_commit(&c);
+    bool saved=true;
+    if (p.has_ids) {
+        for (size_t i=0;saved && i<p.ids.count;i++)
+            saved=run_sql(c.db,"UPDATE activity SET read_at=unixepoch() WHERE user_id=? AND id=? AND read_at IS NULL",
+                "ii",c.actor->id,(Id)p.ids.items[i]);
+    } else {
+        saved=run_sql(c.db,"UPDATE activity SET read_at=unixepoch() WHERE user_id=?1 AND read_at IS NULL AND (?2=0 OR id=?2)",
+            "ii",c.actor->id,id);
+    }
+    saved=saved && context_commit(&c);
     context_close(&c);
     return saved ? ok(r) : problem(r,503,"Activity could not be updated.");
 }

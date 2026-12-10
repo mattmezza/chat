@@ -603,7 +603,9 @@ bare_response *channel_action(bare_request *r)
     Id default_channel=number(c.db,"SELECT auto_join FROM channels WHERE id=?","i",ch);
     if (!strcmp(action,"mark-read")) {
         success=run_sql(c.db,"INSERT INTO channel_reads SELECT ?,?,coalesce(max(id),0) FROM messages WHERE channel_id=? "
-            "ON CONFLICT(channel_id,user_id) DO UPDATE SET last_id=max(last_id,excluded.last_id)","iii",ch,actor,ch);
+            "ON CONFLICT(channel_id,user_id) DO UPDATE SET last_id=max(last_id,excluded.last_id)","iii",ch,actor,ch) &&
+            run_sql(c.db,"UPDATE activity SET read_at=unixepoch() WHERE user_id=? AND read_at IS NULL "
+                "AND message_id IN (SELECT id FROM messages WHERE channel_id=?)","ii",actor,ch);
     } else if ((!strcmp(action, "hide") || !strcmp(action, "restore")) && !regular) {
         success = !strcmp(action, "restore")
             ? run_sql(c.db, "DELETE FROM hidden_dms WHERE channel_id=? AND user_id=?", "ii", ch, actor)

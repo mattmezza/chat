@@ -659,6 +659,7 @@ static const char *const projection =
     " THEN NULL WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,"
     "EXISTS(SELECT 1 FROM bots WHERE user_id=u.id) bot,m.slack_ts IS NOT NULL imported,"
     "EXISTS(SELECT 1 FROM members wm WHERE wm.user_id=u.id AND wm.workspace_id=scope.workspace_id) workspace_member,"
+    "(SELECT id FROM activity WHERE user_id=?2 AND message_id=m.id AND read_at IS NULL) unread_activity,"
     "coalesce((SELECT enabled FROM thread_followers WHERE message_id=m.id AND user_id=?2),m.user_id=?2) followed,"
     "CASE WHEN q.channel_id<>m.channel_id THEN '' WHEN q.deleted_at IS NOT NULL THEN 'Message deleted' "
     "ELSE substr(q.body,1,512) END quote_body,"
@@ -1097,6 +1098,7 @@ static Json *timeline_data(const Context *c, Json *pages[2], Json *prefs, bool j
     add_int(out,"latest",latest);
     add_int(out,"revision",revision);
     add_int(out,"focus",focus);
+    add_int(out,"auto_read",!item(prefs,"mark_read") || flag(prefs,"mark_read"));
     add_int(out,"unread",unread);
     if (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions")) {
         const char *const keys[]={"reaction_1","reaction_2","reaction_3"}, *const defaults[]={"👍","✅","👀"};
@@ -1485,7 +1487,8 @@ static const char *media_type(const char *input)
 {
     static const char *const types[] = {"audio/webm", "audio/ogg",  "audio/mp4", "audio/mpeg",
                                         "audio/wav",  "video/webm", "video/mp4", "image/png",
-                                        "image/jpeg", "image/webp", "image/gif", "application/pdf"};
+                                        "image/jpeg", "image/webp", "image/gif", "image/avif",
+                                        "image/heic", "image/heif", "application/pdf"};
     size_t len = strcspn(input, ";");
     for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++)
         if (len == strlen(types[i]) && !strncasecmp(input, types[i], len))

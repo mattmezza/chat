@@ -3,16 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="application-version" content="{{version}}">
 <meta name="theme-color" content="#122343">
 <meta property="og:title" content="Super Simple Chat">
 <meta property="og:description" content="Team chat you can host yourself.">
 <meta property="og:image" content="{{social_preview}}">
 <title>{{title}} · Super Simple Chat</title>
-<link rel="icon" href="/assets/chat/icon-192.png">
-<link rel="stylesheet" href="/assets/app.css">
-<link rel="stylesheet" href="/assets/chat/login.css">
-<script defer src="/assets/chat/theme.js"></script>
-<script type="module" src="/assets/chat/auth.js"></script>
+<link rel="icon" href="/assets/pwa/{{asset_build}}/icon-192.png">
+<link rel="stylesheet" href="/assets/pwa/{{asset_build}}/app.css">
+<link rel="stylesheet" href="/assets/pwa/{{asset_build}}/login.css">
+<script defer src="/assets/pwa/{{asset_build}}/theme.js"></script>
+<script type="module" src="/assets/pwa/{{asset_build}}/auth.js"></script>
 {{{reload}}}
 </head>
 <body class="auth-page" data-auth-screen="login" data-title="{{title}}" data-subtitle="{{subtitle}}"
@@ -22,7 +23,7 @@
       data-demo="{{demo}}" data-sso-url="{{sso_url}}" data-sso-label="{{sso_label}}">
 <noscript>
     <main class="auth-main">
-        <a class="auth-brand" href="/login"><img src="/assets/chat/brand-mark.png" width="36" height="36" alt=""><span>Super Simple Chat</span></a>
+        <a class="auth-brand" href="/login"><img src="/assets/pwa/{{asset_build}}/brand-mark.png" width="36" height="36" alt=""><span>Super Simple Chat</span></a>
         <div class="auth-card">
             <div class="auth-card-title">
                 <p class="auth-workspace">{{workspace}}</p>

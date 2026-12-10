@@ -6,7 +6,8 @@ CC ?= cc
 PYTHON ?= python3
 PKG_CONFIG ?= pkg-config
 PROFILE ?= native
-VERSION ?= dev
+GIT_REVISION := $(shell git rev-parse --short=12 HEAD 2>/dev/null)
+VERSION ?= $(if $(GIT_REVISION),dev-$(GIT_REVISION),dev-source)
 override NETWORK = 1
 override TLS = 1
 CFLAGS ?= -O2 -g

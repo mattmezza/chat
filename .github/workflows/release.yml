@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           docker build --build-arg "CHAT_VERSION=$RELEASE_TAG" --tag supersimplechat-release .
-          docker run --rm supersimplechat-release version --json
+          docker run --rm supersimplechat-release version --json | jq --arg release "$RELEASE_TAG" -e '.supersimplechat == $release'
           container=$(docker create supersimplechat-release)
           trap 'docker rm -f "$container" >/dev/null' EXIT
           mkdir artifacts

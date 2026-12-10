@@ -193,7 +193,7 @@ The dedicated database preserves conversation URLs under the new hostname, invit
 
 ### Audio and video calls
 
-Deploy [Videocalls](https://github.com/mattmezza/videocalls/tree/v0.1.0) as a separate service using its [deployment guide](https://github.com/mattmezza/videocalls/blob/v0.1.0/docs/deployment.md). Set its `origin` to the exact public URL of your Super Simple Chat instance. Configure the public media address, UDP range, and TURN endpoints on Videocalls. Super Simple Chat serves the [pinned v0.1.0 browser SDK](https://github.com/mattmezza/videocalls/blob/c91775ab7d81a5f68857d154a338a2bef1a74b0b/sdk/videocalls.mjs) from its own origin.
+Deploy [Videocalls](https://github.com/mattmezza/videocalls/tree/v0.1.0) as a separate service using its [deployment guide](https://github.com/mattmezza/videocalls/blob/v0.1.0/docs/deployment.md). Set its `origin` to the exact public URL of your Super Simple Chat instance. Configure the public media address, UDP range, and TURN endpoints on Videocalls. Super Simple Chat serves the [browser SDK pinned to f82cf6c](https://github.com/mattmezza/videocalls/blob/f82cf6c73cd6c401e00c72a6635367ab8b676198/sdk/videocalls.mjs) from its own origin.
 
 | Setting | Example |
 | --- | --- |
@@ -203,7 +203,7 @@ Deploy [Videocalls](https://github.com/mattmezza/videocalls/tree/v0.1.0) as a se
 | `SSC_VIDEOCALLS_CA_FILE` | Optional trust bundle for a private control API CA |
 | `SSC_CALL_RECORDINGS` | Set to `1` to enable browser recording when S3 storage is configured. Default `0`. |
 
-Browser clients must be able to connect to the configured signaling origin. The integration currently accepts one signaling origin per installation. Keep the control API restricted to the backend. Super Simple Chat checks channel membership before requesting short-lived join credentials. Call hosts and channel managers can end a call or remove participants. Each call posts a system message with its join link and chat thread. When the call ends, the message shows its duration and participant count. Minimize a call into a movable live preview. Customize your temporary call status under **Preferences → Audio & video**. Recording is opt-in and limited to one participant at a time, ten minutes, and the configured upload ceiling. The recording is uploaded to S3 and posted to the call thread. Voice and video messages are available on installations with or without Videocalls. [Call and recording documentation](https://supersimple.chat/docs/calls/)
+Browser clients must be able to connect to the configured signaling origin. The integration currently accepts one signaling origin per installation. Keep the control API restricted to the backend. Super Simple Chat checks channel membership before requesting short-lived join credentials. Call hosts and channel managers can end a call or remove participants. Each call posts a system message with its join link and chat thread. When the call ends, the message shows its duration and participant count. Minimize a call into a movable live preview. Customize your temporary call status under **Preferences → Audio & video**. Recording is opt-in and limited to one participant at a time, ten minutes, and the configured upload ceiling. The recording is uploaded to S3 and posted to the call thread. During a video call, open **Audio & video → Camera background** for portrait or standard blur. Supported browsers fetch the segmentation model on first use and process the camera on the device. Voice and video messages are available on installations with or without Videocalls. [Call and recording documentation](https://supersimple.chat/docs/calls/)
 
 For a loopback demo, run these commands from the Super Simple Chat checkout with the Videocalls executable on your path.
 
@@ -383,9 +383,13 @@ uv run --no-project --with websockets python tests/write_benchmark.py
 | `tests/` | Browser, HTTP, deployment, and performance tests |
 | `deploy/` | Production deployment configuration |
 
+The running release appears in **Preferences → Advanced → About Super Simple Chat**. A checkout built with Make displays `dev-<commit>`. For a local Docker build, pass `--build-arg CHAT_VERSION=dev-$(git rev-parse --short=12 HEAD)`. Published executables and images display their release tag.
+
+Public PWA assets use a content-derived URL under `/assets/pwa/` and a one-year immutable cache lifetime. The service worker checks the integrity of the new shell before activation. Keep `/sw.js` and `/manifest.webmanifest` revalidated. When using a CDN, let private sessions, API responses, and attachments bypass the shared cache. A normal deployment switches asset URLs automatically.
+
 ## Build and test
 
-On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.9.3](https://github.com/mattmezza/bare/tree/e4ac11166aa4c13c0b8559cb252bcb0049307f66). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
+On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.9.4](https://github.com/mattmezza/bare/tree/1e7c08d75cbdc33cd187bfd2edce294e92074a28). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
 
 ```sh
 make -j4 test
