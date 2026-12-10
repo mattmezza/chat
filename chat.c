@@ -1208,7 +1208,7 @@ static Id insert_draft(Context *c, const char *body, Draft *d, Id quote, Id thre
         return 0;
     Id id = sqlite3_last_insert_rowid(c->db);
     return (!d->links || store_message_links(c->db,id,d->urls,d->links)) &&
-        message_delivery(c->db,c->workspace,id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
+        message_delivery(context_tx(c),c->workspace,id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
 }
 
 Id insert_message(Context *c, const char *body, Id quote, Id thread, const char *nonce)

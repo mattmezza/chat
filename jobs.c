@@ -1,5 +1,6 @@
 #include "chat.h"
 #include "bare_jobs.h"
+#include "bare_webhook.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -219,8 +220,9 @@ bare_response *scheduled_edit_fields(bare_request *r)
 }
 #endif
 
-static bool deliver_scheduled(sqlite3 *db, Id id, Id generation)
+static bool deliver_scheduled(bare_tx *tx, Id id, Id generation)
 {
+    sqlite3 *db = bare_tx_sqlite(tx);
     Json *list = rows(db, "SELECT * FROM scheduled_messages WHERE id=? AND generation=? AND state='pending'", "ii", id,generation);
     Json *row = json_object_array_get_idx(list, 0);
     bool success = true;
@@ -234,7 +236,7 @@ static bool deliver_scheduled(sqlite3 *db, Id id, Id generation)
             (!quote || number(db, "SELECT 1 FROM messages WHERE id=? AND channel_id=?", "ii", quote, channel)) &&
             (!thread || number(db, "SELECT 1 FROM messages WHERE id=? AND channel_id=? AND thread_id IS NULL",
                             "ii", thread, channel));
-        Context c = {.db = db, .actor = &actor, .channel = channel, .workspace = workspace};
+        Context c = {.db = db, .tx = tx, .actor = &actor, .channel = channel, .workspace = workspace};
         success = (!allowed || insert_message(&c, str(row, "body"), quote, thread, "")) &&
             run_sql(db, "UPDATE scheduled_messages SET state=? WHERE id=?", "si", allowed ? "sent" : "failed", id);
     }
@@ -262,7 +264,7 @@ static bare_status scheduled_message_job(void *context, const bare_job *job, con
     Id id=strtoll(job->payload,&tail,10), generation=*tail==':' ? integer(tail+1) : 1;
     bare_tx *tx;
     sqlite3 *db = db_begin(app, true, &tx);
-    bool completed = db && db_end(tx, deliver_scheduled(db,id,generation));
+    bool completed = db && db_end(tx, deliver_scheduled(tx,id,generation));
     /* The last of the job's 8 attempts stops showing the message as pending. */
     if (!completed && job->attempt>=8 && (db = db_begin(app, true, &tx)))
         db_end(tx, run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND generation=? AND state='pending'",
@@ -287,5 +289,6 @@ static bare_status invitation_mail_job(void *context, const bare_job *job, const
 const bare_job_handler chat_job_handlers[] = {
     {"scheduled_message", scheduled_message_job}, {"notification_delivery", notification_job},
     {"account_mail", account_mail_job}, {"invitation_mail", invitation_mail_job},
+    {BARE_WEBHOOK_DELIVERY_JOB, webhook_job},
 };
 const size_t chat_job_handler_count = sizeof(chat_job_handlers)/sizeof(*chat_job_handlers);

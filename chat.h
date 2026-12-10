@@ -28,6 +28,7 @@ typedef struct {
     char workspace_key[11];
     const char *role;
     Json *mentions; /* optional per-request cache of mention_name answers */
+    bare_tx *tx;    /* outside requests: the transaction behind db, for bare's enqueue APIs */
 } Context;
 typedef struct {
     char *data;
@@ -99,6 +100,7 @@ bool context_open(Context *, bare_request *, bool);
 bool context_write(Context *);
 bool context_commit(Context *);
 void context_close(Context *);
+bare_tx *context_tx(const Context *);
 Id preference_workspace(const Context *);
 bool prefers_display_names(const Context *);
 const char *person_name(Json *, bool);
@@ -115,7 +117,7 @@ bool channel_manage(const Context *);
 bool admin(const Context *);
 void audit(sqlite3 *, Id, Id, const char *, const char *);
 void retention(const app_state *, Id);
-bool message_delivery(sqlite3 *, Id, Id);
+bool message_delivery(bare_tx *, Id, Id);
 Id insert_message(Context *, const char *, Id, Id, const char *);
 bool message_edit_open(const Context *, Id message);
 bool delete_message(const Context *, Id message);
@@ -171,7 +173,7 @@ bare_response *slack_hook(bare_request *);
 bare_response *slash_command(bare_request *);
 bare_response *slash_response(bare_request *);
 bool public_url(const char *);
-bool slack_request(const char *,const char *,const char *,bool,Buffer *);
+bool slack_request(const char *,const char *,const char *,Buffer *);
 Id register_link(sqlite3 *,const char *);
 bool save_message_links(sqlite3 *,Id,const char *);
 unsigned message_urls(const char *,char [3][2049]);
@@ -198,7 +200,7 @@ bare_response *avatar_read(bare_request *);
 bare_response *scheduled_write(bare_request *);
 bare_response *scheduled_list(bare_request *);
 bare_response *scheduled_edit_fields(bare_request *);
-void chat_deliveries(void *, const bare_worker_control *);
+bare_status webhook_job(void *, const bare_job *, const bare_worker_control *);
 void chat_storage_gc(void *, const bare_worker_control *);
 void chat_cleanup(void *, const bare_worker_control *);
 bare_status chat_authorize(bare_request *, bare_access);

@@ -541,6 +541,17 @@ bool context_commit(Context *c)
     return committed;
 }
 
+/* The write transaction behind c->db, for bare APIs that enqueue in it. */
+bare_tx *context_tx(const Context *c)
+{
+    bare_tx *tx = c->tx;
+    if (!tx && c->req) {
+        const app_state *app = bare_request_app_context(c->req);
+        bare_request_tx(c->req, app->db, true, &tx);
+    }
+    return tx;
+}
+
 void context_close(Context *c)
 {
     request_close(c->req);

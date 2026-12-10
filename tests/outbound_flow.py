@@ -40,6 +40,8 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
         from threading import Thread
         import time
 
+        attempts = {}
+
         class Receiver(BaseHTTPRequestHandler):
             def do_GET(self):
                 icon = self.path == "/favicon.png"
@@ -65,7 +67,10 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
                         "id": self.headers["X-Chat-Delivery"], "path": self.path
                     }) + "\\n")
                 result = b'{"response_type":"in_channel","text":"The slash fixture replied."}' if self.path == "/slash" else b''
-                self.send_response(503 if self.path == "/retry" else 202)
+                attempts[self.path] = attempts.get(self.path, 0) + 1
+                # /flaky* endpoints refuse their first delivery, so the second attempt succeeds.
+                failed = self.path == "/retry" or (self.path.startswith("/flaky") and attempts[self.path] == 1)
+                self.send_response(503 if failed else 202)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(result)))
                 self.end_headers()
@@ -119,29 +124,62 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
     retry=client.settings(ws,"integration",{"name":"Retry","kind":"outbound","channel":ch,"endpoint":f"https://{ip}:8443/retry"})
     slack=client.settings(ws,"integration",{"name":"Slack events","kind":"slack-events","channel":ch,"endpoint":f"https://{ip}:8443/events"})
     slash=client.settings(ws,"integration",{"name":"Slash","kind":"slack-command","channel":ch,"endpoint":f"https://{ip}:8443/slash","command":"/hello"})
+    flaky=client.settings(ws,"integration",{"name":"Flaky","kind":"outbound","channel":ch,"endpoint":f"https://{ip}:8443/flaky"})
     sent=client.call(f"/w/{ws}/c/{ch}/messages/send",{"body":"Signed local fixture"})["id"]
-    deadline=time.monotonic()+18
-    with sqlite3.connect(db) as conn:
-        while time.monotonic() < deadline:
-            receipts=conn.execute("SELECT integration_id,status,tries,next>unixepoch() FROM deliveries ORDER BY integration_id").fetchall()
-            if len(receipts)==3 and receipts[0][1]=="delivered" and receipts[1][2]==1 and receipts[2][1]=="delivered":
-                break
+    def records(path):
+        return [record for line in (folder/"deliveries.jsonl").read_text().splitlines() if (record:=json.loads(line))["path"]==path]
+    def outbox(message):
+        with sqlite3.connect(db) as conn:
+            return {row[0]:row[1:] for row in conn.execute("SELECT subscription,status,attempts,last_status,id "
+                "FROM bare_webhook_deliveries WHERE reference=?",(f"message:{message}",))}
+    def wait(ready,seconds=18):
+        deadline=time.monotonic()+seconds
+        while not (found:=ready()) and time.monotonic()<deadline:
             time.sleep(.2)
-    assert receipts==[(hook["id"],"delivered",1,1),(retry["id"],"pending",1,1),(slack["id"],"delivered",1,1)],(receipts,(folder/"chat.log").read_text())
-    result=next(json.loads(line) for line in (folder/"deliveries.jsonl").read_text().splitlines() if json.loads(line)["path"]=="/ok")
+        return found
+    key=lambda integration:f"integration:{integration['id']}"
+    wait(lambda:(rows:=outbox(sent)) and rows[key(flaky)][0]=="delivered" and rows[key(retry)][1]>=2)
+    receipts=outbox(sent)
+    assert {name:row[:2] for name,row in receipts.items() if name!=key(retry)}=={
+        key(hook):("delivered",1),key(slack):("delivered",1),key(flaky):("delivered",2)},(receipts,(folder/"chat.log").read_text())
+    assert receipts[key(retry)][0]=="pending" and receipts[key(retry)][2]==503,receipts
+    result=records("/ok")[0]
     expected=hmac.new(hook["token"].encode(),result["body"].encode(),hashlib.sha256).hexdigest()
     assert hmac.compare_digest(result["signature"],"sha256="+expected)
+    # X-Chat-Delivery is bare's 64-hex delivery ID, and a retry resends the same one.
+    assert result["id"]==receipts[key(hook)][3] and re.fullmatch("[0-9a-f]{64}",result["id"])
+    assert [record["id"] for record in records("/flaky")]==[receipts[key(flaky)][3]]*2
+    assert len({record["id"] for record in records("/retry")})==1
     message=json.loads(result["body"])
     assert (message["type"],message["id"],message["text"])==("message.created",sent,"Signed local fixture")
-    def slack_delivery(path,token):
-        result=next(record for line in (folder/"deliveries.jsonl").read_text().splitlines()
-                    if (record:=json.loads(line))["path"]==path)
+    def slack_delivery(path,token,attempt=0):
+        result=records(path)[attempt]
         signed=f"v0:{result['timestamp']}:{result['body']}"
         expected=hmac.new(token.encode(),signed.encode(),hashlib.sha256).hexdigest()
         assert hmac.compare_digest(result["slack_signature"],"v0="+expected)
         return result["body"]
     event=json.loads(slack_delivery("/events",slack["token"]))
     assert event["type"]=="event_callback" and event["event"]["channel"]==f"C{ch}"
+    assert records("/events")[0]["id"] is None
+    # A Web API edit rewrites a delivery that has not gone out yet; a delete cancels it.
+    edited=client.settings(ws,"integration",{"name":"Flaky events","kind":"slack-events","channel":ch,"endpoint":f"https://{ip}:8443/flaky-events"})
+    bot=client.call(f"/w/{ws}/bots",{"action":"create","name":"Hook Agent"})
+    client.call(f"/w/{ws}/bots",{"action":"grant","id":bot["id"],"channel":ch})
+    web_api=lambda method,data:client.call("/api/"+method,data,headers={"Authorization":"Bearer "+bot["token"]})
+    ts=web_api("chat.postMessage",{"channel":f"C{ch}","text":"Before the edit"})["ts"]
+    assert web_api("chat.update",{"channel":f"C{ch}","ts":ts,"text":"Edited before delivery"})["ok"]
+    assert wait(lambda:len(records("/flaky-events"))==2),records("/flaky-events")
+    assert json.loads(slack_delivery("/flaky-events",edited["token"],1))["event"]["text"]=="Edited before delivery"
+    doomed=web_api("chat.postMessage",{"channel":f"C{ch}","text":"Deleted before delivery"})["ts"]
+    assert outbox(int(doomed.split(".")[1]))[key(retry)][0]=="pending"
+    assert web_api("chat.delete",{"channel":f"C{ch}","ts":doomed})["ok"]
+    assert outbox(int(doomed.split(".")[1]))=={}
+    # Disabling an integration fails its queued deliveries; the admin page counts outcomes per integration.
+    client.settings(ws,"integration-toggle",{"id":retry["id"],"enabled":False})
+    assert wait(lambda:outbox(sent)[key(retry)][0]=="failed",40),outbox(sent)
+    counts={row["id"]:(row["delivered"],row["failed"]) for row in client.call(f"/w/{ws}/insights/settings")["integrations"]}
+    assert counts[hook["id"]][0]>=2 and counts[hook["id"]][1]==0 and counts[retry["id"]][1]>=1,counts
+    assert counts[flaky["id"]][0]>=2 and counts[edited["id"]]==(1,0),counts
     room=f"/w/{ws}/c/{ch}"
     assert client.call(room+"/command",{"text":"/hello teammates"})["handled"]
     command=parse_qs(slack_delivery("/slash",slash["token"]))

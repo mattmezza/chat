@@ -105,14 +105,14 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     if (drill) fputs("Restore drill mode is active. Background work is paused.\n",stderr);
     const app_state *state=app->context;
     bare_worker_task tasks[6] = {
-        {"schedule", 2000, chat_schedule}, {"deliveries", 2000, chat_deliveries},
-        {"storage-gc", 2000, chat_storage_gc}, {"cleanup", 30000, chat_cleanup},
+        {"schedule", 2000, chat_schedule}, {"storage-gc", 2000, chat_storage_gc}, {"cleanup", 30000, chat_cleanup},
     };
-    size_t task_count=4;
+    size_t task_count=3;
     if (state->call_control) tasks[task_count++]=(bare_worker_task){"meetings", 2000, meeting_task};
     if (strcmp(setting("CHAT_LINK_FETCH","1"),"0")) tasks[task_count++]=(bare_worker_task){"link-previews", 1000, link_task};
+    /* Webhook deliveries share the job threads with scheduled sends, so a slow endpoint must leave threads free. */
     const bare_workers_options background = {.context = app->context, .db = state->db,
-        .handlers = chat_job_handlers, .handler_count = chat_job_handler_count, .job_threads = 2,
+        .handlers = chat_job_handlers, .handler_count = chat_job_handler_count, .job_threads = 4,
         .lease_seconds = 120, .tasks = tasks, .task_count = task_count};
     bare_workers *workers = NULL;
     if (!drill && bare_workers_start(&background, &workers) != BARE_OK)
@@ -325,7 +325,12 @@ int main(int argc, char **argv)
     if (status == BARE_OK && (argc != 2 || strcmp(argv[1], "check"))) {
         umask(0077);
 #ifdef APP_DATABASE
-        const bare_db_options database = {.path = state.database_path, .connections = 2, .cache_kib = 512};
+        /* A request holds its transaction's connection until it ends, so the pool covers every thread that can hold
+         * one at once: 8 server workers, 4 job threads, 5 worker tasks and the live worker, plus 2 spare. A writer
+         * waits up to busy_ms for write admission, like the 4.5 s busy timeout of the raw connections: under a
+         * burst of writes a request queues briefly instead of failing with 503 after bare's default 150 ms. */
+        const bare_db_options database = {.path = state.database_path, .connections = 20, .busy_ms = 4500,
+                                          .cache_kib = 512};
         status = bare_db_open(&database, &state.db);
 #endif
         if (status == BARE_OK) status = run(&state, &app, argc, argv);
