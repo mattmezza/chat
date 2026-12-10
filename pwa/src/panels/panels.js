@@ -261,7 +261,8 @@ export function createPanels(ui) {
       return account;
     };
     const onUpload = async (file) => {
-      await api(base + "/profile/avatar", file);
+      const { identityImage } = await import("./identity-image.js");
+      await api(base + "/profile/avatar", await identityImage(file, 4 * 1024 * 1024));
       const { account } = await read(route);
       if (workspaceId === getState().workspace) {
         setAccount(account);
@@ -429,7 +430,8 @@ export function createPanels(ui) {
         toast("Inactivity period saved.");
       },
       icon: async file => {
-        await api(base + "/icon", file);
+        const { identityImage } = await import("./identity-image.js");
+        await api(base + "/icon", await identityImage(file, 1024 * 1024));
         await refresh();
         if (base === workspacePath()) await settings("general", { history: false });
       },

@@ -225,7 +225,7 @@
     {#each ($ui.data?.workspaces || []) as workspace (workspace.id)}
         {@const count = $ui.data.unread_by_workspace?.find((row) => row.workspace === workspace.id)?.unread || 0}
         <button type="button" data-switch={workspace.id} aria-current={workspace.id === work?.id ? "true" : undefined}>
-            <WorkspaceIcon {workspace} />
+            {#if workspaceOpen}<WorkspaceIcon {workspace} />{/if}
             <span class="workspace-menu-name">{workspace.name}</span>
             <span class="workspace-unread-count" data-workspace-unread hidden={!count} aria-hidden="true">{unreadLabel(count)}</span>
             <span class="sr-only" data-workspace-unread-label hidden={!count}>{count ? ", " + unreadLabel(count) + " unread notifications" : ""}</span>
