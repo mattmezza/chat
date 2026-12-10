@@ -3,8 +3,10 @@ import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked } from "marked";
-import { about, community, dpaEmail, description, escape, freeHostingPlan, home, icon, notFound, origin, pricing, questions, repo, shell, story, studio, version } from "./site.mjs";
+import { about, community, dpaEmail, description, escape, founding, freeHostingPlan, home, icon, notFound, origin, pricing, questions, repo, shell, story, studio, version } from "./site.mjs";
 import { benchmarkSummary, benchmarkTitle, benchmarks } from "./benchmarks.mjs";
+import { comparisonPages } from "./comparisons.mjs";
+import { features, featuresSummary, featuresTitle } from "./features.mjs";
 
 const base = dirname(fileURLToPath(import.meta.url));
 const dist = join(base, "dist");
@@ -94,22 +96,32 @@ for (const [key, source] of Object.entries(rawBenchmarks)) {
 }
 for (const type of ["css", "js"]) {
   const original = join(dist, "assets", `site.${type}`);
-  const hash = createHash("sha256").update(await readFile(original)).digest("hex").slice(0, 16);
+  const content = await readFile(original, "utf8");
+  const source = type === "css" ? `${content}\n${await readFile(join(base, "comparisons.css"), "utf8")}` : content;
+  if (type === "css") await writeFile(original, source);
+  const hash = createHash("sha256").update(source).digest("hex").slice(0, 16);
   assets[type] = `/assets/site.${hash}.${type}`;
   await rename(original, join(dist, assets[type].slice(1)));
 }
 
-for (const name of ["social", "benchmark-social"]) {
-  const original = join(dist, "media", `${name}.jpg`);
-  const hash = createHash("sha256").update(await readFile(original)).digest("hex").slice(0, 16);
-  assets[name] = `/media/${name}.${hash}.jpg`;
-  await cp(original, join(dist, assets[name].slice(1)));
+for (const [type, names] of [
+  ["jpg", ["social", "benchmark-social"]],
+  ["webp", ["conversations", "search-files", "calls", "mobile-demo", "workspace-access"]],
+]) {
+  for (const name of names) {
+    const original = join(dist, "media", `${name}.${type}`);
+    const hash = createHash("sha256").update(await readFile(original)).digest("hex").slice(0, 16);
+    assets[name] = `/media/${name}.${hash}.${type}`;
+    if (type === "jpg") await cp(original, join(dist, assets[name].slice(1)));
+    else await rename(original, join(dist, assets[name].slice(1)));
+  }
 }
 
+const productPages = [{ url: "/features/", title: featuresTitle, summary: featuresSummary, ...features(assets) }, ...comparisonPages()];
 await emit("/", {
   title: "Open-source self-hosted team chat | Super Simple Chat",
   summary: description,
-  html: home(benchmarkPage),
+  html: home(benchmarkPage, assets),
   schema: {
     "@context": "https://schema.org",
     "@graph": [{
@@ -127,6 +139,7 @@ await emit("/", {
     }, business],
   },
 });
+for (const page of productPages) await emit(page.url, page);
 await emit("/pricing/", { title: "Self-hosted pricing and managed hosting", summary: "Self-host Super Simple Chat for free, with no per-seat software fees. See planned free hosted workspaces and request a quote for managed hosting or Slack migration.", html: pricing() });
 await emit("/about/", { title: "Why we built Super Simple Chat", summary: "Merola Software & Services in Zürich builds open-source chat so teams and communities can keep their conversations and run it on infrastructure they choose.", html: about(), schema: { "@context": "https://schema.org", ...business } });
 await emit("/benchmarks/", { title: benchmarkTitle, summary: benchmarkSummary, html: benchmarkPage.html, preview: "benchmark-social" });
@@ -167,7 +180,7 @@ for (const [slug, title, summary, language = "en"] of legal) {
   });
 }
 
-const urls = ["/", "/pricing/", "/about/", "/benchmarks/", ...docs.map(([slug]) => subpath("docs", slug)), ...legal.map(([slug]) => subpath("legal", slug))];
+const urls = ["/", ...productPages.map(({ url }) => url), "/pricing/", "/about/", "/benchmarks/", ...docs.map(([slug]) => subpath("docs", slug)), ...legal.map(([slug]) => subpath("legal", slug))];
 await writeFile(join(dist, "sitemap.xml"), `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${urls.map((url) => `  <url><loc>${origin}${url}</loc></url>`).join("\n")}
@@ -185,6 +198,7 @@ const llmsIndex = `${introduction}
 
 ## Product
 - [Overview](${origin}/): What Super Simple Chat does and why we built it.
+${productPages.map(({ url, title, summary }) => `- [${title}](${origin}${url}): ${summary}`).join("\n")}
 - [Pricing](${origin}/pricing/): Free self-hosting, planned free hosted workspaces, and managed hosting and migration quotes.
 - [Pricing in plain text](${origin}/pricing.md): Self-hosted and hosted options, with contact information.
 - [Performance benchmarks](${origin}/benchmarks/): Memory, response times, workspace isolation, and raw results.
@@ -206,6 +220,8 @@ const fullText = `${introduction}
 
 ## Why Super Simple Chat
 
+${founding.join("\n\n")}
+
 ${story.map(([title, summary, href, label]) => `### ${title}\n\n${summary} [${label}](${origin}${href}).`).join("\n\n")}
 
 ## Pricing and hosting
@@ -218,6 +234,8 @@ Self-hosting is free under the MIT license. Managed hosting and Slack migration 
 ${questions.map(([question, answer]) => `### ${question}\n\n${absoluteLinks(answer.replaceAll(/<a href="([^"]+)">([^<]+)<\/a>/g, "[$2]($1)"))}`).join("\n\n")}
 
 ${benchmarkPage.text}
+
+${productPages.map(({ text }) => text).join("\n\n---\n\n")}
 
 ${texts.map(([title, summary, path, source]) => `---\n\n## ${title}\n\n${summary}\n\nSource: <${origin}${path}>\n\n${absoluteLinks(source.trim()).replaceAll(/^(#{2,5}) /gm, "#$1 ")}`).join("\n\n")}
 `;

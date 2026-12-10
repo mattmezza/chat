@@ -95,5 +95,5 @@ ${writeRows.map(([label, [median, p95]]) => `- ${label}: send median ${median} m
 - [Benchmark methodology](https://supersimple.chat/benchmarks/#methodology)
 - [Raw workspace benchmark JSON](https://supersimple.chat/benchmarks/workspace.json)
 - [Raw write benchmark JSON](https://supersimple.chat/benchmarks/writes.json)`;
-  return { peakRam, html, text };
+  return { peakRam, setupRam, scope, benchmarkVersion, html, text };
 }

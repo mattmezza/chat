@@ -27,3 +27,19 @@ for (const button of document.querySelectorAll("[data-copy]")) {
     }, 2500);
   });
 }
+
+const motion = matchMedia("(prefers-reduced-motion: no-preference)");
+if ("IntersectionObserver" in window && motion.matches) {
+  const observer = new IntersectionObserver((entries) => {
+    if (!motion.matches) {
+      observer.disconnect();
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add("is-revealed");
+      observer.unobserve(entry.target);
+    }
+  }, { threshold: 0.12 });
+  for (const section of document.querySelectorAll("[data-reveal]")) observer.observe(section);
+}

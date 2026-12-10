@@ -2,7 +2,7 @@ export const origin = "https://supersimple.chat";
 export const app = "https://app.supersimple.chat";
 export const community = `${app}/login?join=d6311514e6`;
 export const repo = "https://github.com/mattmezza/supersimple.chat";
-export const version = process.env.SSC_SITE_VERSION ?? "v0.13.0";
+export const version = process.env.SSC_SITE_VERSION ?? "v0.14.0";
 if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) throw new Error("SSC_SITE_VERSION must be a stable release tag");
 export const install = "curl -fsSL https://supersimple.chat/install.sh | sudo sh";
 export const mailbox = "info@supersimple.chat";
@@ -76,6 +76,11 @@ function command(value) {
 export const freeHostingPlan = "Free hosted workspaces for your own team are planned. Today you can join the public community workspace or run your own instance.";
 export const mobileRoadmap = "Native iOS and Android apps are on the roadmap.";
 
+export const founding = [
+  "We liked how Slack made it easy to give each project a channel and keep side discussions in threads. We wanted that same rhythm in a workspace we could run ourselves, with years of decisions within reach and a way to bring the bots that already did useful work.",
+  "So we built Super Simple Chat in C around one executable and SQLite. A team can run it on a small VPS, choose where to keep its data, and keep familiar automations running through the Slack API methods we support.",
+];
+
 export const story = [
   ["Invite the whole team", "A higher seat price at renewal can change who gets an account. With self-hosting, you can invite the contractor for a launch or the volunteers for an event. The MIT-licensed software has no per-seat fee. You cover infrastructure.", "/pricing/", "See pricing", "people"],
   ["Find the decision six months later", "A new teammate needs the reasoning from a thread last spring. If your current plan limits history, check what its export includes before you move. Import your Slack JSON export, set your own retention, and search the history you keep.", "/docs/slack/", "See what moves from Slack", "history"],
@@ -96,72 +101,78 @@ function europe() {
   return '<span class="made-in-europe"><img src="/assets/europe.png" alt="" width="21" height="14">Made in Europe</span>';
 }
 
-function joinCommunity(style = "button accent") {
+export function joinCommunity(style = "button accent") {
   return link("Join the community", community, style, "arrow");
 }
 
-export function home({ peakRam }) {
+export function home({ peakRam, setupRam, scope, benchmarkVersion }, assets) {
   return `
-  <section class="hero wrap">
+  <section class="home-hero"><div class="hero wrap">
     <div class="hero-copy">
-      <h1>Self-hosted team chat you can <em>keep.</em></h1>
-      <p>Give your team or community a place to talk, share files, and find old decisions. Run it on a server you choose.</p>
+      <h1>Self-hosted team chat.<br><em>Yours to keep.</em></h1>
+      <p>Give your team or community a place to talk, share files, and find old decisions. Run it on a server you choose, with no per-seat software fees.</p>
       <div class="actions">${joinCommunity()} ${link("Self-host on Linux or Docker", "/docs/install/", "button outline", "")}</div>
       <p class="hero-note">Join our public workspace to try the app.</p>
     </div>
     <figure class="hero-art">
-      <img class="hero-bg" src="/media/blue-studio.webp" alt="" width="1344" height="896">
-      <a class="app-preview" href="/media/desktop.webp" aria-label="Open the full Super Simple Chat desktop screenshot">
-        <img src="/media/desktop.webp" alt="Studio North shows a design channel, a shared file, and channel details" width="1440" height="900" fetchpriority="high">
-      </a>
+      <img class="app-preview" src="${assets.conversations}" alt="Studio North’s design channel shows a shared file and an open thread" width="1240" height="775" fetchpriority="high">
       <figcaption>Studio North demo workspace</figcaption>
     </figure>
-  </section>
+  </div></section>
 
-  <div class="metrics wrap" aria-label="Super Simple Chat by the numbers">
-    <div><strong>0</strong><span>Per-seat fees<br>when self-hosted</span></div>
-    <div><strong>1</strong><span>Linux executable<br>for core chat</span></div>
-    <div><strong>${peakRam} <small>MiB</small></strong><span>Peak RAM in the<br><a href="/benchmarks/">published chat benchmark</a></span></div>
-  </div>
-
-  <section class="feature-section wrap" id="features">
+  <section class="feature-section wrap" id="features" aria-labelledby="why-built">
+    <div class="founding" data-reveal>
+      <h2 id="why-built">Why we built<br>Super Simple Chat</h2>
+      <div>${founding.map(paragraph => `<p>${paragraph}</p>`).join("")}
+      ${link("Compare team chat platforms", "/compare/", "text-link")}</div>
+    </div>
     <div class="section-intro">
-      <h2>What you control when you self-host</h2>
+      <h3>What you control when you self-host</h3>
     </div>
     <div class="feature-grid">
-      ${story.map(([title, summary, href, label, glyph]) => `<article class="feature-card"><span class="glyph">${icon(glyph)}</span><h3>${title}</h3><p>${summary}</p>${link(label, href, "text-link")}</article>`).join("")}
+      ${story.map(([title, summary, href, label, glyph]) => `<article class="feature-card" data-reveal><span class="glyph">${icon(glyph)}</span><h4>${title}</h4><p>${summary}</p>${link(label, href, "text-link")}</article>`).join("")}
     </div>
   </section>
 
-  <section class="install-band" id="self-hosting">
-    <div class="wrap band-grid">
-      <div><h2>Run chat on your infrastructure</h2><p>The Linux installer verifies the release checksum and sets up the service. Core chat uses SQLite. Run it as an executable or in Docker for x86-64 or ARM64.</p></div>
+  <section class="install-band" id="self-hosting"><div class="wrap">
+    <div class="band-grid" data-reveal>
+      <div><h2>Team chat on a small VPS</h2>
+        <p>Core chat ships as one Linux executable with the web app and SQLite built in. The installer verifies the release checksum and sets up the systemd service. Docker images are available for x86-64 and ARM64.</p>
+        <p>${link("Back up and restore a workspace", "/docs/backups/", "text-link")}</p></div>
       <div class="terminal-card">
         <div class="terminal-head"><span aria-hidden="true"><i></i><i></i><i></i></span> Install on Linux</div>
         ${command(install)}
         <div class="terminal-foot">${link("Linux and Docker guide", "/docs/install/", "text-link")}</div>
       </div>
     </div>
-  </section>
+    <div class="footprint" data-reveal>
+      <dl>
+        <div><dt>Peak resident memory</dt><dd>${peakRam} <small>MiB</small></dd></div>
+        <div><dt>Resident memory after owner setup</dt><dd>${setupRam} <small>MiB</small></dd></div>
+      </dl>
+      <div class="footprint-copy"><h3>Published core-chat benchmark</h3><p>Measured on ${benchmarkVersion}. ${scope}</p>
+      ${link("See the benchmark and methodology", "/benchmarks/#methodology", "text-link")}</div>
+    </div>
+  </div></section>
 
-  <section class="wrap everyday" aria-labelledby="everyday-title">
+  <section class="wrap everyday" aria-labelledby="everyday-title" data-reveal>
     <figure class="mobile-art">
-      <img src="/media/mobile.webp" alt="Super Simple Chat in dark mode on a phone, with channel messages and the composer" width="780" height="1688" loading="lazy" decoding="async">
+      <img src="${assets["mobile-demo"]}" alt="Super Simple Chat in dark mode on a phone, with channel messages and the composer" width="780" height="1688" loading="lazy" decoding="async">
     </figure>
     <div class="everyday-copy">
       <h2 id="everyday-title">Pick up the thread on any screen</h2>
       <p>Give each project a channel, keep replies in threads, and send a DM when you need one person. Search across messages and files to find what you missed.</p>
       <p>Use Super Simple Chat in your browser or install the web app on your phone today. ${mobileRoadmap}</p>
-      ${link("Install the web app and enable notifications", "/docs/identity-notifications/#notifications", "text-link")}
+      ${link("Explore team chat features", "/features/", "button outline")}
     </div>
   </section>
 
-  <section class="faq wrap">
+  <section class="faq wrap" data-reveal>
     <h2>Common questions</h2>
     <div class="questions">${questions.map(([question, answer]) => `<details><summary>${question}</summary><p>${answer}</p></details>`).join("")}</div>
   </section>
 
-  <section class="wrap final-cta"><div><h2>Come say hello</h2><p>Meet the people building Super Simple Chat and try the app in our public workspace.</p></div><div class="actions">${joinCommunity()}${link("Read the install guide", "/docs/install/", "button outline", "")}</div></section>`;
+  <section class="wrap final-cta" data-reveal><div><h2>Come say hello</h2><p>Meet the people building Super Simple Chat and try the app in our public workspace.</p></div><div class="actions">${joinCommunity()}${link("Read the install guide", "/docs/install/", "button outline", "")}</div></section>`;
 }
 
 export function pricing() {
@@ -195,12 +206,13 @@ export function notFound() {
 export function shell({ title, summary, url, html, assets, type = "website", noindex = false, preview = "social", alternate = "", language = "en", schema = null }) {
   const section = url.split("/")[1];
   const menu = [
-    ["Features", "/#features", ""],
+    ["Features", "/features/", "features"],
+    ["Compare", "/compare/", "compare"],
     ["Benchmarks", "/benchmarks/", "benchmarks"],
     ["Docs", "/docs/", "docs"],
     ["Pricing", "/pricing/", "pricing"],
   ];
-  const nav = menu.map(([label, href, active]) => `<a href="${href}"${active && active === section ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+  const nav = menu.map(([label, href, active]) => `<a href="${href}"${active === section ? ` aria-current="${href === url ? "page" : "true"}"` : ""}>${label}</a>`).join("");
   const login = link("Sign in", app, "nav-login", "");
   const signup = joinCommunity("button accent small");
   const canonical = origin + url;
@@ -251,11 +263,11 @@ ${brand()}
 <details class="mobile-menu"><summary aria-label="Open navigation">${icon("menu")}</summary><nav aria-label="Main">${nav}${login}${signup}</nav></details>
 </div>
 </div></header>
-<main id="main">${html}</main>
+<main id="main" tabindex="-1">${html}</main>
 <footer class="site-footer"><div class="wrap">
 <div class="footer-grid">
 <div>${brand()}<p>${europe()}</p></div>
-<nav aria-label="Product"><strong>Product</strong><a href="${community}">Join the community</a><a href="${app}">Sign in</a><a href="/docs/install/">Install</a><a href="/docs/">Documentation</a><a href="/pricing/">Pricing</a><a href="/benchmarks/">Benchmarks</a><a href="${repo}">Source code</a></nav>
+<nav aria-label="Product"><strong>Product</strong><a href="${community}">Join the community</a><a href="${app}">Sign in</a><a href="/features/">Features</a><a href="/compare/">Compare</a><a href="/docs/install/">Install</a><a href="/docs/">Documentation</a><a href="/pricing/">Pricing</a><a href="/benchmarks/">Benchmarks</a><a href="${repo}">Source code</a></nav>
 <nav aria-label="Company"><strong>Company</strong><a href="/about/">About</a><a href="/legal/privacy/">Privacy</a><a href="/legal/datenschutz/" lang="de">Datenschutz</a><a href="/legal/terms/">Terms</a><a href="/legal/dpa/">Data processing agreement</a></nav>
 <div class="footer-contact"><strong>Contact</strong><a href="mailto:${mailbox}">${mailbox}</a><a href="${studio}">${operator}</a></div>
 </div>

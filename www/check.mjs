@@ -75,8 +75,12 @@ assert.match(robots, /^User-agent: \*\nAllow: \/\n/);
 assert.ok(robots.includes(`Sitemap: ${origin}/sitemap.xml`));
 
 const homepage = html.get("index.html");
-const hero = homepage.match(/<section class="hero wrap">.*?<\/section>/s)?.[0];
+const hero = homepage.match(/<section class="home-hero">.*?<\/section>/s)?.[0];
 assert.ok(hero?.includes(`class="button accent" href="${signup}">Join the community`));
+assert.match(hero, /<img class="app-preview" src="\/media\/conversations\.[a-f0-9]{16}\.webp" alt="[^"]+"/);
+assert.doesNotMatch(hero, /href="\/media\//);
+assert.match(homepage, /Why we built<br>Super Simple Chat/);
+assert.match(homepage, /Calls and uploads were outside the fixture/);
 const schema = JSON.parse(homepage.match(/<script type="application\/ld\+json">(.+?)<\/script>/s)[1]);
 assert.equal(schema["@graph"].find((entity) => entity["@type"] === "SoftwareApplication")?.softwareVersion, version);
 const installGuide = html.get("docs/install/index.html");
@@ -89,6 +93,24 @@ const brand = await readFile(new URL("assets/brand-mark.png", root));
 assert.ok(brand.equals(await readFile(new URL("../pwa/public/brand-mark.png", import.meta.url))));
 const llms = await readFile(new URL("llms.txt", root), "utf8");
 const fullText = await readFile(new URL("llms-full.txt", root), "utf8");
+const features = html.get("features/index.html");
+assert.match(features, /<h1>Team chat features for work and communities<\/h1>/);
+assert.equal((features.match(/<nav class="feature-index"[^>]+>.*?<\/nav>/s)?.[0].match(/href="#/g) ?? []).length, 7);
+assert.equal((features.match(/<img src="\/media\/[^"]+\.[a-f0-9]{16}\.webp" alt="[^"]+" width="\d+" height="\d+" loading="lazy"/g) ?? []).length, 5);
+assert.ok(features.includes(`href="${signup}"`));
+for (const page of [homepage, features, html.get("compare/slack/index.html")]) {
+  for (const route of ["/features/", "/compare/"]) {
+    assert.match(page, new RegExp(`<nav class="desktop-nav".*?href="${route}".*?</nav>`, "s"));
+    assert.match(page, new RegExp(`<details class="mobile-menu".*?href="${route}".*?</details>`, "s"));
+  }
+}
+for (const path of ["features/", "compare/", ...["slack", "mattermost", "rocket-chat", "chatto", "zulip"].map((slug) => `compare/${slug}/`)]) {
+  assert.ok(html.has(path + "index.html"), `Missing first-render HTML for /${path}`);
+  assert.ok(llms.includes(`(${origin}/${path})`), `Missing crawler link to /${path}`);
+}
+for (const title of ["Team chat features", "Compare team chat platforms", "Super Simple Chat vs Slack", "Super Simple Chat vs Mattermost", "Super Simple Chat vs Rocket.Chat", "Super Simple Chat vs Chatto", "Super Simple Chat vs Zulip"]) {
+  assert.ok(fullText.includes(`## ${title}\n`), `Missing crawler text for ${title}`);
+}
 assert.match(llms, /https:\/\/supersimple\.chat\/benchmarks\//);
 assert.match(fullText, /Native iOS and Android apps are on the roadmap/);
 assert.match(fullText, /## Production configuration/);
@@ -107,7 +129,17 @@ assert.equal(await readFile(new URL("llm.txt", root), "utf8"), llms);
 assert.equal(await readFile(new URL("llm-full.txt", root), "utf8"), fullText);
 const benchmark = html.get("benchmarks/index.html");
 assert.match(benchmark, /<meter /);
-assert.ok(benchmark.includes("Published results · v0.9.0"));
+const measurement = JSON.parse(await readFile(new URL("benchmarks/workspace.json", root), "utf8"));
+const measuredRelease = measurement.release ?? "v0.9.0";
+assert.ok(benchmark.includes(`Published results · ${measuredRelease}`));
+assert.ok(homepage.includes(`Measured on ${measuredRelease}.`));
+for (const kib of [measurement.memory_kib.after_owner_setup.VmRSS, measurement.memory_after_workload_kib.VmHWM]) {
+  const mib = (kib / 1024).toFixed(1);
+  assert.ok(homepage.includes(`<dd>${mib} <small>MiB</small></dd>`));
+}
+for (const quantity of [measurement.fixture.users, measurement.fixture.messages]) {
+  assert.ok(homepage.includes(quantity.toLocaleString("en-US")));
+}
 assert.equal((benchmark.match(/<figure class="chart">/g) ?? []).length, 3);
 for (const [key, name] of [["workspace", "benchmark"], ["writes", "write-benchmark"]]) {
   const original = await readFile(new URL(`../docs/${name}.json`, import.meta.url));
