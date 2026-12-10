@@ -5,7 +5,8 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [
-    { "pattern": "supersimple.chat", "custom_domain": true }
+    { "pattern": "supersimple.chat", "custom_domain": true },
+    { "pattern": "www.supersimple.chat", "custom_domain": true }
   ],
   "assets": {
     "directory": "./dist",
