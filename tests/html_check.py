@@ -15,7 +15,6 @@ REVIEWED_RAW = {
     "db.c": {"html_raw"},
     "jobs.c": {"scheduled_card"},
     "panel_views.c": {"view_page", "field", "view_dialog"},
-    "profile.c": {"field"},
 }
 LITERALS = r'(?:\s*"(?:[^"\\\n]|\\.)*")+\s*'
 LITERAL = re.compile(LITERALS + r"$", re.S)

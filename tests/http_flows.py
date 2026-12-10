@@ -115,6 +115,9 @@ def untrusted_markup(owner, database, ws):
         assert b"<img src=x" not in page and b'href="javascript:' not in page, (name,page[:600])
         assert escaped in page or name=="sidebar", (name,str(page)[:600])
     timeline=owner.call(chat+"/timeline")
+    structured = owner.call(chat+"/timeline?format=json")
+    body = next(m for m in structured["messages"] if m["id"] == message)
+    assert body["body"].startswith(hostile) and escaped in body["body_html"].encode()
     assert b'href="about:invalid"' in timeline and b"[x](javascript:alert(1))" in timeline
     assert b'href="about:invalid"' in owner.call(chat+"/resources")
 
@@ -146,6 +149,8 @@ def run(base, database):
     assert len(guest.call(endpoint+"/state")["channels"]) == 1
     guest.call(f"{endpoint}/c/{private}/timeline",code=404)
     member.call(f"{endpoint}/c/{private}/timeline",code=404)
+    guest.call(f"{endpoint}/c/{private}/timeline?format=json",code=404)
+    outsider.call(f"{endpoint}/c/{private}/timeline?format=json",code=401)
     assert b"Restricted" not in member.call(endpoint+"/channels?filter=private")
     assert b"Restricted" in owner.call(endpoint+"/channels?q=Restricted")
     outsider.call(endpoint+"/state",code=401)
@@ -278,6 +283,9 @@ def run(base, database):
     member.call(private_chat+"/messages/pin",{"id":restricted})
     member.call(private_chat+"/messages/delete",{"id":restricted})
     member.call(private_file,code=404)
+    deleted_page=owner.call(private_chat+f"/timeline?format=json&thread={restricted}")
+    tombstone=next(m for m in deleted_page["messages"] if m["id"]==restricted)
+    assert tombstone["deleted_at"] and not {"body","files","links","reactions"}.intersection(tombstone)
     deleted_thread=owner.call(private_chat+f"/timeline?thread={restricted}")
     assert b"Message deleted" in deleted_thread and b"deleted this message." in deleted_thread
     assert b"Reply survives moderation" in deleted_thread and b"Erased sample" not in deleted_thread
@@ -349,6 +357,11 @@ def run(base, database):
     latest=owner.call(chat+"/timeline")
     before=re.search(rb'data-before="(\d+)"',latest)
     assert before and b"History entry 0<" not in latest
+    window=owner.call(chat+"/timeline?format=json&read=0")
+    edge=window["before"]
+    assert len(window["messages"])==40 and edge["id"]==window["messages"][0]["id"]
+    previous=owner.call(chat+f"/timeline?format=json&before={edge['id']}&before_at={edge['created']}&read=0")
+    assert previous["messages"][-1]["id"] < edge["id"]
     older=owner.call(chat+"/timeline?before="+before.group(1).decode())
     assert b"History entry 0<" in older
     around=owner.call(chat+f"/timeline?around={history[30]}")
@@ -538,11 +551,11 @@ def run(base, database):
         "pronouns":"they/them","location":"New York",
         "bio":"I build chat tools.\nAsk @Owner One or visit https://example.test/playbook. <script>ignored</script>"})
     assert profile["display_name"]=="Atlas" and profile["name"]=="Member Two"
-    assert b'data-bio-count' in member.call(endpoint+"/preferences/profile")
+    assert member.call(endpoint+"/preferences/profile")["account"]["bio"]==profile["bio"]
     assert b"Owner One" in member.call(endpoint+"/mentions?q=Owner")
     assert b'data-mention="@all"' not in member.call(endpoint+"/mentions")
     member.call("/account/profile",{"first_name":"Member","bio":"🙂"*301},code=422)
-    assert b"Geist and Geist Mono" in member.call("/preferences/appearance")
+    assert {"id":"teal","label":"Teal"} in member.call("/preferences/appearance")["palettes"]
     assert member.call("/account/appearance",{"theme":"dark","font":"geist","accent":"ocean"})["accent"]=="ocean"
     appearance=member.call("/account/appearance",{"theme":"dark","font":"geist","accent":"plum","gradient":True})
     assert appearance["accent"]=="plum" and appearance["gradient"]==1

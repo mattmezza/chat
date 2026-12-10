@@ -76,6 +76,7 @@ static void escaped_markup(void)
            strstr(b.data, "&quot;&gt;&lt;script&gt;") && !strstr(b.data, "<script"));
     clear(&b);
     json_object_put(cards);
+#ifdef APP_HTML
     Json *person = json_tokener_parse("{\"name\":\"O'Neil <b>\",\"initials\":\"<i\",\"color\":\"x\\\" onclick=\\\"\"}");
     view_avatar(&b, person, NULL);
     view_person_name(&b, person, false, false);
@@ -83,6 +84,7 @@ static void escaped_markup(void)
            !strstr(b.data, "onclick") && !strstr(b.data, "<b>"));
     clear(&b);
     json_object_put(person);
+#endif
 }
 
 static bool contains(bare_str body, const char *needle)

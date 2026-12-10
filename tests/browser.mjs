@@ -1139,7 +1139,7 @@ workflows: try {
     assert.ok(await mobile.locator('.preferences-page .panel-heading').evaluate(el=>
         el.querySelector('p').getBoundingClientRect().top >= el.querySelector('h1').getBoundingClientRect().bottom));
     const tabRequest=mobile.waitForRequest(request=>
-        request.url()===prefsURL+'appearance' && request.headers()['hx-request']==='true');
+        new URL(request.url()).pathname===`/w/${ws}/preferences/appearance` && request.method()==='GET');
     await mobile.locator('[data-preference-tab=appearance]').click();
     await tabRequest;
     await mobile.waitForURL(prefsURL+'appearance');
@@ -1223,10 +1223,10 @@ workflows: try {
     await avatar.setInputFiles('assets/chat/icon-192.png');
     await owner.locator('.profile-photo img').waitFor(timeout);
     assert.equal(await displayName.inputValue(),'Studio admin');
-    const profileSave=owner.waitForResponse(response=>response.url().endsWith('/account/profile?preferences=profile') &&
-        response.request().headers()['hx-request']==='true');
+    const profileSave=owner.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/account/profile') &&
+        response.request().method()==='POST');
     await openRole(owner,'Save profile').click();
-    assert.match((await profileSave).headers()['content-type'],/^text\/html/);
+    assert.match((await profileSave).headers()['content-type'],/^application\/json/);
     await owner.getByText('Preferences saved.',{exact:true}).waitFor(timeout);
     await owner.locator('[data-preference-tab=appearance]').click();
     await owner.getByLabel('Font',{exact:true}).selectOption('geist');
@@ -1487,7 +1487,7 @@ workflows: try {
     let continueLatest, continueSend;
     const latestRequested=new Promise(resolve=>{ continueLatest=resolve; });
     const sendRequested=new Promise(resolve=>{ continueSend=resolve; });
-    await owner.route(url=>url.pathname===historyApi+'/timeline'&&!url.search,async route=>{
+    await owner.route(url=>url.pathname===historyApi+'/timeline'&&url.search==='?format=json',async route=>{
         await latestRequested;
         await route.continue();
     },{times:1});

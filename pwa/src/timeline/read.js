@@ -6,8 +6,12 @@ async function read(url, signal) {
   const request = new URL(url, location.origin);
   request.searchParams.set('format', 'json');
   const response = await fetch(request, { signal, headers: { Accept: 'application/json' } });
-  if (response.status === 401) location.assign('/login');
-  if (!response.ok) throw new Error((await response.json()).error || 'Conversation unavailable.');
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const error = new Error(body.error || 'Conversation unavailable.');
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 

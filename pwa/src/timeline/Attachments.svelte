@@ -1,10 +1,11 @@
 <script>
+  import { webLink } from "../web-link.js";
   let { message, page } = $props();
   const size = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 </script>
 
 {#each message.links as link}
-  <a class="link-preview" target="_blank" rel="noopener noreferrer" href={link.url}>
+  <a class="link-preview" target="_blank" rel="noopener noreferrer" href={webLink(link.url)}>
     {#if link.icon}<img alt="" src={'/link-icons/' + link.id} loading="lazy">{/if}
     <span><small>{link.host}</small><strong>{link.title || link.url}</strong>
       {#if link.description}<span>{link.description}</span>{/if}
