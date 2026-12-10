@@ -1602,7 +1602,7 @@ workflows: try {
     assert.ok(delayedLoads.length>=2);
     await member.unroute(/\/c\/\d+\/(timeline|details\/details)\?/);
     await member.locator('#timeline-latest').waitFor({state:'hidden',...timeout});
-    await member.getByRole('link',{name:'history-browser',exact:true}).click();
+    await member.locator(`#sidebar-groups a[data-channel="${history.id}"][aria-current="page"]`).click();
     assert.ok(await member.locator('#chat-scroll').evaluate(node=>node.scrollHeight-node.clientHeight-node.scrollTop<2));
     await member.locator('#chat-scroll').evaluate(node=>node.scrollTop-=250);
     await member.reload();
