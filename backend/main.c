@@ -250,7 +250,7 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
         .tls_certificate = setting("BARE_TLS_CERT", NULL),
         .tls_private_key = setting("BARE_TLS_KEY", NULL),
         .workers = 8, .max_connections = 2048, .max_inflight = 1280, .max_websockets = 1024,
-        .max_body = 128 * 1024, .max_response = 1024 * 1024,
+        .max_body = 128 * 1024, .max_response = 2 * 1024 * 1024,
         .upload_directory = state->spool_directory, .upload_bytes = upload_limit(state) + 8192, .upload_slots = 4, .file_io = true,
         .timeout_ms = 60000, .handler_ms = 60000, .receive_ms = 60000, .send_ms = 60000,
         /* One live pass publishes at most a state and a typing frame to each of 1024 sockets:
