@@ -21,7 +21,7 @@ function slot() {
 
 export function createPanels(ui) {
   const {
-    $, api, confirmAction, discardJob, getChannel, getState, jumpToActivity, loadDetails, loadTimeline, nonce, prepareTimeline,
+    $, api, confirmAction, discardJob, getChannel, getState, jumpToActivity, loadDetails, loadTimeline, nonce,
     openDialog, pageProgress, path, queued, refresh, selectChannel, setAccount, setViewUrl,
     showPanel, switchWorkspace, toast, viewVersion, workspacePath,
   } = ui;
@@ -138,27 +138,6 @@ export function createPanels(ui) {
     const base = workspacePath();
     return page(view, import("./Directory.svelte"), signal => read(base + "/panels/" + view, {}, signal), { ...options, params: filters },
       data => ({ view, read, base, key: key(), role: data.role, filters, setUrl: setViewUrl }));
-  }
-
-  function composeDM(options) {
-    const base = workspacePath();
-    const route = base + "/direct-messages";
-    const findDM = async (users, signal) => {
-      const { id } = await api(route + "/lookup", { users }, { signal });
-      if (!id || signal.aborted) return null;
-      return read(base + "/c/" + id + "/timeline", { read: "0" }, signal);
-    };
-    const sendDM = async (users, body, key) => {
-      const version = viewVersion();
-      const { id } = await api(route + "/send", { users, body, nonce: key });
-      if (base !== workspacePath() || version !== viewVersion()) return;
-      await selectChannel(id, { push: false, force: true });
-      await refresh();
-    };
-    return page("dms", import("./Directory.svelte"), signal => read(base + "/panels/dm", {}, signal), options,
-      data => ({ view: "dm", read, base, key: key(), role: data.role, openDM, findDM, sendDM, nonce, prepareTimeline, toast,
-        sendOnEnter: getState().data.me.send_enter !== 0 }),
-      () => panel.querySelector("input[type=search]")?.focus());
   }
 
   const profilePath = (user) => workspacePath() + "/profiles/" + encodeURIComponent(user);
@@ -558,13 +537,13 @@ export function createPanels(ui) {
 
   return {
     clear, clearDetails, clearDialog, clearDrawer, renderDetails, scheduledContent,
-    composeDM, search, preferences, activity, syncActivity, archived, scheduled, directory, groups, files, profile, contact,
+    search, preferences, activity, syncActivity, archived, scheduled, directory, groups, files, profile, contact,
     resultPage, analytics, settings, bots, bookmark, pins,
     actions: {
       search: () => search(), activity: () => activity(), archived: () => archived(), scheduled: () => scheduled(),
       people: () => directory("people"), groups: () => groups(), channels: () => directory("channels"), files: () => files(),
       profile: target => profile(+target.dataset.user),
-      dms: () => composeDM(), saved: () => resultPage("saved"), threads: () => resultPage("threads"),
+      saved: () => resultPage("saved"), threads: () => resultPage("threads"),
       "new-channel": () => channelForm(false), "edit-channel": () => channelForm(true),
       "new-section": () => sectionForm(0), "section-menu": sectionMenu,
       "move-channel": () => {

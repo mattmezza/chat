@@ -3,6 +3,9 @@
   import { screenLocation } from "../navigation.js";
   import { unreadLabel } from "./presentation.js";
   let { data, workspace, active, now, collapsed } = $props();
+  const directLimit = 8;
+  let expandedWorkspace = $state();
+  const expanded = $derived(expandedWorkspace === workspace?.id);
   const sections = $derived.by(() => {
     const orders = Object.fromEntries((data?.sidebar_orders || []).map((order) => [order.section, order]));
     const groups = (data?.sections || []).map((section) =>
@@ -16,12 +19,14 @@
       const group = byId.get(placements.get(channel.id)) || (channel.kind === "dm" ? direct : channels);
       group.channels.push(channel);
     }
+    direct.channels.sort((a, b) => b.activity_at - a.activity_at || b.latest - a.latest || b.id - a.id);
     return [...groups, channels, direct];
   });
 
   function ordered(section) {
-    if (!section.unread_first && (!section.sort || section.sort === "default")) return section.channels;
-    return [...section.channels].sort((a, b) => {
+    const visible = section.key === "direct" && !expanded ? section.channels.slice(0, directLimit) : section.channels;
+    if (!section.unread_first && (!section.sort || section.sort === "default")) return visible;
+    return [...visible].sort((a, b) => {
       if (section.unread_first && Boolean(a.unread) !== Boolean(b.unread))
         return Number(Boolean(b.unread)) - Number(Boolean(a.unread));
       const aName = a.name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
@@ -81,6 +86,12 @@
           {:else}
             {#if section.custom}<small class="loading-label">Move a channel here from its details.</small>{/if}
           {/each}
+          {#if section.key === "direct" && section.channels.length > directLimit}
+            <button class="side-add" type="button" aria-expanded={expanded} aria-controls="list-direct"
+              onclick={() => expandedWorkspace = expanded ? undefined : workspace.id}>
+              <i class="icon i-chevron-{expanded ? 'up' : 'down'}" aria-hidden="true"></i>{expanded ? "Show less" : "Show more"}
+            </button>
+          {/if}
         </div>
       </section>
     {/each}

@@ -16,6 +16,8 @@
   const me = $derived($ui.data?.me);
   const admin = $derived(["owner", "admin"].includes($ui.data?.role));
   const channel = $derived($ui.channel);
+  const compose = $derived($ui.dm);
+  const RecipientBrowser = $derived(compose?.browser);
   const details = $derived($ui.details);
   const dm = $derived(channel?.kind === "dm");
   const canWrite = $derived(!channel || canPost(channel));
@@ -128,13 +130,14 @@
                 <button data-do="channels" aria-current={$ui.view === "channels" ? "page" : undefined}><i class="icon i-hash" aria-hidden="true"></i> Channels</button>
                 <button data-do="files" aria-current={$ui.view === "files" ? "page" : undefined}><i class="icon i-files" aria-hidden="true"></i> Files</button>
             </div>
-            <SidebarGroups data={$ui.data} workspace={work} active={$ui.view === "chat" ? channel?.id : undefined} now={$ui.now} collapsed={$ui.collapsed} />
+            <SidebarGroups data={$ui.data} workspace={work} active={!$ui.panel ? channel?.id : undefined} now={$ui.now} collapsed={$ui.collapsed} />
         </div>
     </aside>
     <section class="content" id="content">
         <section class="conversation" id="conversation" aria-label="Conversation" hidden={$ui.panel}>
             <header class="channel-header">
-                <div class="channel-heading"><span id="channel-badge" class="channel-badge">
+                {#if compose}<div class="channel-heading"><h1>New direct message</h1></div>{/if}
+                <div class="channel-heading" hidden={Boolean(compose)}><span id="channel-badge" class="channel-badge">
                     {#if dm && channel.avatar_user}
                         <button type="button" class="header-contact" data-do="mention-profile" data-user={channel.avatar_user}
                           aria-haspopup="dialog" aria-label="View profile for {channel.name}"><ConversationBadge {channel} now={$ui.now} /></button>
@@ -143,7 +146,7 @@
                     <div><h1><button id="channel-title" type="button" data-do="details" aria-controls="drawer" aria-expanded={$ui.drawerOpen}><span id="channel-name" title={dm && !channel.group_dm && channel.alternate_name ? "(" + channel.alternate_name + ")" : undefined}>{channel?.name || "Loading…"}</span><i class="icon i-chevron-down" aria-hidden="true"></i></button></h1><p id="channel-topic">{#if channel}{dm ? (channel.group_dm ? "Group message" : channel.alternate_name
                         ? "(" + channel.alternate_name + ") · Direct message" : "Direct message") : channel.topic || "Channel conversation"}{/if}</p></div>
                 </div>
-                <div class="channel-tools">
+                <div class="channel-tools" hidden={Boolean(compose)}>
                     <div class="face-stack" id="face-stack" aria-label="Channel members">
                         {#each (details?.members || []).slice(0, 3) as member (member.id)}
                             <button type="button" class="header-contact" data-do="mention-profile" data-user={member.id}
@@ -156,7 +159,17 @@
                     <button class="call-button" type="button" data-do="call" id="call-button" hidden={!canWrite && !(channel?.joined && !channel.archived && channel.room)} aria-label={callLabel}><i class="icon i-video" aria-hidden="true"></i><span>{callLabel}</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
                     <button class="icon-button details-button" class:selected={$ui.drawerOpen} aria-expanded={$ui.drawerOpen} data-do="details" aria-label="Toggle channel details" title="Channel details"><i class="icon i-panel-right" aria-hidden="true"></i></button>
                 </div>
+                {#if compose}
+                    <div class="dm-compose-actions">
+                        {#if compose.existing}<button class="secondary" type="button" data-do="open-dm" aria-label="Open conversation" title="Open conversation"><span>Open conversation</span><i class="icon i-arrow-right" aria-hidden="true"></i></button>{/if}
+                        <button class="secondary" type="button" data-do="cancel-dm">Cancel</button>
+                    </div>
+                {/if}
             </header>
+            {#if RecipientBrowser && work}
+                <RecipientBrowser view="dm" read={compose.read} base={'/w/' + work.id} label="Find a teammate"
+                    picked={compose.recipients} onPick={compose.pick} />
+            {/if}
             <div id="channel-preview">
                 {#if channel && !dm && !channel.joined && !channel.archived && details}
                     <div class="channel-preview-banner">
@@ -178,6 +191,9 @@
             <div class="timeline-window">
                 <div class="chat-scroll" id="chat-scroll" tabindex="0"><div id="timeline" aria-live="polite"></div></div>
                 {#if $ui.timelineLoading}<div class="timeline-loading"><Loading label="Loading messages…" /></div>{/if}
+                {#if compose?.pending}<div class="timeline-loading"><Loading label="Looking up conversation…" /></div>
+                {:else if compose?.error}<p class="dm-empty" role="alert">{compose.error}</p>
+                {:else if compose && !channel}<p class="dm-empty" role="status">{compose.ready ? 'This will start a new conversation.' : 'Choose a recipient to write a message.'}</p>{/if}
                 <button class="secondary timeline-latest" type="button" id="timeline-latest" data-do="latest" hidden={!$ui.anchored}>Jump to newest <i class="icon i-arrow-down" aria-hidden="true"></i></button>
             </div>
             <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>
@@ -191,7 +207,7 @@
                     <button class="icon-button" type="button" data-do="dismiss-command" aria-label="Dismiss command reply"><i class="icon i-x" aria-hidden="true"></i></button>
                 </div>
                 <p class="typing-notice" id="conversation-typing" role="status" hidden={!$ui.typing}>{$ui.typing || ""}</p>
-                <form id="composer" class="composer">
+                <form id="composer" class="composer" inert={Boolean(compose && !compose.ready)}>
                     <div id="composer-context" class="composer-context" hidden={!$ui.quote && !$ui.editing}>
                         <i class="icon i-{$ui.editing ? "edit" : "quote"}" data-compose-context-icon aria-hidden="true"></i>
                         <div><strong data-compose-context-title>{$ui.editing ? "Editing message" : $ui.quote ? "Quoting " + $ui.quote.author : ""}</strong><p data-compose-context-preview hidden={!$ui.quote?.snippet}>{$ui.quote?.snippet || ""}</p></div>

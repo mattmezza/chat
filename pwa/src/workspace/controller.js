@@ -92,6 +92,7 @@ let selectedGeneration = 0,
 let initialized = false;
 let modalOptions = {};
 let detailRequest, channelDetails;
+let dmSession;
 let collapsed = new Set();
 let scheduleVersion, scheduleRequest;
 let updateTarget, updateCursor, pendingUpdate, applyingUpdate = false, catchingUp = false;
@@ -554,8 +555,8 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   slot.chatOrder = order;
   slot.chatLoading = order;
   const args = new URLSearchParams();
-  const background = document.hidden;
-  if (background) args.set("read", "0");
+  const markRead = !document.hidden && !dmSession;
+  if (!markRead) args.set("read", "0");
   if (section) args.set("thread", section);
   if (jump) args.set("around", jump);
   if (day) args.set("day", day);
@@ -615,7 +616,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
       latest: Number(page.dataset.latest),
       revision: Number(page.dataset.revision),
       anchored: !!focus,
-      unseen: background && !!Number(page.dataset.latest),
+      unseen: !markRead && !!Number(page.dataset.latest),
     };
     if (jump || day || latest) {
       timeline.style.removeProperty("padding-top");
@@ -687,6 +688,7 @@ async function paginate(button) {
   const args = new URLSearchParams({
     [edge]: button.dataset[edge], [edge + "_at"]: button.dataset[edge + "Time"] || 0,
   });
+  if (dmSession) args.set("read", "0");
   if (thread) args.set("thread", thread);
   buttonPending(button, true);
   try {
@@ -738,7 +740,7 @@ function updateComposerContext() {
   update({ editing: state.editing, quote: state.quote });
 }
 const draftKey = () =>
-  `chat-draft-${state.data?.me?.id}-${state.workspace}-${state.channel}`;
+  `chat-draft-${state.data?.me?.id}-${state.workspace}-${state.channel || "dm-" + (dmSession?.draft?.signature || "")}`;
 function clearContext(reset = false) {
   state.quote = null;
   state.editing = 0;
@@ -760,6 +762,7 @@ function showEmptyWorkspace(kind) {
 }
 function showChat() {
   clearEmpty();
+  clearDM();
   ++viewEpoch;
   state.view = "chat";
   update({ panel: false, view: state.view });
@@ -769,6 +772,8 @@ function showChat() {
 }
 function showPanel(nav, content, { history: updateHistory = true, params } = {}) {
   clearEmpty();
+  const previous = clearDM();
+  if (previous !== undefined) resetConversation(previous);
   ++viewEpoch;
   state.view = nav;
   update({ panel: true, view: nav });
@@ -789,6 +794,154 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
   }
   watchLive();
 }
+function clearDM() {
+  const session = dmSession;
+  if (!session) return;
+  session.draft?.request?.abort();
+  dmSession = undefined;
+  update({ dm: null });
+  return session.workspace === state.workspace ? session.previous : 0;
+}
+
+function resetConversation(id) {
+  stopTyping();
+  lastBottom = undefined;
+  selectedGeneration++;
+  state.channel = id;
+  state.thread = 0;
+  state.canManageChannel = false;
+  channelDetails = null;
+  update({ channel: null, timezone: "", details: null, commandReply: "", anchored: false, typing: "", timelineLoading: false, resourcesLoading: false });
+  closeMessageMenu();
+  disposeThread();
+  panels.clearDetails();
+  state.timelineVersion = null;
+  clearOutbox(timeline);
+  timeline.replaceChildren();
+  timeline.style.removeProperty("padding-top");
+  timeline.style.removeProperty("padding-bottom");
+  scheduleRequest?.abort();
+  clearScheduled($("#conversation-scheduled"));
+  scheduleVersion = undefined;
+  clearContext(true);
+}
+
+async function fetchConversation(id, ws, signal) {
+  const [channel] = await api(`/w/${ws}/state?conversation=${id}`, undefined, { signal });
+  if (ws !== state.workspace || signal?.aborted || !channel) return;
+  if (!state.data.channels.some((entry) => entry.id === id))
+    state.data.channels.push({ ...channel, pinnedConversation: true });
+  return channel;
+}
+
+async function composeDM({ history: push = true } = {}) {
+  if (!state.workspace) return;
+  if (!dmSession) {
+    clearEmpty();
+    panels.clear();
+    $("#panel-page").replaceChildren();
+    dmSession = { workspace: state.workspace, previous: state.channel };
+    ++viewEpoch;
+    state.view = "dms";
+    resetConversation(0);
+    update({ panel: false, view: state.view });
+    renderDM([]);
+    drawerOpen(false);
+    document.title = `New direct message · ${workspace().name} · Super Simple Chat`;
+    setUrl(push);
+    watchLive();
+  }
+  sidebarOpen(false);
+  const session = dmSession;
+  if (!session.browser) {
+    const { default: Browser } = await import("../panels/MemberBrowser.svelte");
+    if (session !== dmSession) return;
+    session.browser = Browser;
+    renderDM([]);
+  }
+  $("#dm-recipient-search").focus({ preventScroll: true });
+}
+
+function readDMRecipients(route, filters, signal) {
+  return api(route + "?" + new URLSearchParams({ data: "1", ...filters }), undefined, { signal });
+}
+
+function renderDM(recipients, status) {
+  update({ dm: { recipients, browser: dmSession.browser, read: readDMRecipients, pick: pickDMRecipient, ...status } });
+}
+
+function pickDMRecipient(id, name) {
+  const session = dmSession;
+  if (!session) return false;
+  const picked = session.draft?.recipients || [];
+  if (picked.length === 8 && !picked.some(person => person.id === id)) {
+    toast("A group message can have up to nine people.");
+    return false;
+  }
+  const recipients = picked.some(person => person.id === id) ? picked.filter(person => person.id !== id) : [...picked, { id, name }];
+  void lookupDM(session, recipients);
+}
+
+async function lookupDM(session, recipients) {
+  session.draft?.request?.abort();
+  const users = recipients.map(person => person.id).sort((a, b) => a - b);
+  const request = new AbortController();
+  const draft = { recipients, users, signature: users.join(","), request };
+  session.draft = draft;
+  resetConversation(0);
+  drawerOpen(false);
+  renderDM(recipients, { pending: Boolean(users.length) });
+  watchLive();
+  if (!users.length) return;
+  try {
+    const { id } = await api(`/w/${session.workspace}/direct-messages/lookup`, { users }, { signal: request.signal });
+    if (id && !state.data.channels.some(channel => channel.id === id))
+      await fetchConversation(id, session.workspace, request.signal);
+    if (request.signal.aborted) return;
+    if (id) resetConversation(id);
+    draft.ready = true;
+    renderDM(recipients, { ready: true, existing: Boolean(id) });
+    if (id) {
+      refreshHeader();
+      watchLive();
+      renderPending();
+      await Promise.all([loadTimeline({ scroll: true }), loadDetails()]);
+    }
+  } catch (error) {
+    if (request.signal.aborted) return;
+    if (draft.ready) showError(error);
+    else renderDM(recipients, { error: error.message });
+  }
+}
+
+async function dmTarget(draft, ws) {
+  if (!draft?.ready || dmSession?.draft !== draft || ws !== state.workspace) return;
+  if (state.channel && !selected()?.pinnedConversation) return state.channel;
+  if (!draft.opening) {
+    draft.opening = api(`/w/${ws}/settings/dm`, { users: draft.users }).then(async ({ id }) => {
+      if (dmSession?.draft !== draft || ws !== state.workspace) return;
+      if (!state.data.channels.some(channel => channel.id === id)) await fetchConversation(id, ws, draft.request.signal);
+      if (draft.request.signal.aborted) return;
+      if (id !== state.channel) {
+        const previous = draftKey();
+        state.channel = id;
+        if (composer.value) local.set(draftKey(), composer.value);
+        local.remove(previous);
+        refreshHeader();
+        watchLive();
+      }
+      return id;
+    }).finally(() => { draft.opening = null; });
+  }
+  return draft.opening;
+}
+
+async function finishDM(draft, id) {
+  if (!draft || dmSession?.draft !== draft || state.channel !== id) return;
+  await selectChannel(id, { push: false });
+  await refreshState();
+}
+
 async function selectChannel(
   id,
   { push = true, jump = 0, thread = 0, force = false } = {},
@@ -798,37 +951,16 @@ async function selectChannel(
     const done = pageProgress("Opening conversation…");
     let channel;
     try {
-      [channel] = await api(`/w/${ws}/state?conversation=${id}`);
+      channel = await fetchConversation(id, ws);
     } finally {
       done();
     }
     if (ws !== state.workspace || !channel) return;
-    if (!state.data.channels.some((entry) => entry.id === id))
-      state.data.channels.push({ ...channel, pinnedConversation: true });
   }
   const returning = state.view !== "chat";
   const leavingThread = state.thread && !thread;
   const change = id !== state.channel || force;
-  if (change) {
-    stopTyping();
-    lastBottom = undefined;
-    selectedGeneration++;
-    state.channel = id;
-    state.thread = 0;
-    state.canManageChannel = false;
-    channelDetails = null;
-    update({ details: null, commandReply: "", anchored: false, typing: "", timelineLoading: false, resourcesLoading: false });
-    disposeThread();
-    panels.clearDetails?.();
-    state.timelineVersion = null;
-    clearOutbox(timeline);
-    timeline.replaceChildren();
-    timeline.style.removeProperty("padding-top");
-    timeline.style.removeProperty("padding-bottom");
-    clearScheduled($("#conversation-scheduled"));
-    scheduleVersion = undefined;
-    clearContext(true);
-  }
+  if (change) resetConversation(id);
   showChat();
   sidebarOpen(false);
   if (push !== null) rememberConversation(id);
@@ -931,7 +1063,7 @@ async function refreshWorkspace(ws) {
   const fresh = await loadWorkspace(ws);
   if (ws !== state.workspace) return;
   const previous = selected();
-  if (previous && !fresh.channels.some((row) => row.id === previous.id) && state.view === "chat") {
+  if (previous && !fresh.channels.some((row) => row.id === previous.id) && conversationVisible()) {
     try {
       const [channel] = await api(`/w/${ws}/state?conversation=${previous.id}`);
       if (channel) fresh.channels.push({ ...channel, pinnedConversation: true });
@@ -946,6 +1078,10 @@ async function refreshWorkspace(ws) {
   state.data = fresh;
   await syncSidebar();
   if (ws !== state.workspace) return;
+  if (dmSession?.draft && state.channel && !selected()) {
+    await lookupDM(dmSession, dmSession.draft.recipients);
+    return;
+  }
   if (state.view === "chat" && state.channel && !selected()) {
     if (fresh.channels.length) await selectChannel(fresh.channels[0].id, { force: true });
     else {
@@ -960,22 +1096,23 @@ async function refreshWorkspace(ws) {
     return;
   }
   refreshHeader();
-  if (state.view === "chat" && state.channel && selected()) await loadDetails();
-  if ((profilesChanged || editWindowChanged) && state.view === "chat" && state.thread)
+  if (conversationVisible() && state.channel && selected()) await loadDetails();
+  if ((profilesChanged || editWindowChanged) && conversationVisible() && state.thread)
     await loadTimeline({ section: state.thread });
   await refreshTimelines();
 }
 
 let timelineDeferred = false;
+const conversationVisible = () => state.view === "chat" || state.view === "dms";
 async function refreshTimelines() {
-  if (state.view !== "chat" || !state.channel) return;
+  if (!conversationVisible() || !state.channel) return;
   if (openMessageMenu) {
     timelineDeferred = true;
     return;
   }
   const revision = selected()?.revision;
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 170;
-  const needsRead = state.timelineVersion?.unseen && !document.hidden;
+  const needsRead = state.timelineVersion?.unseen && !document.hidden && !dmSession;
   if (nearBottom && !state.timelineVersion?.anchored && (needsRead || revision !== state.timelineVersion?.revision) &&
       ![...timeline.querySelectorAll("audio,video")].some((el) => !el.paused))
     await loadTimeline({ live: true });
@@ -983,7 +1120,7 @@ async function refreshTimelines() {
     await loadTimeline({ section: state.thread, live: true });
 }
 
-const liveChannel = () => state.view === "chat" ? state.channel : 0;
+const liveChannel = () => conversationVisible() ? state.channel : 0;
 const currentScope = (ws, channel) => ws === state.workspace && channel === liveChannel();
 
 let typingForm, typingThread = 0, typingTime = 0, typingTimer, secondaryTyping;
@@ -1231,7 +1368,7 @@ function nonce() {
   ).join("");
 }
 async function afterWrite(channel = state.channel) {
-  if (state.channel !== channel || state.view !== "chat") return;
+  if (state.channel !== channel || !conversationVisible()) return;
   await loadTimeline({ scroll: true });
   if (state.thread) await loadTimeline({ section: state.thread });
 }
@@ -1404,7 +1541,7 @@ async function sendQueued(job) {
     update();
   }
   window.dispatchEvent(new CustomEvent("chat-outbox-delivered", { detail: job }));
-  if (current() && state.view === "chat") {
+  if (current() && conversationVisible()) {
     const loads = [loadTimeline({ scroll: !thread })];
     if (thread && thread === state.thread) loads.push(loadTimeline({ section: thread }));
     await Promise.allSettled(loads);
@@ -1420,7 +1557,8 @@ function recoverOutbox() {
 $("#composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   const body = mentionPayload(composer).trim();
-  if (!body || !state.channel) return;
+  if (!body) return;
+  const draft = dmSession?.draft;
   const current = {
     channel: state.channel,
     workspace: state.workspace,
@@ -1429,7 +1567,8 @@ $("#composer").addEventListener("submit", async (event) => {
   const message = { body, quote: state.quote?.id || 0, nonce: nonce() };
   const button = $(".send-button", event.currentTarget);
   if (button.disabled) return;
-  const sameConversation = () => state.channel === current.channel && state.workspace === current.workspace;
+  const sameConversation = () => state.channel === current.channel && state.workspace === current.workspace &&
+    (!draft || dmSession?.draft === draft);
   const finish = () => {
     local.remove(draftKey());
     composer.value = "";
@@ -1438,7 +1577,9 @@ $("#composer").addEventListener("submit", async (event) => {
   };
   const command = !current.id && navigator.onLine && /^\/[\da-z_-]+(?:\s|$)/.test(body);
   try {
-    if (current.id || command) buttonPending(button, true);
+    if (draft || current.id || command) buttonPending(button, true);
+    if (draft && !current.id) current.channel = await dmTarget(draft, current.workspace);
+    if (!current.channel || !sameConversation()) return;
     if (command) {
       const result = await api(path() + "/command", { text: body });
       if (!sameConversation()) return;
@@ -1446,6 +1587,7 @@ $("#composer").addEventListener("submit", async (event) => {
         update({ commandReply: result.text || "" });
         finish();
         await afterWrite(current.channel);
+        await finishDM(draft, current.channel);
         return;
       }
     }
@@ -1457,11 +1599,12 @@ $("#composer").addEventListener("submit", async (event) => {
     } else {
       enqueueMessage(message, state.quote);
       finish();
+      await finishDM(draft, current.channel);
     }
   } catch (error) {
     showError(error);
   } finally {
-    if (current.id || command) buttonPending(button, false);
+    if (draft || current.id || command) buttonPending(button, false);
   }
 });
 const composerScopes = new WeakMap();
@@ -1474,7 +1617,7 @@ function bindComposer(form, scope, refresh) {
   bindMarkup(field);
   bindMentions(field, form, api, () => {
     const { channel, workspace } = scope();
-    return path(channel, workspace);
+    return channel ? path(channel, workspace) : `/w/${workspace}`;
   });
   const input = markupInput(field);
   input.addEventListener("keydown", (event) => composerKey(event, field), true);
@@ -1597,10 +1740,13 @@ async function uploadAttachments(form, files) {
   if (!uploads.length || button.disabled) return;
   const target = composerInfo(form), field = form.elements.body;
   const reply = form.id !== "composer";
-  if (!target.channel || (reply && !target.thread)) return;
+  const draft = !reply ? dmSession?.draft : undefined;
+  if ((!target.channel && !draft?.ready) || (reply && !target.thread)) return;
   const caption = mentionPayload(field).trim();
   buttonPending(button, true);
   try {
+    if (draft) target.channel = await dmTarget(draft, target.workspace);
+    if (!target.channel) return;
     const refresh = composerScopes.get(form)?.refresh;
     for (const [index, file] of uploads.entries()) {
       await upload(file, { ...target, caption: index ? "" : caption, keepDraft: reply || index > 0, refresh });
@@ -1610,6 +1756,7 @@ async function uploadAttachments(form, files) {
         forgetMentions(field);
       }
     }
+    await finishDM(draft, target.channel);
   } finally {
     buttonPending(button, false);
   }
@@ -1755,7 +1902,8 @@ async function recordMessage(mode, form) {
     throw Error("Microphone and camera require HTTPS or localhost.");
   const video = mode === "video";
   const target = composerInfo(form);
-  if (!target.channel || (form.id !== "composer" && !target.thread)) return;
+  const draft = form.id === "composer" ? dmSession?.draft : undefined;
+  if ((!target.channel && !draft?.ready) || (form.id !== "composer" && !target.thread)) return;
   let canceled = false, cleanup;
   const box = popup(video ? "Record a video message" : "Record a voice message", undefined, {
     close: () => {
@@ -1768,8 +1916,12 @@ async function recordMessage(mode, form) {
   cleanup = recordClip($(".dialog-content", box), {
     video,
     maxBytes: state.data.upload_max,
-    send: (clip, name) => upload(clip, { ...target, name, caption: "", keepDraft: true,
-      refresh: composerScopes.get(form)?.refresh }),
+    async send(clip, name) {
+      if (draft) target.channel = await dmTarget(draft, target.workspace);
+      if (!target.channel) throw Error("Choose a recipient again.");
+      await upload(clip, { ...target, name, caption: "", keepDraft: true, refresh: composerScopes.get(form)?.refresh });
+      await finishDM(draft, target.channel);
+    },
     close: () => dialog.close(),
   });
 }
@@ -1807,7 +1959,6 @@ const panels = createPanels({
   path,
   loadTimeline,
   nonce,
-  prepareTimeline,
   getState: () => state,
   setAccount,
   getChannel: selected,
@@ -1834,7 +1985,7 @@ function clearScheduled(slot) {
 }
 
 async function loadScheduled() {
-  if (!state.channel || state.view !== "chat" || !navigator.onLine) return;
+  if (!state.channel || !conversationVisible() || !navigator.onLine) return;
   scheduleRequest?.abort();
   const request = new AbortController();
   scheduleRequest = request;
@@ -1927,17 +2078,21 @@ resources.addEventListener("drop", async (event) => {
 
 function schedule(field) {
   const target = composerInfo(field.form), thread = target.thread;
+  const draft = field === composer ? dmSession?.draft : undefined;
   if (field !== composer && !thread) return;
   if (state.editing && !thread) return toast("Finish editing before scheduling a message.");
   const body = mentionPayload(field).trim();
   if (!body) return toast("Write a message first.");
-  const route = path(target.channel, target.workspace), quote = thread ? 0 : state.quote?.id || 0;
+  const quote = thread ? 0 : state.quote?.id || 0;
   const fields = mountScheduleFields({ clockOptions: clockOptions() });
   const key = nonce();
   return modalForm("Schedule message", fields, "Schedule send", async (data) => {
     const due = Math.round(new Date(data.get("send_at")).getTime() / 1000);
+    if (draft) target.channel = await dmTarget(draft, target.workspace);
+    if (!target.channel) throw Error("Choose a recipient again.");
+    const route = path(target.channel, target.workspace);
     await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
-    if (field.isConnected) {
+    if (field.isConnected && (field !== composer || path() === route)) {
       field.value = "";
       syncMarkup(field);
       forgetMentions(field);
@@ -1948,6 +2103,7 @@ function schedule(field) {
       if (path() === route) await loadScheduled();
       await composerScopes.get(field.form)?.refresh?.();
     }
+    await finishDM(draft, target.channel);
     toast("Message scheduled.");
   });
 }
@@ -2057,11 +2213,25 @@ const operations = {
   "bookmark-edit": (target) => panels.bookmark(Number(target.dataset.bookmarkId), Number(target.dataset.folder) || 0),
   "channel-pins": () => panels.pins(),
   "dismiss-command": () => update({ commandReply: "" }),
-  chat: () => state.channel && selectChannel(state.channel),
+  chat: () => {
+    const id = dmSession?.previous ?? state.channel;
+    if (id) return selectChannel(id);
+  },
+  dms: () => composeDM(),
+  "open-dm": async () => {
+    const draft = dmSession?.draft;
+    const id = await dmTarget(draft, state.workspace);
+    if (!id) return;
+    await finishDM(draft, id);
+    if (state.view === "chat" && state.channel === id) $("#channel-title").focus({ preventScroll: true });
+  },
   "cancel-dm": () => {
     if (history.state?.dmFromChat) history.back();
-    else if (state.channel) return selectChannel(state.channel, { push: false });
-    else showEmptyWorkspace("empty-workspace");
+    else if (dmSession?.previous) return selectChannel(dmSession.previous, { push: false });
+    else {
+      showEmptyWorkspace("empty-workspace");
+      setUrl(false);
+    }
   },
   help: () => popup("Using Super Simple Chat", mountNotice("help")),
   details: () => {
@@ -2111,6 +2281,7 @@ const operations = {
   "join-history-call": (target) => runMeeting("join", target.dataset.room),
   "open-call-thread": (target) => {
     const thread = +target.dataset.thread;
+    if (dmSession) return selectChannel(state.channel, { push: false, thread });
     setUrl(true, { t: thread });
     return openThread(thread);
   },
@@ -2263,6 +2434,7 @@ document.addEventListener("click", async (event) => {
       if (data.action === "more") return showMessageMenu(article, target, event.detail === 0);
       if (target.closest(".message-menu")) closeMessageMenu();
       if (data.action === "thread") {
+        if (dmSession) return void (await selectChannel(state.channel, { push: false, thread: id }));
         setUrl(true, { t: id });
         return void (await openThread(id));
       }
@@ -2358,7 +2530,7 @@ async function openLocation(params) {
   const options = { history: false };
   if (w && w !== state.workspace) await switchWorkspace(w, c, null);
   if (c && (!view || c !== state.channel)) await selectChannel(c, { push: view ? null : false, jump: m, thread: t });
-  if (view === "dm") await panels.composeDM(options);
+  if (view === "dm") await composeDM(options);
   else if (view === "activity") await panels.activity(params.get("unread") === "1", options);
   else if (view === "preferences") await panels.preferences(params.get("tab") || "profile", options);
   else if (view === "search") await panels.search(params.get("q") || "", options);
@@ -2376,7 +2548,11 @@ async function openLocation(params) {
   else if (view === "settings") await panels.settings(params.get("tab") || "general", options);
   else if (view === "bots") await panels.bots(+params.get("bot") || 0, +params.get("after") || 0, options);
   else if (view === "analytics") await panels.analytics(params.get("scope") || "workspace", +params.get("days") || 30, options);
-  else if (!c && state.channel) await selectChannel(state.channel, { push: false });
+  else if (!c) {
+    const id = dmSession?.previous ?? state.channel;
+    if (id) await selectChannel(id, { push: false });
+    else if (dmSession) showEmptyWorkspace("empty-workspace");
+  }
 }
 window.addEventListener("popstate", () => {
   if (initialized) openLocation(readLocation(location.pathname + location.search, state.data.workspaces)).catch(showError);

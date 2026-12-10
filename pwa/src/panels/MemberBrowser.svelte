@@ -6,6 +6,8 @@
 
   let { read, base, key, view, target = 0, label, filters, setUrl, picked = [], onPick, onAction } = $props();
   let channels = $derived(view === "channels");
+  let recipients = $derived(view === "dm");
+  let pickerOpen = $state(false);
   let groupChannels = $derived(view === "group-channels-current" || view === "group-channels-available");
   let group = $derived(view === "group" || view === "group-add" || groupChannels);
   let add = $derived(view === "group-add" || view === "group-channels-available");
@@ -21,7 +23,7 @@
   let pending = $state(true);
   let message = $state("");
   let actionPending = $state(false);
-  let request, timer, results, field;
+  let request, timer, results, field, browser;
   const missing = () => groupChannels ? q ? "No channels match your search." : add ? "No more channels are available."
     : "No auto-join channels yet. Use Add channels to set one up."
     : view === "group" && !q && !index ? "No one has joined this group yet."
@@ -70,6 +72,38 @@
     void reload(index + 1, true);
   }
 
+  function pickRecipient(id, label) {
+    if (onPick(id, label) === false) return;
+    field.focus({ preventScroll: true });
+    pickerOpen = false;
+    if (q) {
+      q = "";
+      reset();
+    }
+  }
+
+  function closePicker(event) {
+    if (recipients && !browser?.contains(event.target)) pickerOpen = false;
+  }
+
+  function recipientKeys(event) {
+    if (!recipients) return;
+    if (event.key === "Escape" && pickerOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      field.focus({ preventScroll: true });
+      pickerOpen = false;
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp" || (event.key === "Enter" && event.target === field && pickerOpen)) {
+      event.preventDefault();
+      if (!pickerOpen) { pickerOpen = true; return; }
+      const buttons = [...results.querySelectorAll("[data-pick]")];
+      const position = buttons.indexOf(event.target);
+      if (event.key === "Enter") buttons[0]?.click();
+      else if (event.key === "ArrowUp" && position === 0) field.focus();
+      else buttons[Math.max(0, position + (event.key === "ArrowDown" ? 1 : -1))]?.focus();
+    }
+  }
+
   async function action(event, key, row) {
     const element = event.currentTarget;
     const position = rows.indexOf(row);
@@ -94,6 +128,8 @@
   });
 </script>
 
+<svelte:window onpointerdown={closePicker} onfocusin={closePicker} />
+
 {#snippet personName(person)}
   {name(person, data.show_display)}{#if alternate(person, data.show_display)}{" "}<span class="alternate-name">({alternate(person, data.show_display)})</span>{/if}
 {/snippet}
@@ -105,10 +141,22 @@
   </small></span>
 {/snippet}
 
-<div data-browser={endpoint} data-target={target || undefined}>
-  <div class={channels ? "directory-filters" : "member-filters"}>
-    <div class="dialog-search"><Icon name="search"/><input type="search" maxlength="80" data-focus aria-label={label} placeholder={label}
-      bind:this={field} bind:value={q} oninput={reset} /></div>
+<div data-browser={endpoint} data-target={target || undefined} class:recipient-browser={recipients} bind:this={browser}>
+  <div class={recipients ? "dm-recipient-field" : channels ? "directory-filters" : "member-filters"}>
+    {#if recipients}
+      <label for="dm-recipient-search">To</label>
+      {#each picked as person (person.id)}
+        <button type="button" class="recipient-chip" data-drop-recipient={person.id} aria-label={'Remove ' + person.name}
+          onclick={() => pickRecipient(person.id, person.name)}><span>{person.name}</span><Icon name="x"/></button>
+      {/each}
+      <input id="dm-recipient-search" type="search" maxlength="80" aria-label={label} placeholder={label}
+        aria-controls="dm-recipient-results" aria-expanded={pickerOpen} bind:this={field} bind:value={q}
+        onfocus={() => pickerOpen = true} onclick={() => pickerOpen = true} onkeydown={recipientKeys}
+        oninput={() => { pickerOpen = true; reset(); }} />
+    {:else}
+      <div class="dialog-search"><Icon name="search"/><input type="search" maxlength="80" data-focus aria-label={label} placeholder={label}
+        bind:this={field} bind:value={q} oninput={reset} /></div>
+    {/if}
     {#if channels}
       <select aria-label="Filter channels" data-directory-filter bind:value={filter} onchange={reset}>
         <option value="all">All channels</option><option value="joined">My channels</option>
@@ -116,6 +164,7 @@
       </select>
     {/if}
   </div>
+  <div class:recipient-results={recipients} id={recipients ? "dm-recipient-results" : undefined} hidden={recipients && !pickerOpen}>
   <div data-member-results aria-live="polite" aria-busy={pending ? "true" : undefined} bind:this={results}>
     <div data-member-page data-next={data.next || 0}>
       {#if message}
@@ -158,7 +207,7 @@
           {:else if view === "dm"}
             {@const selected = picked.some(person => person.id === row.id)}
             <button type="button" class="people-row" data-pick={row.id} data-name={label} aria-pressed={selected}
-              onclick={() => onPick(row.id, label)}>{@render personDetails(row)}<Icon name={selected ? "check" : "plus"}/></button>
+              onclick={() => pickRecipient(row.id, label)} onkeydown={recipientKeys}>{@render personDetails(row)}<Icon name={selected ? "check" : "plus"}/></button>
           {:else}
             <button type="button" class="people-row" data-add-member={row.id} data-name={label} disabled={actionPending}
               onclick={(event) => action(event, "add", row)}>{@render personDetails(row)}<Icon name="plus"/></button>
@@ -233,5 +282,6 @@
       onclick={() => reload(index - 1, true)}>{first && index === 1 ? "First page" : "Previous"}</button>
     <span data-member-page-label>{filters ? "" : "Page " + (index + 1)}</span>
     <button class="secondary" type="button" data-member-next disabled={pending || !data.next} onclick={nextPage}>Next</button>
+  </div>
   </div>
 </div>
