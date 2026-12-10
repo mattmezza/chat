@@ -51,6 +51,7 @@ for (const [file, page] of html) {
     }
   }
 }
+assert.match(html.get("index.html"), /href="https:\/\/app\.supersimple\.chat\/login\?join=d6311514e6"[^>]*>Try the demo/);
 const shippedInstaller = await readFile(new URL("install.sh", root));
 const sourceInstaller = await readFile(new URL("../install.sh", import.meta.url));
 assert.ok(shippedInstaller.equals(sourceInstaller), "The website must serve the current repository installer.");

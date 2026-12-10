@@ -1,5 +1,6 @@
 export const origin = "https://supersimple.chat";
 export const app = "https://app.supersimple.chat";
+const community = `${app}/login?join=d6311514e6`;
 export const repo = "https://github.com/mattmezza/supersimple.chat";
 export const version = "v0.7.8";
 export const install = "curl -fsSL https://supersimple.chat/install.sh | sudo sh";
@@ -99,7 +100,7 @@ export function home({ peakRam }) {
       <p class="eyebrow">Open-source team messaging</p>
       <h1>Team chat you can <em>keep.</em></h1>
       <p>Channels, threads, and DMs in one small program. Bring your Slack history and put it on a server you choose.</p>
-      <div class="actions">${link("Install for free", "/docs/install/", "button accent")} ${link("Open app", app, "button outline", "corner")} ${link("See hosting options", "/pricing/", "button outline", "")}</div>
+      <div class="actions">${link("Install for free", "/docs/install/", "button accent")} ${link("Try the demo", community, "button outline", "corner")} ${link("See hosting options", "/pricing/", "button outline", "")}</div>
       <div class="hero-note">${europe()}<span class="note-divider" aria-hidden="true"></span><span>MIT licensed</span></div>
     </div>
     <figure class="hero-art">
