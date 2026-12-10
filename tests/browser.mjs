@@ -285,7 +285,7 @@ workflows: try {
                 new URL(response.url()).pathname.endsWith('/tfjs-backend-wasm-simd.wasm')),
             background.selectOption('portrait'),
         ]);
-        for (const effect of ['portrait','standard','off']) {
+        for (const effect of ['portrait','off','standard']) {
             if (effect!=='portrait') await background.selectOption(effect);
             await owner.waitForFunction(expected=>{
                 const control=document.querySelector('[data-camera-background]');
@@ -408,6 +408,13 @@ workflows: try {
         await Promise.all([connected(owner,1),connected(member,1)]);
         await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
             .some(video=>video.srcObject?.getAudioTracks().some(track=>!track.muted)),null,timeout);
+        await ownerCall.getByRole('button',{name:'Devices',exact:true}).click();
+        await background.waitFor(timeout);
+        assert.equal(await background.inputValue(),'standard');
+        assert.equal(await cameraDevices.inputValue(),cameraId);
+        assert.equal(await ownerCall.getByRole('button',{name:'Camera on',exact:true}).count(),1);
+        await memberCall.getByRole('button',{name:'Devices',exact:true}).click();
+        assert.equal(await memberCall.getByLabel('Camera background').inputValue(),'off');
         const ownerLeft=owner.waitForResponse(response=>response.url().endsWith('/meeting/leave'),timeout);
         await owner.locator('#meeting').getByRole('button',{name:'Leave',exact:true}).click();
         const left=await ownerLeft;
@@ -424,6 +431,14 @@ workflows: try {
         await member.goto(base+`/?w=${ws}&c=${channel}`);
         await owner.getByRole('heading',{name:'general',level:1,exact:true}).waitFor(timeout);
         await member.getByRole('heading',{name:'general',level:1,exact:true}).waitFor(timeout);
+        await start(owner,'video'); await joinCall(member);
+        await Promise.all([connected(owner,1),connected(member,1)]);
+        await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
+            .some(video=>video.videoWidth>0),null,timeout);
+        await ownerCall.getByRole('button',{name:'Devices',exact:true}).click();
+        assert.equal(await background.inputValue(),'standard');
+        await ownerCall.getByRole('button',{name:'End for everyone',exact:true}).click();
+        await memberCall.waitFor({state:'hidden',...timeout});
         console.log('Videocalls authorization, three-person video, minimized call, chat history, space controls, annotation, recording policy, removal, and one-to-one audio passed');
         assert.deepEqual(errors, []);
         break workflows;

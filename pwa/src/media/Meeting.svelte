@@ -66,17 +66,18 @@
                     </select>
                 </label>
             {/each}
-            {#if $view.effectsAvailable}
+            {#if $view.effectsAvailable || $view.background !== "off"}
                 <label>Camera background
                     <select data-camera-background value={$view.background} disabled={!$view.ready || $view.backgroundBusy}>
                         <option value="off">Off</option>
-                        <option value="portrait">Portrait blur</option>
-                        <option value="standard">Standard blur</option>
+                        <option value="portrait" disabled={!$view.effectsAvailable}>Portrait blur</option>
+                        <option value="standard" disabled={!$view.effectsAvailable}>Standard blur</option>
                     </select>
                 </label>
             {/if}
             <button type="button" class="secondary" data-call="pick-output" hidden={!$view.pickOutput}><span>Choose speaker…</span></button>
             <small class="meeting-output-note" hidden={!$view.speakerUnsupported}>Your browser uses your system’s speaker settings.</small>
+            <p>This browser remembers your devices, mute, camera, and background settings.</p>
             <p>Tap <kbd>Space</kbd> to mute or unmute. Hold it to temporarily switch your microphone.</p>
         </div>
     </aside>

@@ -1,4 +1,5 @@
 import { bindMentions, configurePush, forgetMentions, mentionPayload, preparePush, restoreMentionPayload } from "../panels/account.js";
+import { callPreference } from "../media/device-preferences.js";
 import { resizePanels } from "./layout.js";
 import { liveUpdates } from "./live.js";
 import { readLocation, returnLocation, screenLocation } from "../navigation.js";
@@ -2273,7 +2274,7 @@ const operations = {
   call: () => {
     if (!state.data.calls) return popup("Calls aren’t configured", mountNotice("calls-unavailable"));
     if (selected().room) return runMeeting("join", selected().room);
-    const fields = mountPromptFields({ kind: "call", value: state.data.me.call_mode || "video" });
+    const fields = mountPromptFields({ kind: "call", value: callPreference("mode", state.data.me.call_mode || "video") });
     return modalForm(
           "Start a call",
           fields,

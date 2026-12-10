@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { get, writable } from "svelte/store";
 import Meeting from "./Meeting.svelte";
+import { callPreference, rememberCallPreference } from "./device-preferences.js";
 import ParticipantTile from "./ParticipantTile.svelte";
 import { createBackgroundProcessor, supportsBackgroundEffects } from "/assets/chat/background-effects.mjs";
 import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-v0.2.0.js";
@@ -135,7 +136,7 @@ export function createMeeting(ui) {
       controls: {},
       devices: {},
       effectsAvailable: supportsBackgroundEffects(),
-      background: "off",
+      background: current.background,
     });
     mountedCall = current;
     current.component = flushSync(() => mount(Meeting, { target: root, props: { view: current.view } }));
@@ -241,8 +242,13 @@ export function createMeeting(ui) {
   }
   function playable(element, stream) {
     if (element.srcObject !== stream) element.srcObject = stream;
-    if (!element.muted && call?.speaker !== undefined && element.setSinkId && element.sinkId !== call.speaker)
-      element.setSinkId(call.speaker).catch(() => {});
+    const current = call;
+    if (!element.muted && current?.speaker && element.setSinkId && element.sinkId !== current.speaker) {
+      const speaker = current.speaker;
+      element.setSinkId(speaker).catch(() => {
+        if (current.speaker === speaker) current.speaker = "";
+      });
+    }
     element.play().catch(error => {
       if (error.name === "NotAllowedError" && root.contains(element) && !element.muted)
         render({ playPrompt: true });
@@ -258,7 +264,12 @@ export function createMeeting(ui) {
     const state = getState();
     const channel = state.channel, ws = state.workspace;
     const conversation = state.data.channels.find((entry) => entry.id === channel);
+    const savedBackground = callPreference("background");
     const current = {
+      background: ["portrait", "standard"].includes(savedBackground) ? savedBackground : "off",
+      microphone: callPreference("audioinput"),
+      camera: callPreference("videoinput"),
+      speaker: callPreference("audiooutput"),
       room: roomId,
       channel,
       ws,
@@ -298,13 +309,20 @@ export function createMeeting(ui) {
       current.self = current.selfView.node;
       status("Connecting…");
       let mediaNotice;
+      const useMic = callPreference("microphone-enabled") !== "false";
+      const useCamera = current.mode === "video" && callPreference("camera-enabled") !== "false";
+      const restoreBlur = current.background !== "off";
+      const microphone = useMic && (current.microphone ? { deviceId: { ideal: current.microphone },
+        echoCancellation: true, noiseSuppression: true, autoGainControl: true } : true);
+      const camera = useCamera && !restoreBlur && (current.camera ? { deviceId: { ideal: current.camera },
+        width: { ideal: 1280 }, height: { ideal: 720 } } : true);
       try {
-        current.capture = await preview({ microphone: true, camera: current.mode === "video" });
+        current.capture = await preview({ microphone, camera });
       } catch {
         if (signal.aborted) return;
-        if (current.mode === "video") {
+        if (camera && useMic) {
           try {
-            current.capture = await preview({ microphone: true, camera: false });
+            current.capture = await preview({ microphone, camera: false });
             mediaNotice = "Camera unavailable. You can still use voice.";
           } catch {}
         }
@@ -316,12 +334,20 @@ export function createMeeting(ui) {
         return;
       }
       const sdk = createVideocalls({ getJoinCredentials: credentials });
-      current.sdk = await sdk.join({ callId: current.room, stream: current.capture });
+      current.sdk = await sdk.join({ callId: current.room, stream: current.capture,
+        cameraProcessor: backgroundProcessor(current.background) });
       if (signal.aborted) {
         current.sdk.leave();
         return;
       }
       current.local = current.sdk.localStream;
+      // Apply the saved effect before publishing any camera frames. A failed
+      // effect leaves audio available and the camera off.
+      if (useCamera && restoreBlur) {
+        try { await enableCamera(current); }
+        catch { mediaNotice = "Your saved background blur is unavailable. The camera is off."; }
+        if (signal.aborted) return;
+      }
       render({ ready: true, thread: current.thread, canEnd: current.canEnd, canRecord: current.recordings }, current);
       const listen = { signal };
       current.sdk.addEventListener("participants", () => {
@@ -555,13 +581,25 @@ export function createMeeting(ui) {
     redraw(current);
   }
   const micEnabled = (current) => current.local?.getAudioTracks().some((track) => track.enabled && track.readyState === "live");
-  function setMicrophone(current, enabled) {
+  async function availableInput(kind, id) {
+    if (!id) return undefined;
+    const devices = await navigator.mediaDevices?.enumerateDevices();
+    return devices?.some(device => device.kind === kind && device.deviceId === id) ? id : undefined;
+  }
+  function enableCamera(current) {
+    return availableInput("videoinput", current.camera).then(id => current.sdk.setCamera(true, id));
+  }
+  function backgroundProcessor(value) {
+    return value === "off" ? null : createBackgroundProcessor({ mode: "blur", strength: value, assetsUrl: "./" });
+  }
+  function setMicrophone(current, enabled, remember = false) {
     const change = (current.micQueue || Promise.resolve()).then(async () => {
       if (current.abort.signal.aborted) return;
       const device = enabled && (current.micSwitch || !current.local.getAudioTracks().length)
-        ? current.microphone || undefined : undefined;
+        ? await availableInput("audioinput", current.micSwitch || current.microphone) : undefined;
       await current.sdk?.setMicrophone(enabled, device);
       if (enabled) current.micSwitch = false;
+      if (remember && !current.abort.signal.aborted) rememberCallPreference("microphone-enabled", String(enabled));
     });
     current.micQueue = change.catch((error) => notice(error.message));
     return current.micQueue;
@@ -571,7 +609,7 @@ export function createMeeting(ui) {
     if (!press) return;
     clearTimeout(press.timer);
     current.space = null;
-    if (press.held || !interrupted) setMicrophone(current, press.held ? press.before : !press.before);
+    if (press.held || !interrupted) setMicrophone(current, press.held ? press.before : !press.before, !press.held);
   }
   function installKeys(current) {
     const listen = { signal: current.abort.signal };
@@ -619,9 +657,10 @@ export function createMeeting(ui) {
     }, current);
   }
   async function chooseSpeaker(current, value) {
-    const outputs = [...root.querySelectorAll(".meeting-tile video:not([muted])")];
+    const outputs = [...root.querySelectorAll(".meeting-tile video")].filter(video => !video.muted);
     await Promise.all(outputs.map((element) => element.setSinkId(value)));
     current.speaker = value;
+    rememberCallPreference("audiooutput", value);
   }
   root.addEventListener("change", async (event) => {
     const current = call;
@@ -629,9 +668,10 @@ export function createMeeting(ui) {
     const value = event.target.value;
     render({ backgroundBusy: true }, current);
     try {
-      await current.sdk.setCameraProcessor(value === "off" ? null : createBackgroundProcessor({
-        mode: "blur", strength: value, assetsUrl: "./",
-      }));
+      await current.sdk.setCameraProcessor(backgroundProcessor(value));
+      if (current.abort.signal.aborted) return;
+      current.background = value;
+      rememberCallPreference("background", value);
       render({ background: value }, current);
     } catch (reason) {
       event.target.value = get(current.view).background;
@@ -655,11 +695,13 @@ export function createMeeting(ui) {
       )?.deviceId);
       if (device === "audioinput") {
         if (micEnabled(current)) await current.sdk.setMicrophone(true, selection);
-        else current.micSwitch = true;
-        current.microphone = selection;
+        else current.micSwitch = selection || false;
+        current.microphone = value;
+        rememberCallPreference(device, value);
       } else if (device === "videoinput") {
         if (current.local.getVideoTracks().length) await current.sdk.setCamera(true, selection);
-        current.camera = selection;
+        current.camera = value;
+        rememberCallPreference(device, value);
       } else await chooseSpeaker(current, value);
     } catch (reason) {
       notice(reason.message);
@@ -927,10 +969,12 @@ export function createMeeting(ui) {
       const room = current.sdk;
       if (!room || current.finishing) return;
       if (command === "mic")
-        await setMicrophone(current, !micEnabled(current));
+        await setMicrophone(current, !micEnabled(current), true);
       else if (command === "camera") {
         const enabled = !room.localStream.getVideoTracks().length;
-        await room.setCamera(enabled, enabled ? current.camera || undefined : undefined);
+        if (enabled) await enableCamera(current);
+        else await room.setCamera(false);
+        if (!current.abort.signal.aborted) rememberCallPreference("camera-enabled", String(enabled));
       }
       else if (command === "chat" || command === "devices") renderSidebar(current, command);
       else if (command === "thread") {

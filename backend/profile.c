@@ -157,12 +157,12 @@ static bool update_settings(Context *c, const account_input *p, const char *tab)
     if (!strcmp(tab, "calls")) {
         const char *mode = request_string(c->req,p->call_mode);
         const char *status=request_string(c->req,p->call_status), *emoji=request_string(c->req,p->call_emoji);
-        return one_of(mode, (const char *const[]){"video","voice",NULL}) && strlen(status)<=120 && strlen(emoji)<=32 &&
-            run_sql(c->db,"UPDATE user_preferences SET call_mode=?1,"
+        return (!p->has_call_mode || one_of(mode, (const char *const[]){"video","voice",NULL})) && strlen(status)<=120 && strlen(emoji)<=32 &&
+            run_sql(c->db,"UPDATE user_preferences SET call_mode=coalesce(?1,call_mode),"
                           "call_status=CASE WHEN ?2 IS NULL THEN call_status ELSE coalesce(nullif(trim(?2),''),'In a call') END,"
                           "call_emoji=CASE WHEN ?3 IS NULL THEN call_emoji ELSE coalesce(nullif(trim(?3),''),'📞') END "
                           "WHERE user_id=?4 AND workspace_id=?5",
-                    "sssii",mode,p->has_call_status ? status : NULL,p->has_call_emoji ? emoji : NULL,me,workspace) &&
+                    "sssii",p->has_call_mode ? mode : NULL,p->has_call_status ? status : NULL,p->has_call_emoji ? emoji : NULL,me,workspace) &&
             run_sql(c->db,"INSERT INTO workspace_profile_versions VALUES(?,1) ON CONFLICT(workspace_id) "
                           "DO UPDATE SET version=version+1","i",workspace) &&
             run_sql(c->db,"INSERT INTO live_workspace_versions VALUES(?,1) ON CONFLICT(id) "
