@@ -394,7 +394,7 @@ make demo
 
 The demo runs in a separate seeded database. Open [the local demo](http://127.0.0.1:8080/) as Maya Chen, the workspace owner. To try the member view, open [local sign-in](http://127.0.0.1:8080/login) in a private window and select **Try the demo as a workspace member**. This signs you in as Olivia Rhye without a password. The shortcut is available only in local demo mode. To test member access in your own workspace, send an invitation with the **Member** role from **Workspace settings → Permissions**.
 
-Stop the demo and run `make run` for a fresh workspace. For hot reload, run Bare from `backend/` using the same database and blob directory as your development instance. After applying migrations, run `bare dev --watch '../pwa/src/**/*' --watch '../pwa/public/*' --watch '../pwa/build.mjs'`. Changes to embedded client code rebuild the executable and restart the development server.
+Stop the demo and run `make run` for a fresh workspace. For hot reload, run Bare from `backend/` using the same database and blob directory as your development instance. After applying migrations, run `bare dev --watch '../pwa/src/**/*' --watch '../pwa/styles/*' --watch '../pwa/public/*' --watch '../pwa/build.mjs'`. Changes to embedded client code rebuild the executable and restart the development server.
 
 ```sh
 python3 tests/http_flows.py

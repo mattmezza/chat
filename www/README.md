@@ -15,7 +15,7 @@ The **Website** GitHub Actions workflow checks pull requests and publishes site 
 
 Update the version in `site.mjs` when the operator docs move to a new app release. Verify the pinned Docker example, Videocalls version, and benchmark source before publishing. The public site deploys independently of the app release workflow.
 
-The website builds its charts from `docs/benchmark.json` and `docs/write-benchmark.json` in the repository root. The same build publishes downloadable results and both plain-text crawler files. The logo is copied from `assets/chat/brand-mark.png`.
+The website builds its charts from `docs/benchmark.json` and `docs/write-benchmark.json` in the repository root. The same build publishes downloadable results and both plain-text crawler files. The logo is copied from `pwa/public/brand-mark.png`.
 
 To refresh the social cards after updating screenshots or benchmark data, install the root package dependencies and Chromium, then run from the repository root.
 

@@ -1,6 +1,6 @@
 <script>
   import ConversationBadge from "./ConversationBadge.svelte";
-  import { screenLocation } from "../../../assets/chat/navigation.js";
+  import { screenLocation } from "../navigation.js";
   let { recent } = $props();
   const now = Date.now() / 1000;
 </script>

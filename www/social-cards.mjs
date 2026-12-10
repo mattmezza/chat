@@ -7,7 +7,7 @@ const encoded = async (name, type) => `data:${type};base64,${(await readFile(fil
 const [font, mono, logo, background, desktop, mobile, report] = await Promise.all([
   encoded("static/assets/geist.woff2", "font/woff2"),
   encoded("static/assets/geist-mono.woff2", "font/woff2"),
-  encoded("../assets/chat/brand-mark.png", "image/png"),
+  encoded("../pwa/public/brand-mark.png", "image/png"),
   encoded("static/media/blue-studio.webp", "image/webp"),
   encoded("static/media/desktop.webp", "image/webp"),
   encoded("static/media/mobile.webp", "image/webp"),
@@ -60,5 +60,5 @@ try {
 } finally {
   await browser.close();
 }
-await copyFile(file("static/media/social.jpg"), file("../assets/chat/social-preview.jpg"));
+await copyFile(file("static/media/social.jpg"), file("../pwa/public/social-preview.jpg"));
 await copyFile(file("static/media/social.jpg"), file("../docs/media/banner.jpg"));

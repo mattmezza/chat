@@ -1,6 +1,6 @@
 <script>
   import ConversationBadge from "./ConversationBadge.svelte";
-  import { screenLocation } from "../../../assets/chat/navigation.js";
+  import { screenLocation } from "../navigation.js";
   import { unreadLabel } from "./presentation.js";
   let { data, workspace, active, now, collapsed } = $props();
   const sections = $derived.by(() => {

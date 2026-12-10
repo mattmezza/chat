@@ -1220,7 +1220,7 @@ workflows: try {
     await bio.fill('Docs https://example.test/playbook');
     assert.match(await owner.locator('[data-bio-count]').textContent(),/^34 \/ 600$/);
     const avatar=owner.locator('[data-avatar-upload]');
-    await avatar.setInputFiles('assets/chat/icon-192.png');
+    await avatar.setInputFiles('pwa/public/icon-192.png');
     await owner.locator('.profile-photo img').waitFor(timeout);
     assert.equal(await displayName.inputValue(),'Studio admin');
     const profileSave=owner.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/account/profile') &&

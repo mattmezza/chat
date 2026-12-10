@@ -55,7 +55,7 @@ const shippedInstaller = await readFile(new URL("install.sh", root));
 const sourceInstaller = await readFile(new URL("../install.sh", import.meta.url));
 assert.ok(shippedInstaller.equals(sourceInstaller), "The website must serve the current repository installer.");
 const brand = await readFile(new URL("assets/brand-mark.png", root));
-assert.ok(brand.equals(await readFile(new URL("../assets/chat/brand-mark.png", import.meta.url))));
+assert.ok(brand.equals(await readFile(new URL("../pwa/public/brand-mark.png", import.meta.url))));
 const llms = await readFile(new URL("llms.txt", root), "utf8");
 const fullText = await readFile(new URL("llms-full.txt", root), "utf8");
 assert.match(llms, /https:\/\/supersimple\.chat\/benchmarks\//);

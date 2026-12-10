@@ -1,5 +1,5 @@
 <script>
-  import { returnLocation } from "../../../assets/chat/navigation.js";
+  import { returnLocation } from "../navigation.js";
   import Stage from "./Stage.svelte";
 
   let {

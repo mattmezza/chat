@@ -87,7 +87,7 @@ const business = {
 await rm(dist, { recursive: true, force: true });
 await cp(join(base, "static"), dist, { recursive: true });
 await cp(join(base, "../install.sh"), join(dist, "install.sh"));
-await cp(join(base, "../assets/chat/brand-mark.png"), join(dist, "assets/brand-mark.png"));
+await cp(join(base, "../pwa/public/brand-mark.png"), join(dist, "assets/brand-mark.png"));
 await mkdir(join(dist, "benchmarks"), { recursive: true });
 for (const [key, source] of Object.entries(rawBenchmarks)) {
   await writeFile(join(dist, `benchmarks/${key}.json`), source);

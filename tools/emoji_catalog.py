@@ -1,6 +1,6 @@
 """Generate the picker catalog from Unicode's versioned emoji-test.txt.
 
-Usage: python3 tools/emoji_catalog.py emoji-test.txt > assets/chat/emoji-catalog.json
+Usage: python3 tools/emoji_catalog.py emoji-test.txt > pwa/public/emoji-catalog.json
 """
 import json
 from pathlib import Path

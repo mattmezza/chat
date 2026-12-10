@@ -80,8 +80,8 @@ TAILWIND_STAMP = $(BARE_HOME)/tools/frontend/node_modules/.package-lock.json
 $(TAILWIND_STAMP): $(BARE_HOME)/tools/frontend/package-lock.json
 	npm --prefix $(BARE_HOME)/tools/frontend ci --no-audit --no-fund
 
-$(BUILD)/app.css: $(BUILD)/templates.list assets/app.css assets/icons.css $(wildcard ../assets/chat/*.js) $(PWA_SOURCES) $(TEMPLATES) $(TAILWIND_STAMP)
-	NODE_PATH=$(abspath $(BARE_HOME)/tools/frontend/node_modules) $(TAILWIND) -i assets/app.css -o $@ --minify
+$(BUILD)/app.css: $(BUILD)/templates.list ../pwa/styles/app.css ../pwa/styles/icons.css $(wildcard ../pwa/public/*.js) $(PWA_SOURCES) $(TEMPLATES) $(TAILWIND_STAMP)
+	NODE_PATH=$(abspath $(BARE_HOME)/tools/frontend/node_modules) $(TAILWIND) -i ../pwa/styles/app.css -o $@ --minify
 
 $(BUILD)/dev.o: $(BARE_HOME)/tools/scaffolds/reload/dev.c $(BUILD)/configuration
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -126,7 +126,7 @@ PWA_BUNDLES = $(addprefix $(BUILD)/,workspace.js auth.js meeting.js recorder.js 
 $(PWA_BUNDLES) &: $(PWA_SOURCES) ../pwa/build.mjs ../node_modules/.package-lock.json | $(BUILD)
 	cd .. && node pwa/build.mjs $(BUILD)
 
-CHAT_ASSETS = $(wildcard ../assets/chat/*) $(PWA_BUNDLES)
+CHAT_ASSETS = $(wildcard ../pwa/public/*) $(PWA_BUNDLES)
 $(BUILD)/assets.gen.c: $(BUILD)/templates.list $(TEMPLATES) $(BUILD)/app.css $(BARE_HOME)/tools/embed.py
 	$(PYTHON) $(BARE_HOME)/tools/embed.py $@ --templates templates --css $(BUILD)/app.css
 
@@ -135,4 +135,3 @@ $(BUILD)/chat.assets.c: $(CHAT_ASSETS) $(BARE_HOME)/tools/embed.py
 
 $(BUILD)/chat.assets.o: $(BUILD)/chat.assets.c $(BUILD)/configuration
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-

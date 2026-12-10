@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { writable } from "svelte/store";
-import { startWorkspace } from "../../../assets/chat/app.js";
-import "../../../assets/chat/register.js";
+import { startWorkspace } from "./controller.js";
+import "../../public/register.js";
 import { createPanels } from "../panels/panels.js";
 import { timelineFragment, reactionFragment } from "../timeline/read.js";
 import Attachment from "./Attachment.svelte";

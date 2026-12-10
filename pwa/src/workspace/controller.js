@@ -1,7 +1,7 @@
-import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "../../pwa/src/panels/account.js";
+import { bindMentions, configurePush, forgetMentions, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "../panels/account.js";
 import { resizePanels } from "./layout.js";
 import { liveUpdates } from "./live.js";
-import { readLocation, returnLocation, screenLocation } from "./navigation.js";
+import { readLocation, returnLocation, screenLocation } from "../navigation.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, setMarkupPlaceholder, syncMarkup,
