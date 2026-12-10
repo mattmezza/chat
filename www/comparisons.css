@@ -12,7 +12,7 @@
   z-index: -1;
   inset: -32px -2% -20px 28%;
   content: "";
-  background: radial-gradient(ellipse at 65% 38%, #d9e6ff88, transparent 68%);
+  background: radial-gradient(ellipse closest-side at 65% 48%, #d9e6ff88, transparent);
   pointer-events: none;
 }
 .comparison-header h1 {
