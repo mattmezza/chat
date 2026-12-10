@@ -541,6 +541,10 @@ def run(base, database):
     guest.call(endpoint+"/members/permissions?fragment=1",code=403)
     guest.call(endpoint+"/insights/settings?fragment=1&tab=people",code=403)
     guest.call(endpoint+"/dialogs/invite?fragment=1",code=403)
+    guest.call(endpoint+"/dialogs/new-channel?data=1",code=403)
+    member.call(endpoint+f"/dialogs/group-members?target={group_id}&data=1",code=403)
+    member.call(endpoint+f"/dialogs/group-unknown?target={group_id}&data=1",code=404)
+    assert owner.call(endpoint+f"/dialogs/group-members?target={group_id}&data=1")["record"]["name"]
     assert b'data-slot="sidebar-groups"' in owner.call(endpoint+"/state?fragment=1")
     assert b'id="new-dm"' in owner.call(endpoint+"/panels/dm?fragment=1")
     assert b"Channels</h1>" in owner.call(endpoint+"/panels/channels")
