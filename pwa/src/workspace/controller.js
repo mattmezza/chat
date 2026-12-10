@@ -2553,7 +2553,9 @@ async function openLocation(params) {
   }, options);
   else if (view === "profile") await panels.profile(params.get("profile") || +params.get("user"), options);
   else if (view === "saved" || view === "threads") await panels.resultPage(view, options);
-  else if (view === "settings") await panels.settings(params.get("tab") || "general", options);
+  else if (view === "settings") await panels.settings(params.get("tab") || "general", {
+    ...options, filters: { q: params.get("q") || "", after: +params.get("after") || 0 },
+  });
   else if (view === "bots") await panels.bots(+params.get("bot") || 0, +params.get("after") || 0, options);
   else if (view === "analytics") await panels.analytics(params.get("scope") || "workspace", +params.get("days") || 30, options);
   else if (!c) {

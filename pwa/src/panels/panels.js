@@ -314,8 +314,12 @@ export function createPanels(ui) {
 
   function settings(tab = "general", options) {
     if (tab === "groups") return groups(0, { ...options, history: false });
+    if (tab === "people") tab = "members";
     const base = workspacePath();
+    const filters = tab === "members" || tab === "invitations" ? options?.filters || {} : undefined;
     const save = (action, payload) => write(base, action, payload);
+    const refreshSignup = () => base === workspacePath() && getState().view === "settings" &&
+      location.pathname.endsWith("/settings/signup") && settings("signup", { history: false });
     const invitations = (id, reload) => dialogView("invite", id ? { invitation: id } : {}, async fields => {
       const result = await save(id ? "invite-edit" : "invite", {
         invite_id: id, email: fields.get("email"), role: fields.get("role"), channel: +fields.get("channel"), send_mail: fields.has("send_mail"),
@@ -354,26 +358,34 @@ export function createPanels(ui) {
       invite: (reload) => invitations("", reload),
       "signup-policy": () => dialogView("signup-policy", {}, async fields => {
         await save("signup-policy", Object.fromEntries(fields));
-        await settings("people");
+        await refreshSignup();
         toast("Signup rules saved.");
       }),
-      "signup-link": (url) => secret("Workspace signup", "Share this link to let people sign up for this workspace.",
-        "Signup link", new URL(url, location.href).href),
-      "signup-link-create": async fields => {
-        await save("signup-link-create", { name: fields.get("name") });
-        await settings("people");
-        toast("Signup link created.");
+      "signup-link": async (url) => {
+        const link = new URL(url, location.href).href;
+        try {
+          await navigator.clipboard.writeText(link);
+          toast("Signup link copied.");
+        } catch {
+          secret("Signup link", "Share this link to let people sign up for this workspace.", "Signup link", link);
+        }
       },
-      "signup-link-regenerate": (link) => confirmAction(`Regenerate ${link.name}?`,
-        "The current URL and any outstanding email confirmations from it will expire immediately.", "Regenerate link", async () => {
+      "signup-link-create": () => localDialog(WorkspaceDialog, { view: "signup-link-create", submit: async fields => {
+        await save("signup-link-create", { name: fields.get("name") });
+        await refreshSignup();
+        toast("Signup link created.");
+      } }),
+      "signup-link-regenerate": (link) => confirmAction(link.revoked ? `Replace ${link.name}?` : `Regenerate ${link.name}?`,
+        link.revoked ? "This creates a fresh URL for this link." : "The current URL and any outstanding email confirmations from it will expire immediately.",
+        link.revoked ? "Replace link" : "Regenerate link", async () => {
           await save("signup-link-regenerate", { id: link.id });
-          await settings("people");
+          await refreshSignup();
           toast("Signup link regenerated.");
         }),
       "signup-link-revoke": (link) => confirmAction(`Revoke ${link.name}?`,
         "This URL and any outstanding email confirmations from it will expire immediately.", "Revoke link", async () => {
           await save("signup-link-revoke", { id: link.id });
-          await settings("people");
+          await refreshSignup();
           toast("Signup link revoked.");
         }),
       integration: () => dialogView("integration", {}, async fields => {
@@ -435,7 +447,8 @@ export function createPanels(ui) {
       },
     };
     return page("settings", import("./Settings.svelte"), signal => read(base + "/insights/settings", { tab }, signal),
-      { ...options, params: { tab } }, { tab, base, key: key(), read, toast, show: settings, memberAction,
+      { ...options, params: { tab, ...filters } }, { tab, base, key: key(), read, toast, show: settings, memberAction, filters,
+        setUrl: (push, params) => setViewUrl(push, { tab, ...params }),
         action: safely((type, data) => actions[type]?.(data)) });
   }
 

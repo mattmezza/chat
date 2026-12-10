@@ -628,6 +628,10 @@ def run(base, database):
         following=owner.call(route+f"&after={first['next']}")
         assert following["members"][0]["id"]>first["members"][-1]["id"]
         assert owner.call(route+"&q=zola")["members"][0]["id"]==last
+    admin_members=endpoint+"/members/permissions?data=1&q=BULK-1199@example.test"
+    assert owner.call(admin_members)["members"][0]["name"]=="Bulk Member 1199"
+    member.call(admin_members,code=403)
+    member.call(endpoint+"/members/invites?data=1",code=403)
     assert not owner.call(endpoint+f"/members/channel-add?target={general}&q=zola")["members"]
     assert not owner.call(endpoint+f"/members/group-add?target={group_id}&q=zola")["members"]
     group_fragment=endpoint+f"/members/group?target={group_id}&fragment=1"

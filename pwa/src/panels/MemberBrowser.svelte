@@ -6,6 +6,8 @@
 
   let { read, base, key, view, target = 0, label, filters, setUrl, picked = [], onPick, onAction } = $props();
   let channels = $derived(view === "channels");
+  let workspaceMembers = $derived(view === "permissions");
+  let settingsList = $derived(workspaceMembers || view === "invites");
   let recipients = $derived(view === "dm");
   let pickerOpen = $state(false);
   let groupChannels = $derived(view === "group-channels-current" || view === "group-channels-available");
@@ -128,6 +130,15 @@
   });
 </script>
 
+{#snippet pagination()}
+  <div class="member-pagination" class:settings-pagination={settingsList} hidden={!index && !data.next}>
+    <button class="secondary" type="button" data-member-prev disabled={pending || !index}
+      onclick={() => reload(index - 1, true)}>{first && index === 1 ? "First page" : "Previous"}</button>
+    <span data-member-page-label>{filters ? (settingsList ? `${rows.length} shown` : "") : "Page " + (index + 1)}</span>
+    <button class="secondary" type="button" data-member-next disabled={pending || !data.next} onclick={nextPage}>Next</button>
+  </div>
+{/snippet}
+
 <svelte:window onpointerdown={closePicker} onfocusin={closePicker} />
 
 {#snippet personName(person)}
@@ -165,6 +176,7 @@
     {/if}
   </div>
   <div class:recipient-results={recipients} id={recipients ? "dm-recipient-results" : undefined} hidden={recipients && !pickerOpen}>
+  {#if settingsList}{@render pagination()}{/if}
   <div data-member-results aria-live="polite" aria-busy={pending ? "true" : undefined} bind:this={results}>
     <div data-member-page data-next={data.next || 0}>
       {#if message}
@@ -237,10 +249,32 @@
             </li>
           {/each}
         </ul>
+      {:else if workspaceMembers}
+        <ul class="workspace-members">
+          {#each rows as row (row.id)}
+            {@const label = name(row, data.show_display)}
+            {@const editable = row.id !== data.viewer && row.role !== "owner" && (data.role === "owner" || row.role !== "admin")}
+            <li>
+              <Avatar person={row} presence={presence(row)}/>
+              <div class="workspace-member-name"><b>{@render personName(row)}</b><small>{row.email}</small></div>
+              {#if editable}
+                <select aria-label={'Role for ' + label} data-member-role={row.id} value={row.role}
+                  disabled={actionPending} onchange={(event) => action(event, "role", row)}>
+                  {#if data.role === "owner"}<option value="admin">Admin</option>{/if}
+                  <option value="member">Member</option><option value="guest">Guest</option>
+                </select>
+                <button type="button" class="icon-button" data-remove-member={row.id} aria-label={'Remove ' + label}
+                  disabled={actionPending} onclick={(event) => action(event, "remove-member", row)}><Icon name="trash"/></button>
+              {:else}
+                <span class="workspace-member-role">{row.role}</span>
+              {/if}
+            </li>
+          {/each}
+        </ul>
       {:else}
         {@const headers = view === "invites" ? ["Email", "Role", "Expires", "Delivery", "Actions"] :
-          view === "storage" ? ["Teammate", "Role", "Messages in history", "Files", "Message text", "Total"] : ["Teammate", "Email", "Role", "Action"]}
-        <div class="table-scroll"><table><thead><tr>{#each headers as header}<th scope="col">{header}</th>{/each}</tr></thead>
+          ["Teammate", "Role", "Messages in history", "Files", "Message text", "Total"]}
+        <div class="table-scroll"><table class:workspace-invitations={view === "invites"}><thead><tr>{#each headers as header}<th scope="col">{header}</th>{/each}</tr></thead>
           <tbody>
             {#each rows as row (row.id)}
               <tr>
@@ -253,22 +287,9 @@
                       <button type="button" class="secondary" data-setting="invite-revoke" data-invitation={row.invite_id} onclick={(event) => action(event, "invite-revoke", row)}>Revoke</button>
                     </div>
                   {/if}</td>
-                {:else if view === "storage"}
+                {:else}
                   <td>{@render personName(row)}</td><td>{row.role}</td><td class="numeric">{row.messages}</td>
                   <td class="numeric">{size(row.bytes)}</td><td class="numeric">{size(row.text_bytes)}</td><td class="numeric">{size(row.bytes + row.text_bytes)}</td>
-                {:else}
-                  {@const label = name(row, data.show_display)}
-                  {@const editable = row.id !== data.viewer && row.role !== "owner" && (data.role === "owner" || row.role !== "admin")}
-                  <td>{@render personName(row)}</td><td>{row.email}</td>
-                  {#if editable}
-                    <td><select aria-label={'Role for ' + label} data-member-role={row.id} value={row.role}
-                      disabled={actionPending} onchange={(event) => action(event, "role", row)}>
-                      {#if data.role === "owner"}<option value="admin">admin</option>{/if}
-                      <option value="member">member</option><option value="guest">guest</option>
-                    </select></td>
-                    <td><button type="button" class="icon-button" data-remove-member={row.id} aria-label={'Remove ' + label}
-                      onclick={(event) => action(event, "remove-member", row)}><Icon name="trash"/></button></td>
-                  {:else}<td>{row.role}</td><td></td>{/if}
                 {/if}
               </tr>
             {/each}
@@ -277,11 +298,33 @@
       {/if}
     </div>
   </div>
-  <div class="member-pagination" hidden={!index && !data.next}>
-    <button class="secondary" type="button" data-member-prev disabled={pending || !index}
-      onclick={() => reload(index - 1, true)}>{first && index === 1 ? "First page" : "Previous"}</button>
-    <span data-member-page-label>{filters ? "" : "Page " + (index + 1)}</span>
-    <button class="secondary" type="button" data-member-next disabled={pending || !data.next} onclick={nextPage}>Next</button>
-  </div>
+  {#if !settingsList}{@render pagination()}{/if}
   </div>
 </div>
+
+<style>
+  .workspace-members {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+  }
+  .workspace-members li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto 34px;
+    align-items: center;
+    gap: 10px;
+    padding-block: 8px;
+  }
+  .workspace-members li:not(:last-child) { border-bottom: 1px solid var(--line); }
+  .workspace-invitations tbody tr:last-child td { border-bottom: 0; }
+  .workspace-member-name { display: grid; overflow-wrap: anywhere; }
+  .workspace-member-name small, .workspace-member-role { color: var(--muted); }
+  .workspace-member-role { text-transform: capitalize; }
+  .workspace-members select { min-height: 36px; }
+  .settings-pagination { margin-block: 8px; }
+  @media (max-width: 420px) {
+    .workspace-members li { gap: 6px; }
+    .workspace-members select { max-width: 100px; }
+    .settings-pagination button { min-height: 40px; }
+  }
+</style>

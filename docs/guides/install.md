@@ -6,7 +6,7 @@ Use a Linux x86-64 or ARM64 host with systemd, `curl`, common shell utilities, a
 curl -fsSL https://supersimple.chat/install.sh | sudo sh
 ```
 
-The installer downloads the release, checks its SHA-256 checksum, installs the executable, and writes the systemd unit. It asks for a hostname, local port, attachment storage, and optional Videocalls settings. Open the printed URL and create the first owner before exposing the reverse proxy. Signups after that are invitation-only. Send invites from **Workspace settings → Permissions**.
+The installer downloads the release, checks its SHA-256 checksum, installs the executable, and writes the systemd unit. It asks for a hostname, local port, attachment storage, and optional Videocalls settings. Open the printed URL and create the first owner before exposing the reverse proxy. Signups after that are invitation-only. Send invites from **Workspace settings → Invitations**.
 
 To inspect the script before running it or to pin a version:
 

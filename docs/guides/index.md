@@ -1,6 +1,6 @@
 ## Get a workspace running
 
-[Install Super Simple Chat](/docs/install/) on Linux x86-64 or ARM64, or run the container. A single executable includes the Svelte web app, Bare server, and SQLite migrations. Open the setup URL and register the owner account before exposing a new install. Then invite your team from **Workspace settings → Permissions**.
+[Install Super Simple Chat](/docs/install/) on Linux x86-64 or ARM64, or run the container. A single executable includes the Svelte web app, Bare server, and SQLite migrations. Open the setup URL and register the owner account before exposing a new install. Then invite your team from **Workspace settings → Invitations**.
 
 ## Run a production instance
 

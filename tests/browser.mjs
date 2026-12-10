@@ -807,8 +807,82 @@ workflows: try {
     await owner.getByRole('heading',{name:'Organization insights'}).waitFor(timeout);
     assert.equal(await owner.getByLabel('Time range').inputValue(),'7');
     await openRole(owner,'Settings').click();
-    await openRole(owner,'Permissions').click();
+    const settingsPath=`/app/${root.workspaces[0].url_key}/settings`;
+    await openRole(owner,'Members and roles').click();
     await owner.getByLabel('Role for Browser Member').waitFor(timeout);
+    execFileSync('python3',['-c',`
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    for i in range(41):
+        user = db.execute('INSERT INTO users(email,name,initials) VALUES(?,?,?)',
+                          (f'settings-page-{i:02d}@example.test', f'Settings member {i:02d}', 'SM')).lastrowid
+        db.execute("INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,'member')", (int(sys.argv[2]),user))
+`,env.BARE_DB,String(ws)]);
+    await owner.goto(base+settingsPath+'/people');
+    await owner.waitForURL('**/settings/members');
+    const memberRows=owner.locator('.workspace-members li');
+    await memberRows.first().waitFor(timeout);
+    assert.equal(await memberRows.count(),40);
+    assert.equal(await memberRows.first().evaluate(row=>getComputedStyle(row).borderBottomWidth),'1px');
+    assert.equal(await memberRows.last().evaluate(row=>getComputedStyle(row).borderBottomWidth),'0px');
+    await openRole(owner,'Next').click();
+    await owner.waitForURL(/settings\/members\?after=\d+/);
+    const lastMember=owner.getByLabel('Role for Settings member 40');
+    await lastMember.waitFor(timeout);
+    await owner.reload();
+    await lastMember.waitFor(timeout);
+    await owner.goBack();
+    await owner.waitForURL('**/settings/members');
+    await owner.getByLabel('Role for Browser Member').waitFor(timeout);
+    await owner.getByRole('searchbox',{name:'Find a teammate'}).fill('settings-page-40@example.test');
+    await lastMember.waitFor(timeout);
+    assert.equal(await memberRows.count(),1);
+    const narrow=await pageFor({width:375,height:760},true);
+    await narrow.context().addCookies(await owner.context().cookies());
+    await narrow.goto(base+settingsPath+'/members');
+    await openRole(narrow,'Next').click();
+    await narrow.getByLabel('Role for Settings member 40').waitFor(timeout);
+    assert.equal(await narrow.locator('.workspace-members').evaluate(list=>list.scrollWidth<=list.clientWidth),true);
+    await narrow.context().close();
+    execFileSync('python3',['-c',`
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('PRAGMA foreign_keys=ON')
+    db.execute("DELETE FROM users WHERE email GLOB 'settings-page-*@example.test'")
+`,env.BARE_DB]);
+
+    await openRole(owner,'Invitations').click();
+    await owner.getByRole('heading',{name:'Pending invitations'}).waitFor(timeout);
+    await openRole(owner,'Signup links').click();
+    await owner.getByText('New members need an invitation.',{exact:true}).waitFor(timeout);
+    await openRole(owner,'Edit signup rules').click();
+    await owner.getByLabel('Who can sign up').selectOption('public');
+    await openRole(owner,'Save signup rules').click();
+    await owner.getByRole('dialog',{name:'Signup rules'}).waitFor({state:'hidden'});
+    await owner.context().grantPermissions(['clipboard-read','clipboard-write']);
+    await openRole(owner,'Copy link for Default signup link').click();
+    await owner.getByText('Signup link copied.',{exact:true}).waitFor(timeout);
+    assert.match(await owner.evaluate(()=>navigator.clipboard.readText()),/\/login\?join=[a-f0-9]{32}$/);
+    await openRole(owner,'Create link').click();
+    const createLink=owner.getByRole('dialog',{name:'Create signup link'});
+    await createLink.getByLabel('Link name').fill('Workshop');
+    await openRole(createLink,'Create link').click();
+    await openRole(owner,'Copy link for Workshop').waitFor(timeout);
+    const workshop=owner.locator('.signup-links li').filter({hasText:'Workshop'});
+    await workshop.locator('summary').click();
+    await openRole(workshop,'Revoke link').click();
+    await openRole(owner.getByRole('dialog'),'Revoke link').click();
+    await workshop.getByText('Revoked',{exact:true}).waitFor(timeout);
+    await workshop.locator('summary').click();
+    await openRole(workshop,'Replace revoked link').click();
+    await openRole(owner.getByRole('dialog'),'Replace link').click();
+    await openRole(owner,'Copy link for Workshop').waitFor(timeout);
+    await owner.reload();
+    await openRole(owner,'Copy link for Workshop').waitFor(timeout);
+    await openRole(owner,'Edit signup rules').click();
+    await owner.getByLabel('Who can sign up').selectOption('invite');
+    await openRole(owner,'Save signup rules').click();
+    await workshop.getByText('Paused',{exact:true}).waitFor(timeout);
     await openRole(owner,'Audit log').click();
     await owner.locator('#audit-results table').waitFor(timeout);
     await owner.reload();
@@ -826,7 +900,6 @@ workflows: try {
     await owner.getByRole('heading',{name:'Workspace bots'}).waitFor(timeout);
     await owner.reload();
     await owner.getByRole('heading',{name:'Workspace bots'}).waitFor(timeout);
-    await owner.context().grantPermissions(['clipboard-read','clipboard-write']);
     await openRole(owner,'Create bot').click();
     await owner.getByLabel('Bot name').fill('Browser Bot');
     await owner.getByRole('dialog',{name:'Create bot'}).getByRole('button',{name:'Create bot'}).click();

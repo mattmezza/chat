@@ -868,10 +868,12 @@ bare_response *insights(bare_request *r)
     } else if (!strcmp(view, "settings") && permitted) {
         add(out, "workspace", rows(c.db,
             "SELECT w.id,w.name,w.color,w.retention,w.icon_version,w.message_edit_minutes,w.inactive_member_days,"
-            "coalesce(s.mode,'invite') signup_mode FROM workspaces w LEFT JOIN signup_rules s ON s.workspace_id=w.id "
+            "coalesce(s.mode,'invite') signup_mode,coalesce(s.domain,'') signup_domain "
+            "FROM workspaces w LEFT JOIN signup_rules s ON s.workspace_id=w.id "
             "WHERE w.id=?", "i", ws));
 #ifdef APP_HTML
-        if (!fragment || !strcmp(query(r, "tab"), "apps"))
+        const char *tab = query(r, "tab");
+        if ((!fragment && !ui_data) || !*tab || !strcmp(tab, "apps"))
 #endif
         add(out, "integrations",
             rows(c.db,
@@ -886,12 +888,19 @@ bare_response *insights(bare_request *r)
                  "AND cm.user_id=?)) ORDER BY i.id DESC",
                  "ii", ws, actor));
         add_int(out, "sso", getenv("CHAT_SSO_KEY") && strlen(getenv("CHAT_SSO_KEY")) >= 32);
+#ifdef APP_HTML
+        if ((!fragment && !ui_data) || !*tab || choice(tab, "signup", "people")) {
+#endif
         add(out, "signup_links", rows(c.db,
             "SELECT id,name,revoked,CASE WHEN revoked=0 THEN '/login?join='||token END url "
             "FROM signup_links WHERE workspace_id=? ORDER BY id", "i", ws));
 #ifdef APP_HTML
-        if (ui_data) add_int(out, "signup_enabled", number(c.db,
-            "SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode<>'invite'", "i", ws));
+            if (ui_data) {
+                add_int(out, "signup_enabled", number(c.db,
+                    "SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode<>'invite'", "i", ws));
+                add_int(out, "signup_mail_ready", account_mail_ready(bare_request_app_context(r)));
+            }
+        }
 #endif
     } else {
         json_object_put(out);

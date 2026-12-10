@@ -584,42 +584,59 @@ static void setting_row_button(Buffer *b, Id id, const char *action, const char 
 
 static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
 {
-    const char *tabs[][2] = {{"general", "General"}, {"people", "Permissions"},
-        {"apps", "Integrations"}, {"data", "Data management"}, {"audit", "Audit log"}};
+    if (!strcmp(tab, "people")) tab = "members";
+    const char *tabs[][2] = {{"general", "General"}, {"members", "Members and roles"},
+        {"invitations", "Invitations"}, {"signup", "Signup links"}, {"apps", "Integrations"},
+        {"data", "Data management"}, {"audit", "Audit log"}};
     view_page(b, "Workspace settings", NULL);
-    bare_html_format(b, "<div class=\"tabs\">");
+    bare_html_format(b, "<nav class=\"tabs\" aria-label=\"Workspace settings\">");
     for (size_t i = 0; i < sizeof(tabs) / sizeof(*tabs); ++i)
         selected_tab(b, "tab", tabs[i][0], tabs[i][1], tab);
-    bare_html_format(b, "</div>");
+    bare_html_format(b, "</nav>");
     Json *config = view_row(item(data, "workspace"), 0);
-    if (!strcmp(tab, "people")) {
+    if (!strcmp(tab, "members")) {
         box(b, "Members and roles");
         view_button(b, "data-setting", "invite", "primary", "user-plus", "Invite teammate");
         box_body(b);
         view_browser(b, c, "permissions", 0, "Find a teammate");
-        box_end(b);
-        box(b, "Workspace signup");
-        view_button(b, "data-setting", "signup-policy", "secondary", NULL, "Edit signup rules");
+    } else if (!strcmp(tab, "invitations")) {
+        box(b, "Pending invitations");
+        view_button(b, "data-setting", "invite", "primary", "user-plus", "Invite teammate");
         box_body(b);
-        const char *mode=str(config,"signup_mode");
-        bool enabled=*mode && strcmp(mode,"invite");
-        caption(b,!strcmp(mode,"public") ? "Anyone with an active signup link can join after confirming their email." :
-            enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation.");
+        view_browser(b, c, "invites", 0, "Search invitations");
+    } else if (!strcmp(tab, "signup")) {
+        const char *mode = str(config, "signup_mode");
+        bool enabled = *mode && strcmp(mode, "invite");
+        box(b, "Who can sign up");
+        view_button(b, "data-setting", "signup-policy", enabled ? "secondary" : "primary", NULL, "Edit signup rules");
+        box_body(b);
+        if (!strcmp(mode, "domain") && *str(config, "signup_domain"))
+            bare_html_format(b, "<p>People with an email address at %s can join after confirming their email.</p>", str(config, "signup_domain"));
+        else caption(b, !strcmp(mode, "public") ? "Anyone with an active link can join after confirming their email." :
+            enabled ? "People with an approved email address can join after confirming their email." : "New members need an invitation.");
+        box_end(b);
+        box(b, "Signup links");
+        view_button(b, "data-setting", "signup-link-create", "secondary", "plus", "Create link");
+        box_body(b);
         Json *links=item(data,"signup_links");
+        bare_html_format(b,"<ul class=\"signup-links\">");
         for (size_t i=0;i<view_count(links);i++) {
             Json *link=view_row(links,i);
             bool revoked=val(link,"revoked");
-            bare_html_format(b,"<p>");
-            bare_html_text(b,str(link,"name"));
-            bare_html_format(b," · %s</p>",revoked ? "Revoked" : enabled ? "Active" : "Paused");
+            Id id = val(link, "id");
+            bare_html_format(b,"<li><b>%s</b>", str(link,"name"));
+            if (revoked || !enabled) bare_html_format(b," <small>%s</small>", revoked ? "Revoked" : "Paused");
             if (!revoked && enabled)
-                bare_html_format(b,"<button type=\"button\" class=\"secondary\" data-setting=\"signup-link\" data-url=\"%s\">Copy signup link</button>",
+                bare_html_format(b,"<button type=\"button\" class=\"secondary\" data-setting=\"signup-link\" data-url=\"%s\">Copy link</button>",
                     str(link,"url"));
+            bare_html_format(b,"<details><summary>Manage %s</summary>", str(link,"name"));
+            setting_row_button(b, id, "signup-link-regenerate", revoked ? "Replace revoked link" : "Regenerate link", NULL);
+            if (!revoked) setting_row_button(b, id, "signup-link-revoke", "Revoke link", NULL);
+            bare_html_format(b,"</details></li>");
         }
-        box_end(b);
-        box(b, "Pending invitations");
-        box_body(b);
-        view_browser(b, c, "invites", 0, "Search invitations");
+        bare_html_format(b,"</ul>");
+        if (!view_count(links)) caption(b, enabled ? "Create a link to share with prospective members." :
+            "Allow signup to make your first link available.");
     } else if (!strcmp(tab, "apps")) {
         Json *apps = item(data, "integrations");
         box(b, "Connected apps and automations");
@@ -1097,13 +1114,12 @@ static void signup_policy_dialog(Buffer *b, Context *c)
     Json *setting=view_row(settings,0);
     const char *mode=str(setting,"mode");
     bool domain=!strcmp(mode,"domain"), list=!strcmp(mode,"list"), public_signup=!strcmp(mode,"public");
-    dialog_form(b,"Workspace signup");
-    caption(b,"Eligible addresses confirm their email and join as members.");
+    dialog_form(b,"Signup rules");
     bare_html_format(b,"<label>Who can sign up<select name=\"mode\" data-focus>");
     view_option(b,"invite","Invitation only",!domain && !list && !public_signup);
-    view_option(b,"domain","People with a matching email domain",domain);
+    view_option(b,"domain","An email domain",domain);
     view_option(b,"list","Specific email addresses",list);
-    view_option(b,"public","Anyone with the signup link",public_signup);
+    view_option(b,"public","Anyone with a signup link",public_signup);
     bare_html_format(b,"</select></label><div data-signup-fields=\"domain\"%s>",domain ? "" : " hidden");
     field(b,"domain","Email domain",str(setting,"domain"),"placeholder=\"@example.com\" maxlength=\"254\" autocomplete=\"off\"");
     bare_html_format(b,"</div><div data-signup-fields=\"list\"%s><label>Approved email addresses"

@@ -66,7 +66,7 @@ Run this on a Linux x86-64 or ARM64 machine with systemd.
 curl -fsSL https://raw.githubusercontent.com/mattmezza/supersimple.chat/main/install.sh | sudo sh
 ```
 
-The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, attachment storage, and optional Videocalls connection. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Super Simple Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Permissions**.
+The installer checks the release checksum, installs the executable and a systemd service, and asks about the hostname, local port, attachment storage, and optional Videocalls connection. It needs `curl`, standard shell utilities, and a working CA bundle. Install your distribution’s `tzdata` package for member timezones and local-time digests. Super Simple Chat applies migrations on startup. Open the URL printed at the end and create the first owner account. Invite teammates from **Workspace settings → Invitations**.
 
 For automation pass `--non-interactive`. Use `--version TAG` to pin the executable, and `--no-service` for a user install without systemd. For a first-time unattended install, set `SSC_HOSTNAME`, `SSC_PORT`, and the S3 variables below in the installer's environment as needed. The default is local-only on port 8080 with attachments on disk. Re-running the installer preserves its settings file and data.
 
@@ -228,7 +228,7 @@ Super Simple Chat uses a trusted broker such as OAuth2 Proxy for OIDC. Register 
 
 ### Invitations, signup, and password recovery
 
-From **Workspace settings → Permissions**, invite teammates by email. Copy the invitation link to share yourself or queue email through the configured SMTP relay. Invitees can choose **Continue with Google** from the invitation link when Google sign-in is configured. Pending invitations show delivery status and can be edited, reissued, or revoked. Administrators can also share a signup link with people whose email domain or address is on the approved list. Signup by email and password reset both use expiring email links. [Identity and notification setup](https://supersimple.chat/docs/identity-notifications/)
+From **Workspace settings → Invitations**, invite teammates by email. Copy the invitation link to share yourself or queue email through the configured SMTP relay. Invitees can choose **Continue with Google** from the invitation link when Google sign-in is configured. Pending invitations show delivery status and can be edited, reissued, or revoked. Administrators can also share a signup link with people whose email domain or address is on the approved list. Signup by email and password reset both use expiring email links. [Identity and notification setup](https://supersimple.chat/docs/identity-notifications/)
 
 ## Slack feature coverage
 
@@ -396,7 +396,7 @@ make -j4 test
 make demo
 ```
 
-The demo runs in a separate seeded database. Open [the local demo](http://127.0.0.1:8080/) as Maya Chen, the workspace owner. To try the member view, open [local sign-in](http://127.0.0.1:8080/login) in a private window and select **Try the demo as a workspace member**. This signs you in as Olivia Rhye without a password. The shortcut is available only in local demo mode. To test member access in your own workspace, send an invitation with the **Member** role from **Workspace settings → Permissions**.
+The demo runs in a separate seeded database. Open [the local demo](http://127.0.0.1:8080/) as Maya Chen, the workspace owner. To try the member view, open [local sign-in](http://127.0.0.1:8080/login) in a private window and select **Try the demo as a workspace member**. This signs you in as Olivia Rhye without a password. The shortcut is available only in local demo mode. To test member access in your own workspace, send an invitation with the **Member** role from **Workspace settings → Invitations**.
 
 Stop the demo and run `make run` for a fresh workspace. For hot reload, run Bare from `backend/` using the same database and blob directory as your development instance. After applying migrations, run `bare dev --watch '../pwa/src/**/*' --watch '../pwa/styles/*' --watch '../pwa/public/*' --watch '../pwa/build.mjs'`. Changes to embedded client code rebuild the executable and restart the development server.
 

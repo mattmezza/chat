@@ -11,7 +11,8 @@
   let duration = $state("1800");
   let title = $derived({
     "new-workspace": "Create workspace", "new-channel": "Create a channel", "edit-channel": "Edit channel",
-    "convert-dm": "Convert to a private channel", "new-bot": "Create bot", "signup-policy": "Workspace signup",
+    "convert-dm": "Convert to a private channel", "new-bot": "Create bot", "signup-policy": "Signup rules",
+    "signup-link-create": "Create signup link",
     integration: "Add integration", invite: args.invitation ? "Edit invitation" : "Invite to " + data.workspace?.name,
     "group-form": args.target ? "Rename user group" : "Create user group",
     "section-form": builtin ? (builtin === "channels" ? "Channel section options" : "Direct message section options") :
@@ -22,6 +23,7 @@
   let label = $derived({
     "new-workspace": "Create workspace", "new-channel": "Create channel", "edit-channel": "Save changes",
     "convert-dm": "Convert to private channel", "new-bot": "Create bot", "signup-policy": "Save signup rules",
+    "signup-link-create": "Create link",
     integration: "Create integration", invite: args.invitation ? "Save and replace link" : "Create invitation",
     "group-form": args.target ? "Save name" : "Create group",
     "section-form": args.target || builtin ? "Save section" : "Create section",
@@ -70,11 +72,12 @@
     {@render channelOptions(true)}
     <label class="checkbox"><input name="send_mail" type="checkbox" disabled={!data.mail_ready}/><span>Email the invitation</span></label>
     {#if !data.mail_ready}<p class="form-caption">Email delivery requires an SMTP sender. You can still copy the invitation link.</p>{/if}
+  {:else if view === "signup-link-create"}
+    <label>Link name<input name="name" data-focus required maxlength="80" placeholder="For example, New hires"/></label>
   {:else if view === "signup-policy"}
-    <p class="form-caption">Eligible addresses confirm their email and join as members.</p>
     <label>Who can sign up<select name="mode" data-focus bind:value={mode}>
-      <option value="invite">Invitation only</option><option value="domain">People with a matching email domain</option>
-      <option value="list">Specific email addresses</option><option value="public">Anyone with the signup link</option>
+      <option value="invite">Invitation only</option><option value="domain">An email domain</option>
+      <option value="list">Specific email addresses</option><option value="public">Anyone with a signup link</option>
     </select></label>
     <div data-signup-fields="domain" hidden={mode !== "domain"}><label>Email domain<input name="domain" value={record.domain || ""}
       placeholder="@example.com" maxlength="254" autocomplete="off"/></label></div>
