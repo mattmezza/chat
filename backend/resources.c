@@ -313,7 +313,7 @@ bare_response *files_overview(bare_request *r)
         context_close(&c);
         return problem(r,422,"Check the file search fields.");
     }
-    Json *files=rows(c.db,"SELECT f.id,f.public_id,f.name,f.size,f.mime,m.id message,m.thread_id,m.created,c.id channel,c.kind,c.name slug,"
+    Json *files=rows(c.db,"SELECT f.id,f.public_id,f.name,f.size,f.mime,f.image_color,m.id message,m.thread_id,m.created,c.id channel,c.kind,c.name slug,"
         "coalesce(" CHAT_SCOPED_NAME("u","up","?5") ",m.original_author,'Former teammate') author "
         "FROM files f JOIN messages m ON m.id=f.message_id JOIN channels c ON c.id=m.channel_id "
         "JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 LEFT JOIN users u ON u.id=f.user_id "

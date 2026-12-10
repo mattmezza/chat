@@ -389,7 +389,7 @@ Public PWA assets use a content-derived URL under `/assets/pwa/` and a one-year 
 
 ## Build and test
 
-On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.9.8](https://github.com/mattmezza/bare/tree/267b967e2d47db87bfa619eba5ffbf6098b8b74e). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
+On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, libcurl, libpng, and libjpeg. Super Simple Chat uses [bare 0.9.8](https://github.com/mattmezza/bare/tree/267b967e2d47db87bfa619eba5ffbf6098b8b74e). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.
 
 ```sh
 make -j4 test

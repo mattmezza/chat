@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "image_preview.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -949,7 +950,10 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         if (!thread) thread=id;
         if (!strncmp(mime, "image/", 6)) {
             bare_html_format(b, "<button type=\"button\" class=\"attachment-image\">"
-                                "<img class=\"message-image\" src=\"/files/%s\" loading=\"lazy\" alt=\"Preview %s\"></button>", f, str(file,"name"));
+                                "<img class=\"message-image\" src=\"/files/%s\" loading=\"lazy\" alt=\"Preview %s\"", f, str(file,"name"));
+            Id width=val(file,"image_width"), height=val(file,"image_height");
+            if (width && height) bare_html_format(b," width=\"%lld\" height=\"%lld\"",width,height);
+            bare_html_format(b, "></button>");
         }
         bare_html_format(b, "<div class=\"file-card\"><a class=\"attachment-open\" href=\"/files/%s\" data-do=\"open-attachment\" "
                             "data-chat=\"%lld\" data-workspace=\"%lld\" data-thread=\"%lld\" data-mime=\"%s\" data-name=\"%s"
@@ -1196,7 +1200,7 @@ bare_response *timeline(bare_request *r)
     page_rows(pages,"reactions",rows(c.db,"SELECT message_id,emoji,count(*) total,max(user_id=?) mine FROM reactions "
         "WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id,emoji ORDER BY message_id,count(*) DESC,emoji",
         "is",c.actor->id,page));
-    page_rows(pages,"files",rows(c.db,"SELECT message_id,public_id,name,mime,size FROM files "
+    page_rows(pages,"files",rows(c.db,"SELECT message_id,public_id,name,mime,size,image_width,image_height,image_color FROM files "
         "WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY id","s",page));
     page_rows(pages,"links",!item(prefs,"link_previews") || flag(prefs,"link_previews") ?
         rows(c.db,"SELECT ml.message_id,p.id,p.url,p.host,p.title,p.description,p.icon IS NOT NULL AS icon FROM message_links ml "
@@ -1589,6 +1593,7 @@ bare_response *media_write(bare_request *r)
     if (!staged)
         return problem(r, 503, "The upload could not be staged. Try again.");
     if (!id) {
+        ImagePreview image=image_preview_probe(r,part,mime,length);
         if (!storage_publish(r, part, key))
             return problem(r, 503, "Attachment storage is unavailable. Try again.");
         if (!context_open(&c, r, true) || !c.channel)
@@ -1605,9 +1610,12 @@ bare_response *media_write(bare_request *r)
             ? number(c.db, "SELECT 1 FROM files WHERE message_id=? AND name=? AND mime=? AND size=?",
                      "issi", id, name, mime, (Id)length) > 0
             : run_sql(c.db,
-                "INSERT INTO files(message_id,user_id,name,mime,size,data,object_key,storage) "
-                "VALUES(?,?,?,?,?,X'',?,?)", "iissisi", id, c.actor->id, name, mime, (Id)length, key, (Id)app->storage)
+                "INSERT INTO files(message_id,user_id,name,mime,size,data,object_key,storage,image_width,image_height) "
+                "VALUES(?,?,?,?,?,X'',?,?,?,?)", "iissisiii", id, c.actor->id, name, mime, (Id)length, key,
+                (Id)app->storage,(Id)image.width,(Id)image.height)
               && run_sql(c.db, "DELETE FROM blob_gc WHERE object_key=?", "s", key));
+        if (stored && !existing && image.sample_color)
+            stored=image_preview_enqueue(&c,sqlite3_last_insert_rowid(c.db));
         if (stored && !existing && recording) {
             stored=meeting_recording_saved(&c,room,id,ticket);
             if (stored) audit(c.db,c.workspace,c.actor->id,"meeting.recording_saved",room);

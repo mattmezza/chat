@@ -116,10 +116,12 @@ static bool scope_snapshot(sqlite3 *db, Id workspace)
         run_sql(db,"DELETE FROM live_user_versions","") &&
         run_sql(db,"UPDATE invitations SET mail_status='failed' WHERE mail_status='queued'","") &&
         prune_scheduled_jobs(db) &&
-        /* Integration and message triggers already dropped other workspaces' webhook deliveries. */
+        /* Integration and message triggers already dropped other workspaces' webhook deliveries and files. */
         run_sql(db,"DELETE FROM bare_jobs WHERE state IN ('done','failed') OR NOT ("
                    "(kind='scheduled_message' AND EXISTS (SELECT 1 FROM scheduled_messages s "
                    "WHERE s.id=CAST(bare_jobs.payload AS INTEGER) AND s.state='pending')) OR "
+                   "(kind='attachment_color' AND EXISTS (SELECT 1 FROM files f "
+                   "WHERE f.id=CAST(bare_jobs.payload AS INTEGER) AND f.image_color IS NULL)) OR "
                    "(kind='bare_webhook_delivery' AND EXISTS (SELECT 1 FROM bare_webhook_deliveries d "
                    "WHERE d.id=bare_jobs.payload AND d.status='pending')))","") &&
         run_sql(db,"DELETE FROM bare_schedules","") &&

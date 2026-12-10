@@ -10,6 +10,7 @@ GIT_REVISION := $(shell git rev-parse --short=12 HEAD 2>/dev/null)
 VERSION ?= $(if $(GIT_REVISION),dev-$(GIT_REVISION),dev-source)
 override NETWORK = 1
 override TLS = 1
+IMAGES ?= 1
 CFLAGS ?= -O2 -g
 include starter.mk
 
@@ -20,6 +21,7 @@ ifneq ($(filter 1,$(TLS) $(NETWORK)),)
 TLS_LIBS ?= $(shell $(PKG_CONFIG) --libs libssl)
 endif
 ifeq ($(IMAGES),1)
+override CPPFLAGS += -DAPP_IMAGES $(shell $(PKG_CONFIG) --cflags libpng)
 IMAGE_LIBS ?= $(shell $(PKG_CONFIG) --libs $(if $(filter -static,$(LDFLAGS)),--static) libpng libjpeg)
 endif
 override LDLIBS += $(shell $(PKG_CONFIG) $(if $(filter -static,$(LDFLAGS)),--static) --libs json-c libarchive) $(IMAGE_LIBS) $(TLS_LIBS) $(CRYPTO_LIBS) -pthread -lm
@@ -28,7 +30,7 @@ BARE_LIB_DIR ?= $(BUILD)/libbare
 BARE_LIB = $(BARE_LIB_DIR)/libbare.a
 # Message formatting uses Bare’s HTML builder even in a build without the PWA.
 LIB_PROFILE = native
-OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o onboarding.o seed.o chat.o workspace.o workspace_db.o members.o storage.o conference.o integrations.o archive.o jobs.o profile.o timezone.o search.o threads.o activity.o bots.o push.o delivery.o links.o resources.o slack.o live.o)
+OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o onboarding.o seed.o chat.o workspace.o workspace_db.o members.o storage.o image_preview.o conference.o integrations.o archive.o jobs.o profile.o timezone.o search.o threads.o activity.o bots.o push.o delivery.o links.o resources.o slack.o live.o)
 override CPPFLAGS += -DCHAT_VERSION='"$(VERSION)"' -DAPP_STARTER='"$(STARTER)"'
 ifeq ($(DATABASE),1)
 override CPPFLAGS += -DAPP_DATABASE

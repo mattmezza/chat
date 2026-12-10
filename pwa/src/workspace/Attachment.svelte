@@ -1,11 +1,18 @@
 <script>
   import ComposerActions from "./ComposerActions.svelte";
   import ComposerFormat from "./ComposerFormat.svelte";
-  let { name, url, mime } = $props();
+  import { loadPreview, previewColor } from "../timeline/image-preview.js";
+  let { name, url, mime, color } = $props();
   const type = $derived(mime === "application/pdf" ? "pdf" : mime.split("/")[0]);
   let failed = $state(false);
+  let loading = $state(true);
   const supported = $derived(["pdf", "image", "video", "audio"].includes(type));
   const onerror = () => failed = true;
+
+  function preview(image) {
+    loading = true;
+    return { destroy: loadPreview(image, url, () => loading = false, onerror) };
+  }
 </script>
 
 <div class="attachment-shell">
@@ -17,9 +24,10 @@
         <button type="button" class="icon-button" data-attachment-close aria-label="Close preview" title="Close preview"><i class="icon i-x" aria-hidden="true"></i></button>
     </header>
     <div class="attachment-workspace">
-        <div class="attachment-preview">
+        <div class="attachment-preview" data-image-state={type === "image" && !failed ? loading ? "loading" : "ready" : undefined}
+            style={previewColor(color)}>
             {#if !failed && supported}
-                {#if type === "image"}<img src={url} alt={name} {onerror}>
+                {#if type === "image"}<img use:preview alt={name} decoding="async">
                 {:else if type === "video"}
                     <!-- svelte-ignore a11y_media_has_caption (Conversation uploads may have no caption track.) -->
                     <video src={url} controls playsinline preload="metadata" {onerror}></video>

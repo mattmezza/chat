@@ -1,6 +1,7 @@
 FROM alpine:3.23 AS build
 RUN apk add --no-cache build-base binutils cmake patch pkgconf python3 nodejs npm git ca-certificates \
-    sqlite-dev openssl-dev openssl-libs-static curl-dev curl zlib-dev zlib-static tzdata
+    sqlite-dev openssl-dev openssl-libs-static curl-dev curl zlib-dev zlib-static \
+    libpng-dev libpng-static libjpeg-turbo-dev libjpeg-turbo-static tzdata
 RUN git init /bare && git -C /bare fetch --depth 1 https://github.com/mattmezza/bare.git 267b967e2d47db87bfa619eba5ffbf6098b8b74e && \
     git -C /bare checkout --detach FETCH_HEAD && \
     test "$(git -C /bare rev-parse HEAD)" = 267b967e2d47db87bfa619eba5ffbf6098b8b74e

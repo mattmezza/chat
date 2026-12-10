@@ -10,6 +10,7 @@ import {
 import { dismissReadNotifications, observeActivity } from "./read-activity.js";
 import { createReactions } from "./reactions.js";
 import { canPost } from "./presentation.js";
+import { loadAttachmentImages } from "../timeline/image-preview.js";
 
 export function startWorkspace({
   update, updateMini, createPanels, mountRecent, mountPending, mountThread, mountAttachment,
@@ -184,6 +185,7 @@ function invalidateTimeline() {
 
 function applyPreferences(me = {}) {
   const root = document.documentElement;
+  const previewsWereHidden = root.dataset.previews === "false";
   setTheme(me.theme && me.theme !== "device" ? me.theme : "light");
   root.dataset.accent = me.accent && me.accent !== "workspace" ? me.accent : workspace()?.color || "harbor";
   root.dataset.font = me.font || "default";
@@ -204,6 +206,7 @@ function applyPreferences(me = {}) {
     ["railLabels", "rail_labels", true], ["motion", "reduced_motion", false],
     ["contrast", "high_contrast", false],
   ]) root.dataset[attr] = String(me[key] == null ? fallback : Boolean(me[key]));
+  if (previewsWereHidden && root.dataset.previews === "true") loadAttachmentImages(document);
   const key = workspace()?.url_key;
   if (key) {
     local.set("chat-active-workspace", key);
@@ -255,6 +258,7 @@ function scheduleEditExpiry(target) {
 function prepareTimeline(target) {
   reactions.prepare(target);
   messageTimes(target);
+  loadAttachmentImages(target);
   highlightBlocks(target);
   scheduleEditExpiry(target);
 }
@@ -1838,7 +1842,8 @@ function previewAttachment(target) {
   destroyMarkup(attachmentViewer);
   clearOutbox($(".attachment-thread-feed", attachmentViewer));
   clearAttachment?.();
-  clearAttachment = mountAttachment(attachmentViewer, { name, url: source, mime });
+  const color = target.dataset.imageColor;
+  clearAttachment = mountAttachment(attachmentViewer, { name, url: source, mime, color: color == null ? undefined : +color });
   if (!attachmentViewer.open) attachmentViewer.showModal();
   $("[data-attachment-close]", attachmentViewer).focus({ preventScroll: true });
   const controller = new AbortController();

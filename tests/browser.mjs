@@ -1814,12 +1814,41 @@ with sqlite3.connect(sys.argv[1]) as db:
     await viewer.getByRole('button',{name:'Close preview'}).click();
     await member.locator('.files-page .shared-file').filter({hasText:'Welcome.txt'}).getByRole('link',{name:'View message'}).click();
     await member.locator('#timeline').getByText('Welcome.txt').waitFor(timeout);
-    const previewFile={name:'Attachment preview.png',mimeType:'image/png',buffer:Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCe0AAAAASUVORK5CYII=','base64')};
+    const imageData=await owner.evaluate(()=>{
+        const canvas=document.createElement('canvas');
+        canvas.width=360; canvas.height=180;
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='#28a0d8';
+        ctx.fillRect(0,0,360,180);
+        return canvas.toDataURL('image/png').split(',')[1];
+    });
+    const previewFile={name:'Attachment preview.png',mimeType:'image/png',buffer:Buffer.from(imageData,'base64')};
+    let releaseImage;
+    const imageGate=new Promise(resolve=>{releaseImage=resolve;});
+    const attachmentURL=/\/files\/[\da-f]{32}$/;
+    const holdImage=async route=>{
+        if (route.request().resourceType()==='image') await imageGate;
+        await route.continue();
+    };
+    await owner.route(attachmentURL,holdImage);
     await owner.locator('#composer input[name=attachment]').setInputFiles(previewFile);
     const imageCard=owner.locator('.message-attachment').filter({hasText:previewFile.name});
     const imageLink=imageCard.getByRole('link',{name:`Preview ${previewFile.name}`});
     await imageLink.waitFor(timeout);
+    const previewId=(await imageLink.getAttribute('href')).split('/').at(-1);
+    const imageFrame=await imageLink.boundingBox();
+    assert.equal(await imageLink.getAttribute('data-image-state'),'loading');
+    assert.equal(await imageLink.locator('img').getAttribute('width'),'360');
+    assert.equal(await imageLink.locator('img').getAttribute('height'),'180');
+    assert.ok(Math.abs(imageFrame.width/imageFrame.height-2)<.025);
+    await owner.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(await imageLink.evaluate(link=>getComputedStyle(link,'::before').animationName),'none');
+    await owner.emulateMedia({reducedMotion:'no-preference'});
+    releaseImage();
+    await imageCard.locator('[data-image-state=ready]').waitFor(timeout);
+    const readyFrame=await imageLink.boundingBox();
+    assert.deepEqual([readyFrame.width,readyFrame.height],[imageFrame.width,imageFrame.height]);
+    await owner.unroute(attachmentURL,holdImage);
     assert.equal(await imageCard.locator('.file-card').count(),1);
     assert.equal(await imageCard.locator('.file-icon').isVisible(),false);
     const imageDownload=owner.waitForEvent('download',timeout);
@@ -1828,6 +1857,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await imageLink.press('Enter');
     const imageViewer=owner.getByRole('dialog',{name:previewFile.name});
     await imageViewer.getByRole('img',{name:previewFile.name}).evaluate(img=>img.decode(),null,timeout);
+    await imageViewer.locator('.attachment-preview[data-image-state=ready]').waitFor(timeout);
     for (const [theme,accent,radius] of [['light','ocean','square'],['dark','rose','large'],['dark','harbor','full']]) {
         const appearance=await imageViewer.evaluate((dialog,{theme,accent,radius})=>{
             const root=document.documentElement;
@@ -1850,6 +1880,55 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.keyboard.press('Escape');
     await imageViewer.waitFor({state:'hidden',...timeout});
     assert.equal(await imageLink.evaluate(link=>document.activeElement===link),true);
+    const uploadedMessage=owner.locator('#timeline .message').filter({hasText:previewFile.name});
+    await uploadedMessage.hover();
+    await uploadedMessage.getByRole('button',{name:'Reply in thread',exact:true}).click();
+    await owner.locator('#thread-form input[name=attachment]').setInputFiles({...previewFile,name:'Image in thread.png'});
+    await owner.locator('#thread-timeline .message-attachment').filter({hasText:'Image in thread.png'})
+        .locator('[data-image-state=ready]').waitFor(timeout);
+    await member.getByRole('button',{name:'Files',exact:true}).click();
+    const imageInFiles=member.locator('.files-page').getByRole('link',{name:previewFile.name,exact:true});
+    await imageInFiles.click();
+    await viewer.locator('.attachment-preview[data-image-state=ready]').waitFor(timeout);
+    await viewer.getByRole('button',{name:'Close preview'}).click();
+    await owner.locator('#composer input[name=attachment]').setInputFiles({
+        name:'Broken image.png',mimeType:'image/png',buffer:Buffer.from('not a PNG'),
+    });
+    const brokenCard=owner.locator('#timeline .message-attachment').filter({hasText:'Broken image.png'});
+    await brokenCard.locator('[data-image-state=failed]').waitFor({state:'attached',...timeout});
+    assert.equal(await brokenCard.locator('.attachment-image').isVisible(),false);
+    assert.equal(await brokenCard.getByRole('link',{name:'Download Broken image.png'}).isVisible(),true);
+    await brokenCard.getByTitle('Open Broken image.png',{exact:true}).click();
+    await owner.getByRole('dialog',{name:'Broken image.png'}).getByRole('button',{name:'Retry preview'}).waitFor(timeout);
+    await owner.keyboard.press('Escape');
+    const resourceRoom=base+`/app/${workspaceKey}/channel/${shared}-resource-room`;
+    const setImagePreviews=async enabled=>{
+        await owner.goto(base+`/app/${workspaceKey}/preferences/messages`);
+        await owner.getByLabel('Show image previews in conversations').setChecked(enabled);
+        await openRole(owner,'Save preferences').click();
+        await owner.waitForFunction(show=>document.documentElement.dataset.previews===String(show),enabled,timeout);
+    };
+    await setImagePreviews(false);
+    const automaticRequests=[];
+    const recordImage=request=>{
+        if (request.resourceType()==='image' && attachmentURL.test(request.url())) automaticRequests.push(request.url());
+    };
+    owner.on('request',recordImage);
+    await owner.goto(resourceRoom);
+    await imageCard.getByRole('link',{name:`Download ${previewFile.name}`}).waitFor(timeout);
+    assert.equal(await imageLink.isVisible(),false);
+    assert.equal(await imageCard.locator('img[data-image-src]').getAttribute('src'),null);
+    assert.deepEqual(automaticRequests,[]);
+    owner.off('request',recordImage);
+    execFileSync('python3',['-c',`import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute('UPDATE files SET image_width=0,image_height=0,image_color=NULL WHERE public_id=?',(sys.argv[2],))`,env.BARE_DB,previewId]);
+    await setImagePreviews(true);
+    await owner.goto(resourceRoom);
+    await imageCard.locator('[data-image-state=ready]').waitFor(timeout);
+    assert.equal(await imageLink.locator('img').getAttribute('width'),null);
+    const legacyFrame=await imageLink.boundingBox();
+    assert.deepEqual([legacyFrame.width,legacyFrame.height],[readyFrame.width,readyFrame.height]);
     const history=await json(owner,endpoint+'/channel',{name:'history-browser'});
     await json(member,`/w/${ws}/c/${history.id}/details/join`,{});
     const fixture=await owner.evaluate(async ([ws,channel])=>{

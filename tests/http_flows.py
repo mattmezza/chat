@@ -8,12 +8,14 @@ from pathlib import Path
 import re
 import socket
 import sqlite3
+import struct
 import subprocess
 from tempfile import TemporaryDirectory
 import time
 from urllib import error, request, parse
 from http.cookiejar import CookieJar
 import zipfile
+import zlib
 
 app = Path(os.environ.get("CHAT_TEST_APP", "build/app")).resolve()
 key = "chat-fixture-key-with-more-than-32-characters"
@@ -58,6 +60,61 @@ class Client:
 
     def settings(self, ws, action, data, **kwargs):
         return self.call(f"/w/{ws}/settings/{action}", data, **kwargs)
+
+def image_fixture():
+    def chunk(name, contents):
+        return struct.pack(">I",len(contents))+name+contents+struct.pack(">I",zlib.crc32(name+contents))
+
+    pixel=bytes((40,160,216,255))
+    png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",36,12,8,6,0,0,0))
+    png+=chunk(b"IDAT",zlib.compress((b"\x00"+pixel*36)*12))+chunk(b"IEND",b"")
+    return png
+
+def attachment_previews(owner, member, outsider, ws, database):
+    workspace=f"/w/{ws}"
+    channel=owner.settings(ws,"channel",{"name":"private-image-previews","private":True})["id"]
+    path=workspace+f"/c/{channel}"
+    png=image_fixture()
+    jpeg=b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAALABMDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAL/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCwFWhQAH//2Q==")
+    gif=b64decode("R0lGODlhEwALAIEAACig2AAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABQAAACwAAAAAEwALAAAIGQABCBxIsKDBgwgTKlzIsKHDhxAjSpw4MSAAIfkEAQUAAQAsAAAAABMACwCB2CigAAAAAAAAAAAACBkAAQgcSLCgwYMIEypcyLChw4cQI0qcODEgADs=")
+    webp=b64decode("UklGRtYAAABXRUJQVlA4WAoAAAACAAAAEgAACgAAQU5JTQYAAAAAAAAAAABBTk1GUAAAAAAAAAAAABIAAAoAADIAAAJWUDggOAAAABADAJ0BKhMACwA+bSySRaQioZgEAEAGxKAHYA/AABC+AACb//+We8xu903//00jxpHjSPmKkAAAQU5NRlIAAAAAAAAAAAASAAAKAAAyAAAAVlA4IDoAAACUAgCdASoTAAsAPm0skkWDAIAAANiUAXZdAAEGgAD+6Wkf1difCiCX/7B3/6Dv/0Hf6pn+AkQXoAAA")
+    def get_file(message, thread=0):
+        data=owner.call(path+f"/timeline?data=1&thread={thread}")
+        return next(m for m in data["messages"] if m["id"]==message)["files"][0]
+
+    url=path+"/media?name=private-color.png&nonce=image-preview-fixture"
+    root=owner.call(url,png,mime="image/png",code=201)["id"]
+    assert owner.call(url,png,mime="image/png",code=201)["id"]==root
+    kind="multipart/form-data; boundary=image-fixture"
+    body=(b'--image-fixture\r\nContent-Disposition: form-data; name="file"; filename="rotated.jpg"\r\n'
+          b'Content-Type: image/jpeg\r\n\r\n'+jpeg+b'\r\n--image-fixture--\r\n')
+    reply=owner.call(path+f"/media?thread={root}",body,mime=kind,code=201)["id"]
+    png_file=get_file(root)
+    jpeg_file=get_file(reply,root)
+    assert (png_file["image_width"],png_file["image_height"])==(36,12)
+    assert (jpeg_file["image_width"],jpeg_file["image_height"])==(11,19)
+    deadline=time.monotonic()+12
+    while png_file["image_color"] is None or jpeg_file["image_color"] is None:
+        assert time.monotonic()<deadline, (png_file,jpeg_file)
+        time.sleep(.2)
+        png_file,jpeg_file=get_file(root),get_file(reply,root)
+    assert png_file["image_color"]==0x28a0d8
+    assert all(abs((jpeg_file["image_color"]>>shift&255)-expected)<=4 for shift,expected in zip([16,8,0],[40,160,216]))
+    for extension,mime,data,expected in [("gif","image/gif",gif,(19,11)),("webp","image/webp",webp,(19,11)),
+                                         ("png","image/png",b"\x89PNG\r\n\x1a\n",(0,0))]:
+        item=get_file(owner.call(path+f"/media?name=preview.{extension}",data,mime=mime,code=201)["id"])
+        assert (item["image_width"],item["image_height"])==expected and item["image_color"] is None
+    private_url="/files/"+png_file["public_id"]
+    outsider.call(private_url,code=401)
+    member.call(private_url,code=404)
+    member.call(path+"/timeline?data=1",code=404)
+    assert not any(row["public_id"]==png_file["public_id"] for row in member.call(workspace+"/files?data=1&filter=all"))
+    assert any(row["image_color"]==0x28a0d8 for row in owner.call(workspace+"/files?data=1&filter=mine&q=private-color"))
+    with sqlite3.connect(database) as conn:
+        conn.execute("UPDATE files SET image_width=0,image_height=0,image_color=NULL WHERE public_id=?",(png_file["public_id"],))
+    legacy=get_file(root)
+    assert (legacy["image_width"],legacy["image_height"],legacy["image_color"])==(0,0,None)
+    assert owner.call(private_url)==png
 
 def thread_directory(owner, member, guest, outsider, ws, general, dm, other, database):
     endpoint=f"/w/{ws}"
@@ -1036,6 +1093,7 @@ def run(base, database):
     Client(base).call("/authenticate/login",owner_login,headers={"X-Forwarded-For":"203.0.113.9"},code=429)
     Client(base).call("/authenticate/login",owner_login,headers={"X-Forwarded-For":"198.51.100.4"})
     thread_directory(owner,member,guest,outsider,ws,general,dm,other,database)
+    attachment_previews(owner,member,outsider,ws,database)
     with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]

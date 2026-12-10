@@ -26,7 +26,8 @@
         <article class="feature-row shared-file">
           <span class="directory-channel-icon"><Icon name="file"/></span>
           <div><a href={'/files/' + file.public_id} data-do="open-attachment" data-chat={file.channel}
-            data-thread={file.thread_id || file.message} data-mime={file.mime} data-name={file.name}><strong>{file.name}</strong></a>
+          data-thread={file.thread_id || file.message} data-mime={file.mime} data-name={file.name}
+          data-image-color={file.image_color ?? undefined}><strong>{file.name}</strong></a>
             <small>{file.author} · {file.kind === "dm" ? "Direct message" : "#" + file.slug} · <time data-local-time={file.created}>{date(file.created)}</time> · {size(file.size)}</small></div>
           <div class="file-row-actions">
             <a class="secondary" href={conversation(key, file.kind, file.channel, file.slug) + '?m=' + file.message + (file.thread_id ? '&t=' + file.thread_id : '')}

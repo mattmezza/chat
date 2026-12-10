@@ -1,5 +1,6 @@
 <script>
   import { webLink } from "../web-link.js";
+  import { previewColor, previewSize } from "./image-preview.js";
   let { message, page } = $props();
   const size = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 </script>
@@ -18,6 +19,7 @@
   {@const details = {
     href: src, 'data-do': 'open-attachment', 'data-chat': page.channel, 'data-workspace': page.workspace,
     'data-thread': message.thread_id || message.id, 'data-mime': file.mime, 'data-name': file.name,
+    'data-image-color': file.image_color ?? undefined,
   }}
   <div class="message-attachment">
     {#if type === 'audio'}
@@ -26,8 +28,10 @@
       <!-- svelte-ignore a11y_media_has_caption (Conversation uploads may have no caption track.) -->
       <video class="message-media" controls preload="metadata" {src}></video>
     {:else if type === 'image'}
-      <a class="attachment-image" {...details} aria-label={'Preview ' + file.name}>
-        <img class="message-image" {src} decoding="async" alt="">
+      <a class="attachment-image" {...details} aria-label={'Preview ' + file.name} data-image-state="loading"
+        style={[previewSize(file.image_width, file.image_height), previewColor(file.image_color)].filter(Boolean).join(';')}>
+        <img class="message-image" data-image-src={src} width={file.image_width || undefined}
+          height={file.image_height || undefined} decoding="async" alt="">
       </a>
     {/if}
     <div class="file-card">

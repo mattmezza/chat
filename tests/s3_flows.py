@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 import zipfile
 
-from http_flows import Client, app, cached_image
+from http_flows import Client, app, cached_image, image_fixture
 
 
 @contextmanager
@@ -148,7 +148,22 @@ def test_remote_storage(env, endpoint, curl, ws, channel, chat, user, local, rem
             time.sleep(1)
         else:
             raise RuntimeError("Deleted S3 object was never reclaimed")
-    print("S3-only upload, retry deduplication, range playback, migration, export and deletion passed")
+        private=owner.settings(ws,"channel",{"name":"s3-preview-test","private":True})["id"]
+        image_path=f"/w/{ws}/c/{private}"
+        image=owner.call(image_path+"/media?name=private-preview.png",image_fixture(),code=201,mime="image/png")
+        deadline=time.monotonic()+12
+        while True:
+            messages=owner.call(image_path+"/timeline?data=1")["messages"]
+            attachment=next(row for row in messages if row["id"]==image["id"])["files"][0]
+            if attachment["image_color"] is not None:
+                break
+            assert time.monotonic()<deadline, attachment
+            time.sleep(.2)
+        assert (attachment["image_width"],attachment["image_height"],attachment["image_color"])==(36,12,0x28a0d8)
+        preview_url="/files/"+attachment["public_id"]
+        assert owner.call(preview_url)==image_fixture()
+        Client(base).call(preview_url,code=401)
+    print("S3-only upload, retry deduplication, range playback, migration, export, deletion, and private image preview passed")
 
 
 if __name__ == "__main__":
