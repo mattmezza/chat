@@ -5,6 +5,7 @@
 #include "bare_mail.h"
 #ifdef APP_HTML
 #include "views.h"
+#include "embedded.h"
 #endif
 #ifdef BARE_DEV
 #include "dev.h"
@@ -260,7 +261,7 @@ static bare_html_field social_preview(bare_request *r)
     const app_state *app=bare_request_app_context(r);
     const char *origin=app->origin ? app->origin : "";
     char url[512];
-    snprintf(url,sizeof(url),"%s/assets/chat/social-preview.jpg",origin);
+    snprintf(url,sizeof(url),"%s/assets/pwa/%s/social-preview.jpg",origin,app_asset_build);
     const char *value=request_string(r,(bare_str){url,strlen(url)});
     return (bare_html_field){.name="social_preview",.value={value,strlen(value)}};
 }
@@ -301,6 +302,8 @@ bare_response *home(bare_request *r)
     }
     bare_html_field fields[] = {
         {.name = "csrf", .value = {a->csrf, 64}},
+        {.name="asset_build",.value={app_asset_build,strlen(app_asset_build)}},
+        {.name="version",.value=BARE_STR(CHAT_VERSION)},
         social_preview(r),
         {.name = "reload", .trusted_html = true},
     };
@@ -434,6 +437,8 @@ bare_response *login_page(bare_request *r)
         {.name="demo",.value=demo ? BARE_STR("1") : BARE_STR("")},
         {.name="sso_url",.value={sso_url,strlen(sso_url)}},{.name="sso_label",.value={sso_label,strlen(sso_label)}},
         {.name="needs_javascript",.value=has_form || demo ? BARE_STR("Enable JavaScript to use this form.") : BARE_STR("")},
+        {.name="asset_build",.value={app_asset_build,strlen(app_asset_build)}},
+        {.name="version",.value=BARE_STR(CHAT_VERSION)},
         social_preview(r),{.name="reload",.trusted_html=true}};
     return render_page(r,"login",fields,sizeof(fields)/sizeof(*fields));
 #else

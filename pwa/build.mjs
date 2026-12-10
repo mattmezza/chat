@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -78,31 +78,38 @@ export default render(Offline);`,
 const temp = await mkdtemp(join(dirname(output), '.pwa-'));
 try {
   const [{ outputFiles }, offline] = await Promise.all([build({ ...options, outdir: temp }), renderOffline(temp)]);
-  const generated = [...outputFiles, { path: join(temp, 'offline.html'), contents: offline }];
-  const publicFiles = (await readdir(publicDirectory, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name !== 'sw.js')
-    .map((entry) => join(publicDirectory, entry.name))
-    .sort();
-  const [publicAssets, stylesheet, worker] = await Promise.all([
-    Promise.all(publicFiles.map(async (path) => ({ path, contents: await readFile(path) }))),
-    readFile(css),
-    readFile(join(publicDirectory, 'sw.js'), 'utf8'),
-  ]);
-  const assets = [...generated, ...publicAssets];
-  const integrityByUrl = Object.fromEntries(assets.map(({ path, contents }) => {
-    const name = basename(path);
-    return [publicPaths.get(name) || '/assets/chat/' + name, integrity(contents)];
-  }));
-  integrityByUrl['/assets/app.css'] = integrity(stylesheet);
+  const publicNames = (await readdir(publicDirectory, { withFileTypes: true }))
+    .filter(entry => entry.isFile() && !entry.name.startsWith('.') && entry.name !== 'sw.js')
+    .map(entry => entry.name).sort();
+  const assets = [
+    ...outputFiles.map(file => ({ name: basename(file.path), contents: file.contents })),
+    ...await Promise.all(publicNames.map(async name => ({ name, contents: await readFile(join(publicDirectory, name)) }))),
+    { name: 'app.css', contents: await readFile(css) },
+    { name: 'offline.html', contents: Buffer.from(offline) },
+  ];
+  // Hash the complete input graph before expanding its self-references.
+  const buildHash = createHash('sha256');
+  for (const asset of assets.slice().sort((a, b) => a.name.localeCompare(b.name, 'en')))
+    buildHash.update(asset.name).update('\0').update(integrity(asset.contents)).update('\n');
+  const buildId = buildHash.digest('hex').slice(0, 24);
+  const prefix = '/assets/pwa/' + buildId + '/';
+  const rewrite = text => text.replaceAll('/assets/chat/', prefix).replaceAll('/assets/app.css', prefix + 'app.css');
+  const integrityByUrl = {};
+  for (const asset of assets) {
+    if (/\.(?:js|mjs|css|html|webmanifest)$/.test(asset.name))
+      asset.contents = Buffer.from(rewrite(Buffer.from(asset.contents).toString()));
+    const url = publicPaths.get(asset.name) || prefix + asset.name;
+    integrityByUrl[url] = integrity(asset.contents);
+    await writeFile(join(temp, asset.name), asset.contents);
+  }
+  const worker = rewrite(await readFile(join(publicDirectory, 'sw.js'), 'utf8'));
   const manifest = JSON.stringify(integrityByUrl, Object.keys(integrityByUrl).sort());
   const cacheVersion = createHash('sha256').update(manifest).update(worker).digest('hex').slice(0, 24);
   const workerPath = join(temp, 'sw.js');
-  await Promise.all([
-    ...generated.map(({ path, contents }) => writeFile(path, contents)),
-    writeFile(workerPath, `const SHELL = "supersimplechat-shell-${cacheVersion}";\nconst ASSET_INTEGRITY = ${manifest};\n${worker}`),
-  ]);
+  await writeFile(workerPath, `const SHELL = "supersimplechat-shell-${cacheVersion}";\nconst ASSET_INTEGRITY = ${manifest};\n${worker}`);
   const embedded = join(temp, 'chat.assets.c');
-  await run(python, [...pythonArgs, embedder, embedded, '--assets', ...assets.map((asset) => asset.path), workerPath]);
+  await run(python, [...pythonArgs, embedder, embedded, '--assets', ...assets.map(asset => join(temp, asset.name)), workerPath]);
+  await appendFile(embedded, `\nconst char app_asset_build[] = "${buildId}";\n`);
   await rename(embedded, output);
 } finally {
   await rm(temp, { recursive: true, force: true });

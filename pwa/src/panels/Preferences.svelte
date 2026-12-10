@@ -259,6 +259,11 @@
             </div>
           </section>
         {/if}
+        {#if tab === "advanced"}
+          <section class="preference-card"><h3>About Super Simple Chat</h3>
+            <p>Version {document.querySelector('meta[name="application-version"]')?.content}</p>
+          </section>
+        {/if}
         {#if tab === "advanced" && jobs.length}
           <div data-outbox><div class="data-box"><h3>Queued messages</h3>
             {#each jobs as job (job.message.nonce)}

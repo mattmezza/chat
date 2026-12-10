@@ -1,4 +1,5 @@
 #include "views.h"
+#include "embedded.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -51,6 +52,7 @@ bare_response *view_error_page(bare_request *r, int status)
     char code[16];
     snprintf(code, sizeof(code), "%d", status);
     const bare_html_field fields[] = {
+        {.name="asset_build",.value={app_asset_build,strlen(app_asset_build)}},
         {.name = "status", .value = {code, strlen(code)}},
         {.name = "title", .value = {title, strlen(title)}},
         {.name = "description", .value = {description, strlen(description)}},
