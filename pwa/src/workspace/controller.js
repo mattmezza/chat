@@ -10,6 +10,7 @@ import { dismissReadNotifications, observeActivity } from "./read-activity.js";
 import { createReactions } from "./reactions.js";
 import { canPost } from "./presentation.js";
 import { loadAttachmentImages } from "../timeline/image-preview.js";
+import { bindSlashCommands, isSlashCommand, watchSlashReplies } from "./slash-commands.js";
 
 export function startWorkspace({
   update, updateMini, createPanels, mountRecent, mountPending, mountThread, mountAttachment,
@@ -94,6 +95,7 @@ let initialized = false;
 let modalOptions = {};
 let detailRequest, channelDetails;
 let dmSession;
+let closeSlashSuggestions;
 let collapsed = new Set();
 let scheduleVersion;
 let updateTarget, updateCursor, pendingUpdate, applyingUpdate = false, catchingUp = false;
@@ -200,6 +202,7 @@ function applyPreferences(me = {}) {
   for (const [attr, key, fallback] of [
     ["gradient", "gradient", false],
     ["format", "format_toolbar", true], ["compact", "compact", false],
+    ["messageAvatars", "show_message_avatars", true],
     ["previews", "previews", true], ["unreadOnly", "unread_only", false],
     ["linkPreviews", "link_previews", true],
     ["railLabels", "rail_labels", true], ["motion", "reduced_motion", false],
@@ -809,6 +812,7 @@ function updateComposerContext() {
 const draftKey = () =>
   `chat-draft-${state.data?.me?.id}-${state.workspace}-${state.channel || "dm-" + (dmSession?.draft?.signature || "")}`;
 function clearContext(reset = false) {
+  closeSlashSuggestions?.();
   state.quote = null;
   state.editing = 0;
   if (reset) composer.value = local.get(draftKey());
@@ -1624,6 +1628,8 @@ $("#composer").addEventListener("submit", async (event) => {
   const body = mentionPayload(composer).trim();
   if (!body) return;
   const draft = dmSession?.draft;
+  const source = composer.value;
+  const generation = selectedGeneration;
   const current = {
     channel: state.channel,
     workspace: state.workspace,
@@ -1640,21 +1646,27 @@ $("#composer").addEventListener("submit", async (event) => {
     clearContext();
     markupInput(composer).focus();
   };
-  const command = !current.id && navigator.onLine && /^\/[\da-z_-]+(?:\s|$)/.test(body);
+  const command = !current.id && isSlashCommand(source);
   try {
+    if (command && !navigator.onLine) throw Error("Go online to run a slash command.");
     if (draft || current.id || command) buttonPending(button, true);
     if (draft && !current.id) current.channel = await dmTarget(draft, current.workspace);
     if (!current.channel || !sameConversation()) return;
     if (command) {
-      const result = await api(path() + "/command", { text: body });
-      if (!sameConversation()) return;
-      if (result.handled) {
-        update({ commandReply: result.text || "" });
-        finish();
-        await afterWrite(current.channel);
-        await finishDM(draft, current.channel);
-        return;
-      }
+      const route = path();
+      const result = await api(route + "/command", { text: source.trimEnd() });
+      const active = () => selectedGeneration === generation && route === path() && conversationVisible();
+      if (!active() || !sameConversation()) return;
+      if (!result.handled) throw Error("This slash command is unavailable in this conversation.");
+      update({ commandReply: result.text || "" });
+      if (composer.value === source && !state.editing) finish();
+      if (result.receipt) watchSlashReplies(api, route, result.receipt, active, replies => {
+        const previous = $("#command-reply:not([hidden]) p")?.textContent;
+        update({ commandReply: [previous, ...replies].filter(Boolean).join("\n\n") });
+      });
+      await afterWrite(current.channel);
+      await finishDM(draft, current.channel);
+      return;
     }
     if (current.id) {
       await api(path() + "/messages/edit", { id: current.id, body });
@@ -1685,6 +1697,8 @@ function bindComposer(form, scope, refresh) {
     return channel ? path(channel, workspace) : `/w/${workspace}`;
   });
   const input = markupInput(field);
+  if (field === composer) closeSlashSuggestions = bindSlashCommands(field, api,
+    () => state.channel && !state.editing && canPost(selected()) ? path() : null);
   input.addEventListener("keydown", (event) => composerKey(event, field), true);
   input.addEventListener("paste", (event) => {
     const files = [...(event.clipboardData?.files || [])];

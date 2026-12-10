@@ -136,15 +136,22 @@ try {
     }
     const privateResponse = await warm.request.get(base + workspaceApi + '/state');
     assert.match(privateResponse.headers()['cache-control'], /private.*no-store/);
-    await original.reload();
-    await original.getByText(body, {exact:true}).waitFor(timeout);
-    assert.equal(await original.locator('meta[name="application-version"]').getAttribute('content'), release.supersimplechat);
 
     await warm.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.update());
     await warm.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.waiting?.state === 'installed',
         undefined, timeout);
     const installed = context.serviceWorkers().at(-1);
     assert.ok(installed);
+    if (process.env.SSC_TEST_UPDATE_HINT === '1') {
+        await original.getByRole('button', {name:'Profile menu · Update available', exact:true}).click(timeout);
+        await original.getByRole('button', {name:'Update and reload', exact:true}).click(timeout);
+    } else {
+        await original.reload();
+    }
+    await original.getByText(body, {exact:true}).waitFor(timeout);
+    await until(async () => (await original.locator('meta[name="application-version"]').getAttribute('content')) === release.supersimplechat,
+        'The existing tab did not load the new application version');
+    assert.equal(await original.getByRole('button', {name:'Profile menu · Update available', exact:true}).count(), 0);
     await Promise.all([original.close(), warm.close()]);
     await until(() => installed.evaluate(async oldCache => !(await caches.has(oldCache)), legacyCache).catch(() => false),
         'The previous cache was not removed after the old tabs closed');

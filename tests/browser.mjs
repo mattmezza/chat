@@ -197,6 +197,39 @@ workflows: try {
     assert.equal(await guest.getByRole('button',{name:'Create channel',exact:true}).count(),0);
     assert.equal(await owner.locator('#composer .cm-content').evaluate(el=>getComputedStyle(el).fontSize),'16px');
 
+    const commandRoom=`/w/${ws}/c/${channel}`;
+    const commandApp=await json(owner,endpoint+'/integration',{kind:'slack-command',name:'Composer fixture',
+        channel:0,endpoint:'https://example.test/command',command:'/fixture',command_hint:'[person]'});
+    const commandRoute=base+commandRoom+'/command';
+    const receiptRoute=base+commandRoom+'/command-replies/'+'f'.repeat(32);
+    await owner.route(commandRoute,route=>{
+        assert.deepEqual(route.request().postDataJSON(),{text:'/fixture Casey'});
+        return route.fulfill({json:{handled:true,text:'Private fixture reply',receipt:'f'.repeat(32)}});
+    });
+    await owner.route(receiptRoute,route=>route.fulfill({json:{replies:['Delayed fixture reply'],done:true}}));
+    await writeEditor(editor(owner),'/fix');
+    await owner.getByRole('listbox',{name:'Slash commands'}).getByText('/fixture [person]').waitFor(timeout);
+    await editor(owner).press('ArrowDown');
+    await editor(owner).press('Enter');
+    assert.equal(await owner.locator('#message-body').inputValue(),'/fixture ');
+    await owner.keyboard.insertText('Casey');
+    await owner.locator('#composer').getByRole('button',{name:'Send message',exact:true}).click();
+    const commandReply=owner.locator('#command-reply');
+    await commandReply.getByText('Only visible to you').waitFor(timeout);
+    await commandReply.getByText(/Delayed fixture reply/).waitFor(timeout);
+    assert.match(await commandReply.innerText(),/Private fixture reply/);
+    assert.equal(await owner.locator('#message-body').inputValue(),'');
+    assert.equal(await member.locator('#command-reply').isVisible(),false);
+    await commandReply.getByRole('button',{name:'Dismiss command reply'}).click();
+    await owner.unroute(commandRoute);
+    await owner.unroute(receiptRoute);
+    await json(owner,endpoint+'/integration-toggle',{id:commandApp.id,enabled:false});
+    await post(owner,'/fixture keep this draft');
+    await owner.getByText('This slash command is unavailable in this conversation.',{exact:true}).waitFor(timeout);
+    assert.equal(await owner.locator('#message-body').inputValue(),'/fixture keep this draft');
+    assert.equal(await owner.locator('#timeline').getByText('/fixture keep this draft',{exact:true}).count(),0);
+    await writeEditor(editor(owner),'');
+
     const guestSocket=await guest.evaluateHandle(async ([ws,channel])=>{
         const socket=new WebSocket(`ws://${location.host}/w/${ws}/live`);
         await new Promise((resolve,reject)=>{
@@ -485,7 +518,9 @@ workflows: try {
 
     let loadEmpty;
     const emptyRequest=new Promise(resolve=>loadEmpty=resolve);
-    await owner.route(url=>url.pathname===`/w/${ws}/c/${channel}/timeline`,async route=>{
+    const generalUrl=owner.url();
+    const emptyChannel=(await json(owner,endpoint+'/channel',{name:'empty-browser'})).id;
+    await owner.route(url=>url.pathname===`/w/${ws}/c/${emptyChannel}/timeline`,async route=>{
         await emptyRequest;
         await route.continue();
     },{times:1});
@@ -493,7 +528,7 @@ workflows: try {
         const {x,y,width,height}=await locator.boundingBox();
         return [x+width/2,y+height/2];
     };
-    await owner.reload();
+    await owner.goto(base+`/app/${root.workspaces[0].url_key}/channel/${emptyChannel}-empty-browser`);
     const loadingMessages=owner.getByRole('status').filter({hasText:'Loading messages…'});
     await loadingMessages.waitFor(timeout);
     const loadingCenter=await center(loadingMessages);
@@ -502,6 +537,7 @@ workflows: try {
     await emptyMessages.getByRole('heading',{name:'A new conversation'}).waitFor(timeout);
     const emptyCenter=await center(emptyMessages);
     assert.ok(loadingCenter.every((coordinate,index)=>Math.abs(coordinate-emptyCenter[index])<=1));
+    await owner.goto(generalUrl);
 
     // A proxy blocking the upgrade still delivers updates over HTTP until the socket reconnects.
     const fallback=await owner.context().newPage();
@@ -842,8 +878,21 @@ workflows: try {
     await owner.locator('#thread-timeline .message').filter({hasText:'thread formatting'}).locator('.avatar-status-badge')
         .waitFor({state:'hidden',...timeout});
     assert.equal(await replyEditor.evaluate(el=>el.offsetHeight),initialHeight);
+    const previousThreadWidth=await panelWidth(drawer);
+    await drawer.press('End');
+    assert.equal(await panelWidth(drawer),Number(await drawer.getAttribute('aria-valuemax')));
+    assert.ok(await panelWidth(drawer)>560);
+    assert.ok((await owner.locator('.content').boundingBox()).width>=290);
     await openRole(owner,'Close thread').click();
     await openRole(owner,'Toggle channel details').click();
+    const detailsWidth=await panelWidth(drawer);
+    assert.equal(detailsWidth,560);
+    const drawerHandle=await drawer.boundingBox();
+    const drawerX=drawerHandle.x+drawerHandle.width/2, drawerY=drawerHandle.y+180;
+    await owner.mouse.move(drawerX,drawerY);
+    await owner.mouse.down();
+    await owner.mouse.move(drawerX+detailsWidth-previousThreadWidth,drawerY);
+    await owner.mouse.up();
     await row.hover();
     await row.getByRole('button',{name:'More message actions',exact:true}).click();
     await row.getByRole('button',{name:'Quote message',exact:true}).click();
@@ -880,9 +929,12 @@ workflows: try {
     assert.equal(await owner.locator('#shell').evaluate(el=>el.inert),false);
     const searchBox=await owner.locator('.search-page-form input').boundingBox();
     const searchButton=await owner.locator('.search-page-form button').boundingBox();
+    const searchIcon=await owner.locator('.search-page-form .icon').boundingBox();
+    assert.equal(searchBox.y,searchButton.y);
     assert.equal(searchBox.height,searchButton.height);
+    assert.ok(Math.abs(searchBox.y+searchBox.height/2-searchIcon.y-searchIcon.height/2)<1);
     await owner.getByRole('searchbox').fill('Browser quote');
-    await owner.locator('#panel-page [data-result]').first().waitFor(timeout);
+    await owner.locator('#panel-page .directory-card [data-result] .directory-channel-icon').first().waitFor(timeout);
     await owner.keyboard.press('Escape');
     assert.equal(await owner.locator('#dialog').evaluate(dialog=>dialog.open),false);
     assert.equal(await owner.locator('[data-do=theme]').count(),0);
@@ -1099,7 +1151,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await message(owner,'One-to-one history survives closing');
     await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
     await member.goto(base+'/?w='+ws+'&c='+channel);
-    await (await message(member,'Browser message')).getByRole('button',{name:'Browser Owner',exact:true}).click();
+    await (await message(member,'Queued while offline')).getByRole('button',{name:'Browser Owner',exact:true}).click();
     const authorProfile=member.getByRole('dialog',{name:'Browser Owner'});
     await authorProfile.getByRole('heading',{name:'Browser Owner',exact:true}).waitFor(timeout);
     await authorProfile.getByRole('button',{name:'Message',exact:true}).click();
@@ -1161,6 +1213,9 @@ with sqlite3.connect(sys.argv[1]) as db:
     await post(owner,'**Group history follows this conversation.**');
     await owner.getByRole('heading',{name:'Browser Member, Browser Third',level:1,exact:true}).waitFor(timeout);
     await (await message(owner,'Group history follows this conversation.')).locator('.message-body strong').waitFor(timeout);
+    const groupNotice=owner.locator('#timeline .system-message');
+    await groupNotice.getByText('Added Browser Member and Browser Third to the conversation.',{exact:true}).waitFor(timeout);
+    assert.equal(await groupNotice.count(),1);
     const groupId=new URL(owner.url()).pathname.split('/').at(-1);
     await openRole(owner,'DMs').click();
     await chooseRecipient('Browser Third');
@@ -1701,12 +1756,30 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.locator('[data-preference-tab=messages]').click();
     await owner.getByLabel('Message text size').selectOption('large');
     await owner.getByLabel('Message timestamps').selectOption('relative');
+    const avatarPreference=owner.getByLabel('Show message avatars');
+    assert.equal(await avatarPreference.isChecked(),true);
+    await avatarPreference.uncheck();
     await openRole(owner,'Choose quick reaction 3').click();
     await owner.getByRole('searchbox',{name:'Search emoji'}).fill('red apple');
     await openRole(owner,'red apple').click();
     await openRole(owner,'Save preferences').click();
     await owner.waitForFunction(()=>document.documentElement.dataset.messageSize==='large',{},timeout);
-    assert.equal((await json(owner,'/state')).me.reaction_3,'🍎');
+    const savedMessagePreferences=(await json(owner,'/state')).me;
+    assert.equal(savedMessagePreferences.reaction_3,'🍎');
+    assert.equal(savedMessagePreferences.show_message_avatars,0);
+    assert.equal((await json(member,`/w/${ws}/state`)).me.show_message_avatars,1);
+    await owner.reload();
+    await avatarPreference.waitFor(timeout);
+    assert.equal(await avatarPreference.isChecked(),false);
+    await openRole(owner,'Home').click();
+    const timelineAvatar=owner.locator('#timeline .author-avatar').first();
+    await timelineAvatar.waitFor({state:'attached',...timeout});
+    assert.equal(await timelineAvatar.isVisible(),false);
+    assert.equal(await owner.locator('#profile-toggle .avatar').isVisible(),true);
+    await owner.goto(base+`/app/${workspaceKey}/preferences/messages`);
+    await avatarPreference.check();
+    await openRole(owner,'Save preferences').click();
+    await owner.waitForFunction(()=>document.documentElement.dataset.messageAvatars==='true',{},timeout);
     await owner.locator('[data-preference-tab=status]').click();
     await owner.locator('[data-status-emoji="🎧"]').click();
     await owner.getByLabel('Clear after').selectOption('604800');
@@ -1765,7 +1838,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.locator('#panel-page').getByText('No messages are scheduled.',{exact:true}).waitFor(timeout);
 
     await owner.goto(base+'/?w='+ws+'&c='+channel);
-    const relativeMessage=await message(owner,'Browser message');
+    await post(owner,'Display preferences fixture');
+    const relativeMessage=await message(owner,'Display preferences fixture');
     assert.match(await relativeMessage.locator('time').textContent(),/now|ago/);
     assert.doesNotMatch(await relativeMessage.locator('time').evaluate(node=>getComputedStyle(node).fontFamily),/mono/i);
     await relativeMessage.locator('.quick-reactions').getByRole('button',{name:'🍎',exact:true}).count().then(count=>assert.equal(count,1));
@@ -1811,8 +1885,34 @@ with sqlite3.connect(sys.argv[1]) as db:
     await member.waitForFunction(async()=>{
         const registration=await navigator.serviceWorker.ready;
         const notices=await registration.getNotifications({tag:'chat-activity'});
-        return notices.length===1 && notices[0].title==='Chat fixture' && notices[0].body==='One coalesced update';
+        return notices.length===1 && notices[0].title==='Chat fixture' && notices[0].body==='One coalesced update' &&
+            !notices[0].actions.length;
     },null,timeout);
+    const dmRoute=`/w/${ws}/c/${dm}`;
+    const replyRoot=(await json(owner,dmRoute+'/messages/send',{body:'Push reply source'})).id;
+    const replyActivity=(await json(member,'/activity')).find(row=>row.message_id===replyRoot).id;
+    await pushSession.send('ServiceWorker.deliverPushMessage',{
+        origin:base,registrationId:worker.registrationId,
+        data:JSON.stringify({body:'Push reply source',count:1,workspace:workspaceKey,activity:replyActivity,reply:true}),
+    });
+    await member.waitForFunction(async activity=>{
+        const registration=await navigator.serviceWorker.ready;
+        const [notice]=await registration.getNotifications({tag:'chat-activity'});
+        return notice?.data?.activity===activity && notice.actions.some(action=>action.action==='reply' && action.type==='text');
+    },replyActivity,timeout);
+    const activeWorker=member.context().serviceWorkers().find(serviceWorker=>serviceWorker.url()===base+'/sw.js');
+    assert.ok(activeWorker);
+    // Headless Chromium can deliver the push but has no system notification UI to type into.
+    await activeWorker.evaluate(async()=>{
+        const [notification]=await self.registration.getNotifications({tag:'chat-activity'});
+        const click=new NotificationEvent('notificationclick',{notification,action:'reply',reply:'Sent from a push'});
+        let complete;
+        click.waitUntil=promise=>{ complete=promise; };
+        self.dispatchEvent(click);
+        await complete;
+    });
+    const inlineThread=await json(owner,dmRoute+`/timeline?data=1&thread=${replyRoot}`);
+    assert.ok(inlineThread.messages.some(row=>row.body==='Sent from a push' && row.user_id===memberId));
     await json(member,'/account/profile',{first_name:'Browser',last_name:'Member',display_name:'Member alias'});
     await owner.goto(base+`/app/${workspaceKey}/preferences/messages`);
     await owner.getByLabel('Prefer display names throughout Super Simple Chat').check();
@@ -1831,6 +1931,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await joinBanner.getByRole('button',{name:'Join channel'}).click();
     await member.locator(`#sidebar-groups [data-channel="${shared}"]`).waitFor(timeout);
     await member.locator('#composer').waitFor(timeout);
+    await member.locator('#timeline .system-message').getByText('Joined #resource-room.',{exact:true}).waitFor(timeout);
     await member.getByRole('button',{name:'Add bookmark',exact:true}).click();
     let bookmark=member.getByRole('dialog',{name:'Add to bookmarks'});
     await bookmark.getByLabel('Type').selectOption('folder');

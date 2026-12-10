@@ -640,10 +640,18 @@ bare_response *state_view(bare_request *r)
     return reply(r, out, 200);
 }
 
+static bool membership_notice(Json *message)
+{
+    const char *event = str(message,"system_event");
+    return !strcmp(event,"member_joined") || !strcmp(event,"member_added");
+}
+
+#define UNEDITABLE_NOTICE_EVENTS "('channel_renamed','channel_description_changed','member_joined','member_added')"
+
 static const char *const projection =
     "SELECT "
     "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,m.deleted_at,m.thread_locked,"
-    "CASE WHEN w.message_edit_minutes>0 AND m.system_event NOT IN ('channel_renamed','channel_description_changed') "
+    "CASE WHEN w.message_edit_minutes>0 AND m.system_event NOT IN " UNEDITABLE_NOTICE_EVENTS " "
     "THEN m.created+60*w.message_edit_minutes ELSE 0 END edit_deadline,"
     "CASE WHEN m.deleted_at IS NOT NULL THEN coalesce(" CHAT_SCOPED_NAME("du","dp","?1") ",'A former teammate') END deleter,"
     "scope.revision reaction_revision,"
@@ -879,7 +887,8 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     bool recording = !strcmp(str(m,"system_event"),"call_recording");
     bool channel_notice = !strcmp(str(m,"system_event"),"channel_renamed") ||
                           !strcmp(str(m,"system_event"),"channel_description_changed");
-    bool system = conversion || recording || channel_notice;
+    bool membership = membership_notice(m);
+    bool system = conversion || recording || channel_notice || membership;
     bare_html_format(b, "<article class=\"message group%s\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"%s"
                         "\" data-mine=\"%d\"", system?" system-message":"", id, id, who, val(m, "user_id") == c->actor->id);
     reaction_scope(b,c,m);
@@ -894,7 +903,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     }
     if (system) {
         bare_html_format(b,"<span class=\"system-message-icon\" aria-hidden=\"true\">");
-        icon(b,conversion ? "lock" : "circle-dot");
+        icon(b,conversion ? "lock" : membership ? "user-plus" : "circle-dot");
         bare_html_format(b,"</span>");
     } else {
 #ifdef APP_HTML
@@ -925,7 +934,7 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         bare_html_format(b, "%s</span></blockquote>", str(m, "quote_body"));
     }
     bare_html_format(b, "<div class=\"message-body\" data-source=\"%s\">", body);
-    if (channel_notice) {
+    if (channel_notice || membership) {
         bare_html_text(b,body);
     } else if (recording) {
         bare_html_format(b, "Saved by %s", who);
@@ -1076,7 +1085,10 @@ static Json *message_data(const Context *c, Json *m, bool display)
     if (flag(m,"legacy_body") && resolve_mentions(c->db,c->workspace,val(m,"user_id"),str(m,"body"),&resolved) && resolved.data)
         add_text(m,"body",resolved.data);
     clear(&resolved);
-    message_markup(&markup,str(m,"body"),c,display);
+    if (membership_notice(m))
+        bare_html_text(&markup,str(m,"body"));
+    else
+        message_markup(&markup,str(m,"body"),c,display);
     add_text(m,"body_html",markup.data);
     clear(&markup);
     if (*str(m,"quote_name")) mention_text_preview(m,"quote_body",c,display);
@@ -1238,7 +1250,7 @@ bool message_edit_open(const Context *c, Id id)
 {
     return number(c->db,"SELECT 1 FROM messages m JOIN workspaces w ON w.id=?1 "
         "WHERE m.id=?2 AND m.channel_id=?3 AND m.deleted_at IS NULL AND w.message_edit_minutes>0 "
-        "AND m.system_event NOT IN ('channel_renamed','channel_description_changed') "
+        "AND m.system_event NOT IN " UNEDITABLE_NOTICE_EVENTS " "
         "AND m.created+60*w.message_edit_minutes>unixepoch()","iii",c->workspace,id,c->channel)>0;
 }
 

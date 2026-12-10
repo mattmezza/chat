@@ -701,7 +701,8 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
                 td(b, str(app, "name"));
                 td(b,*str(app,"command") ? str(app,"command") :
                     !strcmp(str(app,"protocol"),"slack") ? "Slack events" : str(app,"kind"));
-                bare_html_format(b, "<td>#%s</td>", str(app, "channel"));
+                if (val(app,"channel_id")) bare_html_format(b, "<td>#%s</td>", str(app, "channel"));
+                else td(b,"Workspace");
                 numeric(b, val(app, "delivered"));
                 numeric(b, val(app, "failed"));
                 bare_html_format(b, "<td><button type=\"button\" class=\"secondary\" data-setting=\"integration-toggle\" "

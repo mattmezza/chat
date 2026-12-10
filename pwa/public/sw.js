@@ -26,6 +26,10 @@ async function installShell() {
 }
 
 self.addEventListener("install", (event) => event.waitUntil(installShell()));
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "chat-check-build") event.source?.postMessage({ type: "chat-worker-build", build: PWA_BUILD });
+  if (event.data?.type === "chat-activate-update") event.waitUntil(self.skipWaiting());
+});
 self.addEventListener("activate", (event) =>
   event.waitUntil(
     caches
@@ -64,21 +68,59 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
+const notificationIcons = {
+  icon: "/assets/chat/icon-192.png", badge: "/assets/chat/notification-badge.png",
+};
+
 self.addEventListener("push", (event) => {
   const data = event.data?.json() || {};
   const count = Number(data.count) || 0;
+  const canReply = data.reply === true && Number.isSafeInteger(data.activity) && data.activity > 0 &&
+    self.Notification?.maxActions > 0 && self.NotificationEvent && "reply" in self.NotificationEvent.prototype;
+  const replyNonce = canReply ? `push-${crypto.randomUUID()}` : undefined;
   event.waitUntil(Promise.all([
     self.registration.showNotification(data.title || "Super Simple Chat", {
+      ...notificationIcons,
       body: data.body || "You have unread activity.",
-      icon: "/assets/chat/icon-192.png", badge: "/assets/chat/notification-badge.png",
-      tag: "chat-activity", renotify: false, data: { workspace: data.workspace, activity: data.activity },
+      tag: "chat-activity", renotify: false,
+      actions: canReply ? [{ action: "reply", type: "text", title: "Reply in thread" }] : [],
+      data: { workspace: data.workspace, activity: data.activity, replyNonce },
     }),
     count && self.navigator.setAppBadge ? self.navigator.setAppBadge(count).catch(() => {}) : Promise.resolve(),
   ]));
 });
+
+async function sendNotificationReply({ workspace, activity, replyNonce }, body) {
+  const url = `/notifications/push/reply/${activity}`;
+  const request = { credentials: "same-origin", cache: "no-store", redirect: "error" };
+  try {
+    const session = await fetch(url, request);
+    if (!session.ok) throw Error("Reply unavailable");
+    const { csrf } = await session.json();
+    const sent = await fetch(url, {
+      ...request,
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ body, nonce: replyNonce }),
+    });
+    if (!sent.ok) throw Error("Reply unavailable");
+  } catch {
+    await self.registration.showNotification("Couldn’t confirm your reply", {
+      ...notificationIcons,
+      body: "Open Activity to check the conversation.",
+      tag: "chat-reply-failed", data: { workspace },
+    });
+  }
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const workspace = event.notification.data?.workspace;
+  const data = event.notification.data;
+  if (event.action === "reply" && data?.replyNonce && typeof event.reply === "string" && event.reply.trim()) {
+    event.waitUntil(sendNotificationReply(data, event.reply.trim()));
+    return;
+  }
+  const workspace = data?.workspace;
   const url = new URL(/^[a-f0-9]{10}$/.test(workspace) ? `/app/${workspace}/activity` : "/?view=activity", self.location.origin).href;
   event.waitUntil((async () => {
     for (const client of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) {

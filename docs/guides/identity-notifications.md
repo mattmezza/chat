@@ -78,6 +78,8 @@ Keep the same key across updates and back it up. Set `SSC_VAPID_KEY_FILE` to the
 
 On each device, open **Preferences → Notifications**, leave **Send push notifications to subscribed devices** selected, then choose **Enable push here** and grant permission. On iPhone and iPad, add the app to the Home Screen and launch it from there first. To test, put the app in the background and send the recipient a DM from another account. Allow about a minute for the initial delivery. After a successful push, further activity can be batched for 90 seconds. Device permissions and focus settings still apply. [Web Push on iOS and iPadOS](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
 
+Chrome on Android can show **Reply in thread** on a push notification that previews one message. Sending from the notification uses the signed-in session and posts to the message’s thread. Tap the notification to open Activity on devices that offer only a notification tap. [Chrome notification actions](https://web.dev/articles/push-notifications-display-a-notification)
+
 ### Email digests
 
 When SMTP is configured, the daily digest is enabled by default for each workspace. It sends only when there is unread activity. The default delivery time is 09:00 in the detected timezone, or UTC when unavailable. Members can change the time and timezone, turn the digest off, or pause it in each workspace. Each email includes HTML and plain-text versions.

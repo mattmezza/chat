@@ -1,13 +1,33 @@
 #include "chat.h"
 #include "contracts.gen.h"
 
+#define THREAD_UNREAD(root, channel, latest, cutoff) \
+    "EXISTS(SELECT 1 FROM messages reply WHERE reply.thread_id=" root " AND reply.channel_id=" channel " " \
+    "AND reply.deleted_at IS NULL AND reply.user_id IS NOT ?1 AND reply.id BETWEEN " \
+    "coalesce((SELECT last_id FROM thread_reads WHERE message_id=" root " AND user_id=?1),0)+1 AND " latest " " \
+    "AND (reply.id>" cutoff " OR EXISTS(SELECT 1 FROM activity a WHERE a.message_id=reply.id " \
+    "AND a.user_id=?1 AND a.read_at IS NULL)))"
+#define THREAD_FILTER(root, channel, latest, cutoff) \
+    "CASE WHEN ?5 IN ('unread','read') THEN (?5='unread')=" THREAD_UNREAD(root,channel,latest,cutoff) " ELSE 1 END"
+
+/* The global page cannot include a cached reply past the first ?7 matches in its channel. */
+#define THREAD_CHANNEL_SLICE(direction) \
+    "SELECT c.id,reply.value,c.read_cutoff FROM readable_channels c CROSS JOIN json_each((" \
+    "  SELECT json_group_array(latest_reply_id) FROM (" \
+    "    SELECT m.latest_reply_id FROM messages m WHERE m.channel_id=c.id AND m.thread_id IS NULL " \
+    "    AND m.latest_reply_id>?9 AND m.latest_reply_id<?4 AND m.latest_reply_id<=?8 " \
+    "    AND " THREAD_FILTER("m.id","c.id","m.latest_reply_id","c.read_cutoff") \
+    "    ORDER BY m.latest_reply_id " direction " LIMIT ?7" \
+    "  ))) reply"
+
 void workspace_threads(const Context *c, Json *out, Id before, Id after, Id through, const char *filter)
 {
     enum { page_size = 40 };
     bool display = prefers_display_names(c);
     if (before) after=0;
-    Json *list = rows(c->db,
-        "SELECT m.id,m.channel_id,m.thread_id,m.created,latest.id latest_reply,latest.created last_reply_at,"
+    const char *order = after ? "ASC" : "DESC";
+    const char *details =
+        "SELECT m.id,m.channel_id,m.thread_id,m.created,p.latest_reply,latest.created last_reply_at,"
         "m.reply_count replies,c.kind,c.name slug,"
         "CASE WHEN m.deleted_at IS NULL THEN substr(m.body,1,440) ELSE 'Message deleted' END body,"
         "coalesce(m.original_author," CHAT_SCOPED_NAME("u","up","?6") ",'Former teammate') author,"
@@ -15,23 +35,36 @@ void workspace_threads(const Context *c, Json *out, Id before, Id after, Id thro
             "(SELECT " CHAT_SCOPED_NAME("peer","profile","?6") " FROM channel_members x JOIN users peer ON peer.id=x.user_id "
             "LEFT JOIN workspace_profiles profile ON profile.workspace_id=c.workspace_id AND profile.user_id=peer.id "
             "WHERE x.channel_id=c.id AND x.user_id<>?1 ORDER BY x.user_id LIMIT 1)") " channel,"
-        "EXISTS(SELECT 1 FROM messages reply WHERE reply.thread_id=m.id AND reply.channel_id=c.id "
-        "  AND reply.deleted_at IS NULL AND reply.user_id IS NOT ?1 AND reply.id BETWEEN coalesce(seen.last_id,0)+1 AND ?8 "
-        "  AND (reply.id>w.thread_read_cutoff OR EXISTS(SELECT 1 FROM activity a WHERE a.message_id=reply.id "
-        "    AND a.user_id=?1 AND a.read_at IS NULL))) unread "
-        "FROM channels c JOIN workspaces w ON w.id=c.workspace_id "
-        "JOIN messages m ON m.channel_id=c.id AND m.thread_id IS NULL AND m.reply_count>0 "
-        "JOIN messages latest ON latest.id=(SELECT reply.id FROM messages reply WHERE reply.thread_id=m.id "
-        "  AND reply.channel_id=c.id AND reply.deleted_at IS NULL AND reply.id<=?8 ORDER BY reply.id DESC LIMIT 1) "
-        "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
-        "LEFT JOIN thread_reads seen ON seen.message_id=m.id AND seen.user_id=?1 "
+        "CASE ?5 WHEN 'unread' THEN 1 WHEN 'read' THEN 0 ELSE " THREAD_UNREAD("m.id","c.id","p.latest_reply","p.read_cutoff")
+        " END unread "
+        "FROM page p JOIN messages latest ON latest.id=p.latest_reply JOIN messages m ON m.id=latest.thread_id "
+        "JOIN channels c ON c.id=p.channel_id "
         "LEFT JOIN users u ON u.id=m.user_id "
-        "LEFT JOIN workspace_profiles up ON up.workspace_id=c.workspace_id AND up.user_id=m.user_id "
-        "WHERE c.workspace_id=?2 AND " CHAT_CHANNEL_READER("c","cm","?3") " AND latest.id<?4 AND latest.id>?9 "
-        "AND CASE ?5 WHEN 'unread' THEN unread WHEN 'read' THEN NOT unread ELSE 1 END "
-        "ORDER BY CASE WHEN ?9>0 THEN latest.id END ASC,latest.id DESC LIMIT ?7",
+        "LEFT JOIN workspace_profiles up ON up.workspace_id=c.workspace_id AND up.user_id=m.user_id";
+    char *statement = sqlite3_mprintf(
+        "WITH readable_channels AS MATERIALIZED ("
+        "  SELECT c.id,w.thread_read_cutoff read_cutoff FROM channels c JOIN workspaces w ON w.id=c.workspace_id "
+        "  LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
+        "  WHERE c.workspace_id=?2 AND " CHAT_CHANNEL_READER("c","cm","?3") "),"
+        // Only threads with activity newer than the snapshot need a historical lookup.
+        "history(id,channel_id,latest_reply,read_cutoff) AS MATERIALIZED ("
+        "  SELECT m.id,m.channel_id,(SELECT reply.id FROM messages reply WHERE reply.thread_id=m.id "
+        "    AND reply.channel_id=c.id AND reply.deleted_at IS NULL AND reply.id<=?8 ORDER BY reply.id DESC LIMIT 1),"
+        "    c.read_cutoff FROM readable_channels c CROSS JOIN messages m "
+        "    ON m.channel_id=c.id AND m.thread_id IS NULL "
+        "  WHERE m.latest_reply_id>?8 AND ?8>?9"
+        "),candidates(channel_id,latest_reply,read_cutoff) AS ("
+           THREAD_CHANNEL_SLICE("%s") " UNION ALL "
+        "  SELECT h.channel_id,h.latest_reply,h.read_cutoff FROM history h WHERE h.latest_reply<?4 AND h.latest_reply>?9 "
+        "  AND " THREAD_FILTER("h.id","h.channel_id","h.latest_reply","h.read_cutoff")
+        "),page AS MATERIALIZED ("
+        "  SELECT n.* FROM candidates n "
+        "  ORDER BY n.latest_reply %s LIMIT ?7"
+        ") %s ORDER BY p.latest_reply %s",order,order,details,order);
+    Json *list = statement ? rows(c->db,statement,
         "iisisiiii",c->actor->id,c->workspace,c->role,before ? before : 9223372036854775807LL,
-        filter,(Id)display,(Id)page_size+1,through ? through : 9223372036854775807LL,after);
+        filter,(Id)display,(Id)page_size+1,through ? through : 9223372036854775807LL,after) : json_object_new_array();
+    sqlite3_free(statement);
     size_t count = json_object_array_length(list);
     bool more=count>page_size;
     if (more) {
@@ -56,8 +89,7 @@ void workspace_threads(const Context *c, Json *out, Id before, Id after, Id thro
 
 Id latest_thread_reply(const Context *c, Id thread)
 {
-    return number(c->db,"SELECT id FROM messages WHERE channel_id=? AND thread_id=? AND deleted_at IS NULL "
-        "ORDER BY id DESC LIMIT 1","ii",c->channel,thread);
+    return number(c->db,"SELECT latest_reply_id FROM messages WHERE channel_id=? AND id=?","ii",c->channel,thread);
 }
 
 static bool save_thread_read(const Context *c, Id thread, Id through)

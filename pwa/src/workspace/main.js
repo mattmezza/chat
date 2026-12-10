@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { writable } from "svelte/store";
 import { startWorkspace } from "./controller.js";
-import "../../public/register.js";
+import { watchAppUpdate } from "./app-update.js";
 import { createPanels } from "../panels/panels.js";
 import { timelineFragment, reactionFragment } from "../timeline/read.js";
 import DayDivider from "../timeline/DayDivider.svelte";
@@ -70,6 +70,7 @@ function mountPending(props) {
 }
 
 flushSync(() => mount(Workspace, { target: document.body, props: { ui } }));
+watchAppUpdate(new URL(import.meta.url).pathname, (applyUpdate) => update({ applyUpdate }));
 startWorkspace({
   update, createPanels, mountRecent, mountPending, timelineFragment, reactionFragment,
   updateMini(fields) {

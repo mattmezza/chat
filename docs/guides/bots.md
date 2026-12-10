@@ -49,10 +49,20 @@ if (channels.length > 0) {
 
 Use the string IDs, timestamps, and cursors Super Simple Chat returns for Slack-compatible methods. Common text blocks, fields, and links render in the app. Vendor-hosted apps require vendor support to point at a different service.
 
-## Events, slash commands, and webhooks
+## Slash commands
+
+1. In **Workspace settings → Apps → Add integration**, choose **Slack-compatible slash command**. Enter the app name, a command such as `/deploy`, an optional usage hint, and its public HTTPS endpoint. Choose the whole workspace or one channel. An enabled channel command takes precedence over a workspace command with the same name.
+2. Copy the signing secret into your app or bot. Verify `X-Slack-Signature` and `X-Slack-Request-Timestamp` against the raw form-encoded POST before using `command`, `text`, or the caller and conversation IDs. A DM has a `D` ID and the name `directmessage`. [Slack request signing](https://docs.slack.dev/authentication/verifying-requests-from-slack/)
+3. Type `/` in the main composer and pick a command or enter its name. Members can invoke workspace commands in their joined channels, DMs, and group DMs where they can post. Start a message with a space before `/` to send it as ordinary text.
+
+Return an empty 2xx acknowledgement, plain text, or a JSON message within three seconds. Plain text and JSON with the default `ephemeral` visibility appear only to the caller. An immediate JSON response with `response_type: "in_channel"` publishes the caller's command, including its arguments, and the app's reply to the conversation. An immediate response containing only `response_type: "in_channel"` publishes the command alone. The destination's posting rules apply. [Slack slash command responses](https://docs.slack.dev/interactivity/implementing-slash-commands/)
+
+Set `BARE_ORIGIN` to the app's public origin to include a `response_url`. POST JSON to it up to five times within 30 minutes. A delayed `in_channel` reply goes to the original conversation and publishes only the reply. Delayed private replies appear for the caller while they stay in that conversation. Disabling the command revokes its outstanding response URLs. Each member can run up to ten commands a minute, with two outbound command requests at a time across the server. [Slack interaction responses](https://docs.slack.dev/interactivity/handling-user-interaction/)
+
+Commands run through HTTPS from the main composer. Compatibility covers signed form requests, text replies, and visible text from supported blocks. Threads, modal triggers, interactive blocks, and response updates or deletion are outside this surface. A command's response URL allows replies only to its invocation. Bot tokens still need explicit channel grants, and the bot API has no DM access.
+
+## Events and webhooks
 
 Create integrations from **Workspace settings → Apps**. Slack-compatible message events require a public HTTPS receiver. Verify `X-Slack-Signature` and `X-Slack-Request-Timestamp` using the generated signing secret. Native outbound hooks use `X-Chat-Signature` (HMAC-SHA256 of the exact request body) and `X-Chat-Delivery`, a 64-character hex delivery ID that stays the same across retries. Store it with your side effect and answer 2xx to an ID you have already processed. Earlier releases sent a numeric ID, so widen any column that stores it. A receiver that does not answer 2xx within 5 seconds is retried with growing delays, 13 attempts over about 70 minutes. Deliveries queued for an integration that is then disabled are marked failed. Use `SSC_WEBHOOK_CA_FILE` for a custom trust bundle.
-
-Slash commands register per channel. Replies can be private or public with `response_type: "in_channel"`. Set `BARE_ORIGIN` for the generated `response_url`, which accepts delayed in-channel replies for up to 30 minutes. The command endpoint must answer within 3 seconds, so post slower work through `response_url`. Each member can run 10 slash commands a minute, and the server sends at most two at a time; extra commands get an error to retry.
 
 Incoming webhook URLs accept JSON with a `text` field and return plain-text `ok`. The same token works as a bearer credential on `/hooks/messages`, where you can pass a nonce to deduplicate retries. Keep bot and integration tokens in your secret store.

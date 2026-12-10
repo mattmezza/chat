@@ -8,6 +8,7 @@
   let mode = $state(untrack(() => data.record?.mode || "invite"));
   let posting = $state(untrack(() => data.record?.posting || "everyone"));
   let kind = $state(untrack(() => data.bookmark?.kind || "link"));
+  let integrationKind = $state("inbound");
   let duration = $state("1800");
   let title = $derived({
     "new-workspace": "Create workspace", "new-channel": "Create a channel", "edit-channel": "Edit channel",
@@ -88,13 +89,23 @@
     {#if !data.mail_ready}<p class="form-caption">Email confirmation requires a configured SMTP sender.</p>{/if}
   {:else if view === "integration"}
     <label>Integration name<input name="name" data-focus required maxlength="80"/></label>
-    <label>Type<select name="kind">
+    <label>Type<select name="kind" bind:value={integrationKind}>
       <option value="inbound">Inbound message webhook</option><option value="outbound">Outbound message webhook</option>
       <option value="slack-events">Slack-compatible message events</option><option value="slack-command">Slack-compatible slash command</option>
     </select></label>
-    {@render channelOptions(false)}
-    <label>HTTPS endpoint for outbound webhooks<input type="url" name="endpoint" maxlength="1024" placeholder="https://…"/></label>
-    <label>Slash command (if applicable)<input name="command" maxlength="81" placeholder="/example"/></label>
+    {#if integrationKind === "slack-command"}
+      <label>Available in<select name="channel">
+        <option value={0}>Workspace (channels and direct messages)</option>
+        {#each data.channels as channel (channel.id)}<option value={channel.id}>#{channel.name}</option>{/each}
+      </select></label>
+      <label>Slash command<input name="command" required maxlength="81" pattern={"/" + slug} placeholder="/example"/></label>
+      <label>Usage hint<input name="command_hint" maxlength="120" placeholder="[arguments]"/></label>
+    {:else}
+      {@render channelOptions(false)}
+    {/if}
+    {#if integrationKind !== "inbound"}
+      <label>HTTPS endpoint<input type="url" name="endpoint" required maxlength="1024" placeholder="https://…"/></label>
+    {/if}
   {:else if view === "section-form"}
     {#if !builtin}<label>Section name<input name="name" value={record.name || ""} required maxlength="50" data-focus/></label>{/if}
     <label>Sort conversations<select name="sort" value={record.sort || "default"}>

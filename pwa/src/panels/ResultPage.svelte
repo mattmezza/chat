@@ -49,23 +49,13 @@
   });
 </script>
 
-<div class="wide-page" class:search-page={search} class:saved-page={view === "saved"}>
-  <div class="page-head"><h1 tabindex="-1">{search ? "Search messages" : "Saved messages"}</h1></div>
-  {#if search}
-    <form class="search-page-form" onsubmit={(event) => { event.preventDefault(); void load(); }}>
-      <label class="dialog-search"><Icon name="search"/><input type="search" aria-label="Search query" placeholder="Search this workspace…"
-        maxlength="240" bind:value={q} bind:this={field} oninput={queueSearch}/></label><button class="primary">Search</button>
-    </form>
-    <div class="search-filters">
-      {#each ["from:", "in:", "after:", "before:", "has:file", "is:saved", "is:thread"] as filter}
-        <button type="button" data-search-filter={filter} onclick={() => applyFilter(filter)}>{filter}</button>
-      {/each}
-    </div>
-  {/if}
+{#snippet results()}
   <div id={search ? "search-result" : "result-feed"} class:data-box={view === "saved" && rows.length > 0} class:feature-list={view !== "saved"} class:saved-empty={view === "saved" && !rows.length} aria-live="polite" aria-busy={busy ? "true" : undefined}>
     {#each rows as row (row.id)}
       <button type="button" class="result-row" data-result={row.id} data-chat={row.channel_id} data-thread={row.thread_id || 0} onclick={() => jump(row)}>
-        <Icon name="messages-square"/><span><b>{row.author}</b> <small>#{row.channel} · <time data-local-time={row.created}>{date(row.created)}</time></small>
+        {#if search}<span class="directory-channel-icon"><Icon name="messages-square"/></span>
+        {:else}<Icon name="messages-square"/>{/if}
+        <span><b>{row.author}</b> <small>#{row.channel} · <time data-local-time={row.created}>{date(row.created)}</time></small>
           <span class="result-body">{row.body || "Attachment"}</span></span>
       </button>
     {:else}
@@ -78,4 +68,24 @@
     {/each}
     {#if next}<button type="button" class="secondary" data-more={next} disabled={busy} onclick={() => load(next)}>{search ? "More results" : "Load more"}</button>{/if}
   </div>
+{/snippet}
+
+<div class="wide-page" class:search-page={search} class:saved-page={view === "saved"}>
+  <div class="page-head"><h1 tabindex="-1">{search ? "Search messages" : "Saved messages"}</h1></div>
+  {#if search}
+    <div class="directory-card">
+      <form class="search-page-form" onsubmit={(event) => { event.preventDefault(); void load(); }}>
+        <label class="dialog-search"><Icon name="search"/><input type="search" aria-label="Search query" placeholder="Search this workspace…"
+          maxlength="240" bind:value={q} bind:this={field} oninput={queueSearch}/></label><button class="primary">Search</button>
+      </form>
+      <div class="search-filters" role="group" aria-label="Search filters">
+        {#each ["from:", "in:", "after:", "before:", "has:file", "is:saved", "is:thread"] as filter}
+          <button type="button" data-search-filter={filter} onclick={() => applyFilter(filter)}>{filter}</button>
+        {/each}
+      </div>
+      {@render results()}
+    </div>
+  {:else}
+    {@render results()}
+  {/if}
 </div>

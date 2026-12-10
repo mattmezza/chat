@@ -169,6 +169,14 @@
       "remove": {"type":"bool","required":false}
     }
   },
+  "push_reply_input": {
+    "kind": "input",
+    "fields": {
+      "activity": {"type":"i64","source":"path","min":1},
+      "body": {"type":"text","max":32000,"nonblank":true},
+      "nonce": {"type":"text","max":80,"nonblank":true}
+    }
+  },
   "scheduled_message_input": {
     "kind": "input",
     "fields": {
@@ -235,7 +243,8 @@
     "kind": "output",
     "fields": {
       "handled": {"type":"bool"},
-      "text": {"type":"text","max":32000,"required":false}
+      "text": {"type":"text","max":32000,"required":false},
+      "receipt": {"type":"text","max":32,"required":false}
     }
   },
   "channel_action_input": {
@@ -289,6 +298,7 @@
       "kind": {"type":"text","max":16,"required":false,"nullable":true},
       "endpoint": {"type":"text","max":1024,"required":false,"nullable":true},
       "command": {"type":"text","max":81,"required":false,"nullable":true},
+      "command_hint": {"type":"text","max":120,"required":false,"nullable":true},
       "enabled": {"type":"bool","required":false}
     }
   },
@@ -334,6 +344,7 @@
       "reaction_2": {"type":"text","max":64,"required":false},
       "reaction_3": {"type":"text","max":64,"required":false},
       "show_display": {"type":"bool","required":false},
+      "show_message_avatars": {"type":"bool","required":false},
       "compact": {"type":"bool","required":false},
       "previews": {"type":"bool","required":false},
       "link_previews": {"type":"bool","required":false},

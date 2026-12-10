@@ -422,6 +422,16 @@ a {
 .profile-wrap {
   position: relative;
 }
+.app-update-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f4d6a6;
+  box-shadow: 0 0 0 2px var(--rail-solid);
+}
 .top-profile {
   position: relative;
   display: grid;
@@ -2586,6 +2596,7 @@ a {
 :root[data-message-time="relative"]:not([data-font="classic"]) .message-byline time { font-family: Geist, system-ui, sans-serif; }
 :root[data-format="false"] .composer-format { display: none; }
 :root[data-previews="false"] .message-image { display: none; }
+:root[data-message-avatars="false"] .message > :is(.author-avatar,.avatar-wrap,.avatar) { display: none; }
 :root[data-compact="true"] .message { padding-block: 4px; }
 :root[data-rail-labels="false"] .rail-button > span { display: none; }
 :root[data-unread-only="true"] .side-row:not(.on,.unread) { display: none; }
@@ -2853,13 +2864,17 @@ button.mention:hover { text-decoration: underline; }
 .activity-row a:hover { background: var(--soft-2); }
 .activity-row.unread a, .thread-row.unread { background-color: var(--brand-soft); box-shadow: inset 3px 0 var(--brand); }
 .activity-row time { text-align: right; flex: 0 1 auto; }
-.search-page-form { display: flex; align-items: stretch; gap: 8px; margin: 12px 0; }
+.search-page-form { display: flex; align-items: stretch; gap: 8px; margin-bottom: 12px; }
 .search-page-form .dialog-search { flex: 1; min-width: 0; }
+.search-page-form .dialog-search .icon { top: 50%; transform: translateY(-50%); pointer-events: none; }
 .search-page-form .dialog-search input { height: 100%; }
 .search-page-form :is(.dialog-search,.primary) { min-height: 44px; margin: 0; }
 .search-filters button { border: 1px solid var(--line-strong); background: var(--soft); font: 12px ui-monospace, monospace; }
-.search-page .result-row { padding: 14px; }
+.search-page .result-row { gap: 12px; padding: 12px 8px; border-radius: 8px; }
+.search-page .result-row:hover { background: var(--brand-soft); }
+.search-page .result-row:last-of-type { border-bottom: 0; }
 .search-page .result-row > .icon { color: var(--brand-ink); }
+.search-page .form-caption { padding-inline: 8px; }
 .search-page .result-row b { font-size: 14px; }
 .search-page .result-body { white-space: normal; overflow-wrap: anywhere; }
 .dm-compose-actions { display: flex; align-items: center; gap: 8px; flex: none; }

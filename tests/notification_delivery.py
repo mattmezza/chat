@@ -64,6 +64,40 @@ class TLSFixture(socketserver.TCPServer):
         return self.tls.wrap_socket(unencrypted, server_side=True), address
 
 
+def verify_push_reply(owner, member, route, mid, database):
+    def reply_route(message):
+        activity = next(row["id"] for row in member.call("/activity") if row["message_id"] == message)
+        return activity, f"/notifications/push/reply/{activity}"
+
+    mention = f"@[Tess](user:{mid})"
+    root = owner.call(route+"/messages/send", {"body": f"Push reply source {mention}"})["id"]
+    activity, target = reply_route(root)
+    payload = {"body": "Reply from the notification", "nonce": "push-fixture-root"}
+    assert member.call(target) == {"csrf": member.csrf}
+    owner.call(target, code=404)
+    owner.call(target, payload, code=404)
+    member.call(target, payload, csrf=False, code=403)
+    member.call(target, dict(payload, body=" \t"), code=422)
+    result = member.call(target, payload)
+    assert member.call(target, payload) == result
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT id,thread_id,user_id FROM messages WHERE nonce=?", (payload["nonce"],)).fetchall() == [
+            (result["id"], root, mid)]
+        assert db.execute("SELECT read_at IS NOT NULL FROM activity WHERE id=?", (activity,)).fetchone() == (1,)
+
+    incoming = owner.call(route+"/messages/send", {"body": f"Thread message {mention}", "thread": root})["id"]
+    _, thread_target = reply_route(incoming)
+    thread_payload = {"body": "Reply to an existing thread", "nonce": "push-fixture-thread"}
+    owner.call(route+"/messages/lock", {"id": root})
+    member.call(thread_target, thread_payload, code=404)
+    owner.call(route+"/messages/unlock", {"id": root})
+    thread_result = member.call(thread_target, thread_payload)
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT thread_id,user_id FROM messages WHERE id=?", (thread_result["id"],)).fetchone() == (root, mid)
+    owner.call(route+"/messages/delete", {"id": incoming})
+    member.call(thread_target, thread_payload, code=404)
+
+
 def run(temp):
     directory = Path(temp)
     cert, tls_key, vapid_key = (directory / name for name in ("cert.pem", "smtp.pem", "vapid.pem"))
@@ -160,7 +194,8 @@ def run(temp):
                 until_row(db, digest, lambda row: row == (job_id, "done", 3))
                 assert db.execute("SELECT mail_job_id FROM digest_due WHERE user_id=?", (mid,)).fetchone() == (None,)
             assert smtp.captured.empty()
-            print("Configured upload limit, Web Push registration, and durable TLS digest retries passed")
+            verify_push_reply(owner, member, route, mid, directory/"chat.db")
+            print("Configured upload limit, Web Push registration and inline replies, and durable TLS digest retries passed")
         finally:
             proc.terminate()
             proc.wait(timeout=10)

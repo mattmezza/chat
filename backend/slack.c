@@ -1,10 +1,5 @@
-#include "chat.h"
+#include "slack_payload.h"
 #include "contracts.gen.h"
-#include "bare_middleware.h"
-#include <ctype.h>
-#include <pthread.h>
-#include <stdatomic.h>
-#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +20,7 @@ static void field_id(Json *o,const char *field,char prefix,Id id)
     add_text(o,field,value);
 }
 
-static Json *slack_input(bare_request *r)
+Json *slack_input(bare_request *r)
 {
     bare_str content=bare_request_header(r,"Content-Type"), body=bare_request_body(r);
     if (body.len>262144) return NULL;
@@ -197,7 +192,7 @@ static Json *api_user(Json *row,Id workspace)
     return o;
 }
 
-static void slack_text(Buffer *out,const char *text)
+void slack_text(Buffer *out,const char *text)
 {
     bool code=false, fenced=false;
     for (const char *p=text;*p;) {
@@ -246,7 +241,7 @@ static void slack_text(Buffer *out,const char *text)
 }
 
 /* Retain the original API payload and render visible Block Kit text in the conversation. */
-static void visible_blocks(Buffer *b,Json *blocks)
+void slack_visible_blocks(Buffer *b,Json *blocks)
 {
     for (size_t index=0;json_object_is_type(blocks,json_type_array) && index<50 && index<json_object_array_length(blocks);index++) {
         Json *block=json_object_array_get_idx(blocks,index), *text=item(block,"text"), *accessory=item(block,"accessory");
@@ -275,7 +270,7 @@ static void visible_blocks(Buffer *b,Json *blocks)
     }
 }
 
-static bool persist_payload(sqlite3 *db,Id id,Json *p,const char *text)
+bool slack_persist_payload(sqlite3 *db,Id id,Json *p,const char *text)
 {
     Json *blocks=item(p,"blocks"), *attachments=item(p,"attachments");
     bool unfurl=(!item(p,"unfurl_links") || switch_on(p,"unfurl_links")) &&
@@ -313,7 +308,7 @@ static const char *post_message(Context *c,Json *p,const char *method,Json *out)
     if ((blocks && !json_object_is_type(blocks,json_type_array)) ||
         (attachments && !json_object_is_type(attachments,json_type_array))) return "invalid_arguments";
     Buffer body={0};
-    visible_blocks(&body,blocks);
+    slack_visible_blocks(&body,blocks);
     if (!body.len) slack_text(&body,text);
     if (json_object_is_type(attachments,json_type_array))
         for (size_t i=0;i<20 && i<json_object_array_length(attachments);i++) {
@@ -341,7 +336,7 @@ static const char *post_message(Context *c,Json *p,const char *method,Json *out)
         written=id>0;
     }
     clear(&body);
-    if (!written || !persist_payload(c->db,id,p,text)) return "internal_error";
+    if (!written || !slack_persist_payload(c->db,id,p,text)) return "internal_error";
     Json *message=one_message(c->db,id);
     if (!message) return "internal_error";
     add_text(out,"ts",str(message,"ts"));
@@ -516,7 +511,7 @@ bare_response *slack_hook(bare_request *r)
         "WHERE i.token=? AND i.kind='inbound' AND i.enabled=1 AND c.archived IS NULL","s",digest);
     Json *hook=json_object_array_get_idx(webhooks,0);
     Buffer body={0};
-    visible_blocks(&body,item(p,"blocks"));
+    slack_visible_blocks(&body,item(p,"blocks"));
     const char *text=str(p,"text");
     if (!body.len) slack_text(&body,text);
     bool valid=body.len && body.len<=32000 && !body.failed && strspn(body.data," \t\r\n")!=body.len;
@@ -531,7 +526,7 @@ bare_response *slack_hook(bare_request *r)
         if (posted) {
             Id id=sqlite3_last_insert_rowid(db);
             posted=(!strstr(body.data,"://") || save_message_links(db,id,body.data)) &&
-                activity_message(db,ws,id,false) && persist_payload(db,id,p,text) && request_commit(r);
+                activity_message(db,ws,id,false) && slack_persist_payload(db,id,p,text) && request_commit(r);
         }
     }
     int status=posted?200:!hook?404:!valid?400:!allowed?403:503;
@@ -542,175 +537,4 @@ bare_response *slack_hook(bare_request *r)
     return bare_reply(r,status,"text/plain; charset=utf-8",posted?BARE_STR("ok"):
         status==404?BARE_STR("no_service"):status==400?BARE_STR("invalid_payload"):
         status==403?BARE_STR("action_prohibited"):BARE_STR("unavailable"));
-}
-
-static void form_field(Buffer *b,const char *key,const char *value)
-{
-    char *escaped=curl_easy_escape(NULL,value,0);
-    if (!escaped) { b->failed=true; return; }
-    buf(b,"%s%s=%s",b->len?"&":"",key,escaped);
-    curl_free(escaped);
-}
-
-static bool command_post(sqlite3 *db,Id integration,Json *p)
-{
-    Buffer body={0};
-    visible_blocks(&body,item(p,"blocks"));
-    if (!body.len) slack_text(&body,str(p,"text"));
-    if (!body.len) { clear(&body); return true; }
-    Json *record=rows(db,"SELECT i.channel_id,i.name,i.workspace_id FROM integrations i JOIN channels c ON c.id=i.channel_id "
-        "WHERE i.id=? AND i.enabled=1 AND c.archived IS NULL","i",integration);
-    Json *hook=json_object_array_get_idx(record,0);
-    Id channel=val(hook,"channel_id"), ws=val(hook,"workspace_id");
-    bool sent=hook && body.len<=32000 && !body.failed && channel_post_allowed(db,channel,0) &&
-        run_sql(db,"INSERT INTO messages(channel_id,original_author,body) VALUES(?,?,?)","iss",channel,str(hook,"name"),body.data);
-    if (sent) {
-        Id id=sqlite3_last_insert_rowid(db);
-        sent=(!strstr(body.data,"://") || save_message_links(db,id,body.data)) &&
-            activity_message(db,ws,id,false) && persist_payload(db,id,p,str(p,"text"));
-    }
-    json_object_put(record);
-    clear(&body);
-    return sent;
-}
-
-/* Slash commands call out on a request worker: at most 2 at once and 10 a minute per member.
- * ponytail: in-process limits, a durable job queue if commands need more. */
-static atomic_int slash_calls;
-static bare_rate_limiter *slash_rate;
-static pthread_once_t slash_rate_once=PTHREAD_ONCE_INIT;
-static void slash_rate_open(void)
-{
-    bare_rate_open(&(bare_rate_options){.requests=10,.window_ms=60000,.capacity=4096},&slash_rate);
-}
-
-bare_response *slash_command(bare_request *r)
-{
-    command_input input;
-    if (command_input_bind(r,&input)!=BARE_OK) return problem(r,422,"Enter a slash command.");
-    Context c;
-    if (!context_open(&c,r,false)) return problem(r,404,"Channel unavailable.");
-    const char *body=request_string(r,input.text);
-    size_t width=strcspn(body," \t\r\n");
-    if (!width || width>81 || *body!='/' || strlen(body)>32000) {
-        context_close(&c);
-        return problem(r,422,"Enter a slash command.");
-    }
-    if (!channel_joined(c.db,c.channel,c.actor->id)) {
-        context_close(&c);
-        return problem(r,403,"Join the channel to use a command.");
-    }
-    if (!channel_post_allowed(c.db,c.channel,c.actor->id)) {
-        context_close(&c);
-        return problem(r,403,"You do not have permission to post in this channel.");
-    }
-    char command[82];
-    memcpy(command,body,width);
-    command[width]=0;
-    while (body[width] && isspace((unsigned char)body[width])) width++;
-    Json *records=rows(c.db,"SELECT i.id,i.endpoint,i.token,c.name channel,u.profile_key,w.url_key "
-        "FROM slash_commands sc JOIN integrations i ON i.id=sc.integration_id "
-        "JOIN channels c ON c.id=i.channel_id JOIN users u ON u.id=? JOIN workspaces w ON w.id=i.workspace_id "
-        "WHERE sc.channel_id=? AND sc.command=? AND i.enabled=1 AND c.archived IS NULL",
-        "iis",c.actor->id,c.channel,command);
-    Json *record=json_object_array_get_idx(records,0);
-    Json *out=json_object_new_object();
-    add(out,"handled",json_object_new_boolean(record!=NULL));
-    if (!record) {
-        context_close(&c);
-        json_object_put(records);
-        return reply(r,out,200);
-    }
-    char member[24];
-    unsigned retry=0;
-    snprintf(member,sizeof(member),"%lld",c.actor->id);
-    pthread_once(&slash_rate_once,slash_rate_open);
-    bool limited=bare_rate_take(slash_rate,r,(bare_str){member,strlen(member)},&retry)!=BARE_OK || retry;
-    bool busy=!limited && atomic_fetch_add(&slash_calls,1)>=2;
-    if (limited || busy) {
-        if (busy) atomic_fetch_sub(&slash_calls,1);
-        context_close(&c);
-        json_object_put(records);
-        json_object_put(out);
-        return limited ? problem(r,429,"Too many commands. Try again in a minute.")
-                       : problem(r,503,"Commands are busy. Try again in a moment.");
-    }
-    const app_state *app=bare_request_app_context(r);
-    Id id=val(record,"id");
-    char token[65]="", digest[65];
-    if (app->origin && *app->origin && random_hex(token,32)) {
-        sha(token,digest);
-        /* The response URL must work as soon as the endpoint sees it. */
-        if (!context_write(&c) || !run_sql(c.db,"INSERT INTO slash_responses(token_hash,integration_id,expires) "
-                "VALUES(?,?,unixepoch()+1800)","si",digest,id) || !context_commit(&c)) *token=0;
-    }
-    Buffer request={0}, response={0}, callback={0};
-    form_field(&request,"command",command);
-    form_field(&request,"text",body+width);
-    char identifier[32];
-    snprintf(identifier,sizeof(identifier),"T%lld",c.workspace);
-    form_field(&request,"team_id",identifier);
-    form_field(&request,"team_domain",str(record,"url_key"));
-    snprintf(identifier,sizeof(identifier),"C%lld",c.channel);
-    form_field(&request,"channel_id",identifier);
-    form_field(&request,"channel_name",str(record,"channel"));
-    snprintf(identifier,sizeof(identifier),"U%lld",c.actor->id);
-    form_field(&request,"user_id",identifier);
-    form_field(&request,"user_name",str(record,"profile_key"));
-    snprintf(identifier,sizeof(identifier),"A%lld",id);
-    form_field(&request,"api_app_id",identifier);
-    if (*token) {
-        buf(&callback,"%s/hooks/slash/%s",app->origin,token);
-        if (callback.data) form_field(&request,"response_url",callback.data);
-    }
-    context_close(&c); /* the connection isn't needed while the endpoint answers */
-    bool sent=!request.failed && slack_request(str(record,"endpoint"),str(record,"token"),request.data,&response);
-    atomic_fetch_sub(&slash_calls,1);
-    if (sent && response.len) {
-        Json *data=read_json((bare_str){response.data,response.len});
-        if (!strcmp(str(data,"response_type"),"in_channel")) {
-            sqlite3 *db=request_db(r,true);
-            sent=db && command_post(db,id,data) && request_commit(r);
-            request_close(r);
-        } else {
-            const char *text=data?str(data,"text"):response.data;
-            if (*text) add_text(out,"text",text);
-        }
-        json_object_put(data);
-    }
-    clear(&request);
-    clear(&response);
-    clear(&callback);
-    json_object_put(records);
-    if (sent) return reply(r,out,200);
-    json_object_put(out);
-    return problem(r,502,"The command endpoint did not return a successful response.");
-}
-
-bare_response *slash_response(bare_request *r)
-{
-    Json *p=slack_input(r);
-    const char *token=param(r,"token");
-    char digest[65];
-    if (!p || !bare_secret_digest((bare_str){token,strlen(token)},digest)) {
-        json_object_put(p);
-        return bare_reply(r,400,"text/plain; charset=utf-8",BARE_STR("invalid_payload"));
-    }
-    if (strcmp(str(p,"response_type"),"in_channel")) {
-        json_object_put(p);
-        return bare_reply(r,400,"text/plain; charset=utf-8",BARE_STR("in_channel_required"));
-    }
-    sqlite3 *db=request_db(r,true);
-    if (!db) {
-        json_object_put(p);
-        return bare_reply(r,503,"text/plain; charset=utf-8",BARE_STR("unavailable"));
-    }
-    Id integration=number(db,"SELECT s.integration_id FROM slash_responses s JOIN integrations i ON i.id=s.integration_id "
-        "WHERE s.token_hash=? AND s.expires>unixepoch() AND s.remaining>0 AND i.enabled=1","s",digest);
-    bool sent=integration && command_post(db,integration,p) &&
-        run_sql(db,"UPDATE slash_responses SET remaining=remaining-1 WHERE token_hash=?","s",digest) && request_commit(r);
-    json_object_put(p);
-    request_close(r);
-    return bare_reply(r,sent?200:integration?503:404,"text/plain; charset=utf-8",
-        sent?BARE_STR("ok"):integration?BARE_STR("unavailable"):BARE_STR("expired"));
 }

@@ -30,7 +30,7 @@ BARE_LIB_DIR ?= $(BUILD)/libbare
 BARE_LIB = $(BARE_LIB_DIR)/libbare.a
 # Message formatting uses Bare’s HTML builder even in a build without the PWA.
 LIB_PROFILE = native
-OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o onboarding.o seed.o chat.o workspace.o workspace_db.o members.o storage.o image_preview.o conference.o integrations.o archive.o jobs.o profile.o timezone.o search.o threads.o activity.o bots.o push.o delivery.o links.o resources.o slack.o live.o)
+OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o onboarding.o seed.o chat.o workspace.o workspace_db.o members.o storage.o image_preview.o conference.o integrations.o archive.o jobs.o profile.o timezone.o search.o threads.o activity.o bots.o push.o delivery.o links.o resources.o slack.o slash_commands.o live.o)
 override CPPFLAGS += -DCHAT_VERSION='"$(VERSION)"' -DAPP_STARTER='"$(STARTER)"'
 ifeq ($(DATABASE),1)
 override CPPFLAGS += -DAPP_DATABASE
@@ -133,7 +133,11 @@ $(BUILD)/main.o: CPPFLAGS += -DCHAT_SVELTE_VERSION='"$(shell $(PYTHON) -c "impor
 $(BUILD)/assets.gen.c: $(BUILD)/templates.list $(TEMPLATES) $(BUILD)/app.css $(BARE_HOME)/tools/embed.py
 	$(PYTHON) $(BARE_HOME)/tools/embed.py $@ --templates templates --css $(BUILD)/app.css
 
-$(BUILD)/chat.assets.c: $(BUILD)/pwa.list $(PWA_SOURCES) $(PWA_PUBLIC) ../pwa/build.mjs ../node_modules/.package-lock.json $(BUILD)/app.css $(BARE_HOME)/tools/embed.py
+$(BUILD)/pwa.version: FORCE | $(BUILD)
+	@printf '%s\n' '$(VERSION)' > $@.tmp
+	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+
+$(BUILD)/chat.assets.c: $(BUILD)/pwa.list $(BUILD)/pwa.version $(PWA_SOURCES) $(PWA_PUBLIC) ../pwa/build.mjs ../node_modules/.package-lock.json $(BUILD)/app.css $(BARE_HOME)/tools/embed.py
 	cd .. && node pwa/build.mjs "$@" "$(BUILD)/app.css" "$(BARE_HOME)/tools/embed.py" $(PYTHON)
 
 $(BUILD)/chat.assets.o: $(BUILD)/chat.assets.c $(BUILD)/configuration

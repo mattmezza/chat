@@ -505,7 +505,8 @@ static Id accept_invite(sqlite3 *db, Id user, const char *email, const char *tok
     snprintf(stored,sizeof(stored),"%s",col(s,3));
     sqlite3_finalize(s);
     bool result=run_sql(db,"INSERT OR IGNORE INTO members(workspace_id,user_id,role,seen) VALUES(?,?,?,unixepoch())","iis",ws,user,role) &&
-        (!channel || run_sql(db,"INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)","ii",channel,user)) &&
+        (!channel || run_sql(db,"INSERT OR IGNORE INTO channel_members(channel_id,user_id,joined_by) VALUES(?,?2,?2)",
+                             "ii",channel,user)) &&
         run_sql(db,"UPDATE invitations SET accepted=unixepoch() WHERE token=?","s",stored);
     if (result) audit(db,ws,user,"member.joined",email);
     return result ? ws : 0;
@@ -848,7 +849,7 @@ bare_response *sso(bare_request *r)
         accepted =
             run_sql(db, "INSERT OR IGNORE INTO members(workspace_id,user_id,role,seen) VALUES(?,?,?,unixepoch())", "iis", ws, id,
                     str(invite, "role")) &&
-            (!channel || run_sql(db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)",
+            (!channel || run_sql(db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id,joined_by) VALUES(?,?2,?2)",
                                  "ii", channel, id)) &&
             run_sql(db, "UPDATE invitations SET accepted=unixepoch() WHERE token=?", "s", str(invite, "token"));
         if (accepted)

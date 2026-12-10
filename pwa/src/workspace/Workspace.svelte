@@ -63,8 +63,9 @@
         <button class="icon-button top-button" data-do="help" title="Workspace help" aria-label="Workspace help"><i class="icon i-circle-help" aria-hidden="true"></i></button>
         <button id="activity-button" class="icon-button activity-trigger" type="button" data-do="activity" title={snoozing ? "Activity · Notifications snoozed" : "Activity"} aria-label={activityLabel} class:snoozed={snoozing}><i class="icon i-bell" aria-hidden="true"></i><span data-activity-count hidden={!$ui.unread}>{unreadLabel($ui.unread || 0)}</span></button>
         <div class="profile-wrap">
-            <button class="top-profile" type="button" aria-label="Profile menu" onclick={() => profileOpen = !profileOpen} aria-expanded={profileOpen} id="profile-toggle">
+            <button class="top-profile" type="button" aria-label={$ui.applyUpdate ? "Profile menu · Update available" : "Profile menu"} onclick={() => profileOpen = !profileOpen} aria-expanded={profileOpen} id="profile-toggle">
                 {#if me}<Avatar person={me} presence={presence(me, "seen", $ui.now)} now={$ui.now} />{:else}<span class="avatar lavender">·</span>{/if}
+                {#if $ui.applyUpdate}<span class="app-update-dot" aria-hidden="true"></span>{/if}
             </button>
             <div class="pop-menu align-right account-menu" aria-label="Account actions" hidden={!profileOpen}>
                 <div id="profile-label">
@@ -90,6 +91,9 @@
                     <button type="button" data-do="archived"><i class="icon i-folder-open" aria-hidden="true"></i> Archived conversations</button>
                 </div>
                 <div class="account-menu-group account-menu-footer">
+                    {#if $ui.applyUpdate}
+                        <button type="button" onclick={$ui.applyUpdate}><i class="icon i-rotate-ccw" aria-hidden="true"></i> Update and reload</button>
+                    {/if}
                     <button type="button" data-do="install"><i class="icon i-download" aria-hidden="true"></i> Install Super Simple Chat</button>
                     <button type="button" data-do="help" class="mobile-profile-action"><i class="icon i-circle-help" aria-hidden="true"></i> Help</button>
                     <button type="button" data-do="signout"><i class="icon i-log-out" aria-hidden="true"></i> Sign out</button>

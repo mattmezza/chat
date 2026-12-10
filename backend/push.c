@@ -317,3 +317,55 @@ bare_response *push_settings(bare_request *r)
     context_close(&c);
     return saved ? ok(r) : problem(r,422,"This device’s push subscription could not be saved.");
 }
+
+static Id push_reply_thread(Context *c, Id activity)
+{
+    sqlite3_stmt *s=sql(c->db,"SELECT ch.id,root.id FROM activity a JOIN messages msg ON msg.id=a.message_id "
+        "JOIN channels ch ON ch.id=msg.channel_id "
+        "JOIN messages root ON root.id=coalesce(msg.thread_id,msg.id) AND root.channel_id=ch.id "
+        "WHERE a.id=? AND a.user_id=? AND msg.deleted_at IS NULL AND root.deleted_at IS NULL "
+        "AND root.thread_id IS NULL AND root.thread_locked=0 AND ch.archived IS NULL","ii",activity,c->actor->id);
+    Id thread=0;
+    if (s && sqlite3_step(s)==SQLITE_ROW) {
+        c->channel=sqlite3_column_int64(s,0);
+        thread=sqlite3_column_int64(s,1);
+    }
+    sqlite3_finalize(s);
+    return thread && channel_access(c->db,c->channel,c->actor->id,&c->workspace,&c->role) &&
+        channel_joined(c->db,c->channel,c->actor->id) && channel_post_allowed(c->db,c->channel,c->actor->id) ? thread : 0;
+}
+
+bool push_can_reply(sqlite3 *db, Id user, Id activity)
+{
+    Actor recipient={.id=user};
+    Context c={.db=db,.actor=&recipient};
+    return push_reply_thread(&c,activity)>0;
+}
+
+bare_response *push_reply(bare_request *r)
+{
+    bool write=bare_request_method(r)==BARE_POST;
+    push_reply_input p;
+    if (write && push_reply_input_bind(r,&p)!=BARE_OK)
+        return problem(r,422,"Check the reply and try again.");
+    Id activity=write ? p.activity : integer(param(r,"activity"));
+    Context c;
+    if (!context_open(&c,r,write)) return problem(r,503,"Reply unavailable.");
+    Id thread=push_reply_thread(&c,activity);
+    if (!thread) {
+        context_close(&c);
+        return problem(r,404,"Reply unavailable.");
+    }
+    if (!write) {
+        Json *out=json_object_new_object();
+        add_text(out,"csrf",c.actor->csrf);
+        context_close(&c);
+        return reply(r,out,200);
+    }
+    Id id=insert_message(&c,request_string(r,p.body),0,thread,request_string(r,p.nonce));
+    bool saved=id && run_sql(c.db,"UPDATE activity SET read_at=unixepoch() "
+        "WHERE id=? AND user_id=? AND read_at IS NULL","ii",activity,c.actor->id) && context_commit(&c);
+    context_close(&c);
+    message_id_output result={.id=id};
+    return saved ? bare_json(r,&message_id_output_spec,&result) : problem(r,422,"Could not send this reply.");
+}

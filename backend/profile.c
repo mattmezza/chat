@@ -55,6 +55,7 @@ Json *account_profile(sqlite3 *db, Id user, Id workspace)
         "coalesce(nullif(p.digest_timezone,''),nullif(p.timezone,''),u.timezone) digest_timezone,"
         "coalesce(w.avatar_version,u.avatar_version) avatar_version,m.workspace_id profile_ws,coalesce(m.seen,0) seen,"
         "p.theme,p.font,coalesce(p.accent,'workspace') accent,p.show_display,p.format_toolbar,p.compact,p.previews,"
+        "coalesce(p.show_message_avatars,1) show_message_avatars,"
         "coalesce(p.corner_radius,'medium') corner_radius,coalesce(p.link_previews,1) link_previews,"
         "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
@@ -133,12 +134,14 @@ static bool update_settings(Context *c, const account_input *p, const char *tab)
         return (!p->has_message_size || one_of(size,(const char *const[]){"small","standard","large","extra-large",NULL})) &&
             (!p->has_message_time || one_of(format,(const char *const[]){"clock","relative",NULL})) &&
             run_sql(c->db,"UPDATE user_preferences SET show_display=?,compact=?,previews=?,"
+                "show_message_avatars=coalesce(nullif(?,-1),show_message_avatars),"
                 "link_previews=coalesce(nullif(?,-1),link_previews),"
                 "message_size=coalesce(nullif(?,''),message_size),message_time=coalesce(nullif(?,''),message_time),"
                 "quick_reactions=coalesce(nullif(?,-1),quick_reactions),reaction_1=coalesce(nullif(?,''),reaction_1),"
                 "reaction_2=coalesce(nullif(?,''),reaction_2),reaction_3=coalesce(nullif(?,''),reaction_3) "
                 "WHERE user_id=? AND workspace_id=?",
-                "iiiississsii",(Id)p->show_display,(Id)p->compact,(Id)p->previews,
+                "iiiiississsii",(Id)p->show_display,(Id)p->compact,(Id)p->previews,
+                p->has_show_message_avatars?(Id)p->show_message_avatars:(Id)-1,
                 p->has_link_previews?(Id)p->link_previews:(Id)-1,size,format,
                 p->has_quick_reactions?(Id)p->quick_reactions:(Id)-1,emoji[0],emoji[1],emoji[2],me,workspace);
     }

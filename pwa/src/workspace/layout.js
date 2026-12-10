@@ -1,5 +1,6 @@
 export function resizePanels(grid, local, scope) {
   const limits = { sidebar: [168, 540], drawer: [208, 560] };
+  const threadMax = 900;
   const key = (name) => `chat-panel-width-${name}`;
   const scopedKey = (name) => key(name) + "-" + scope();
   const handles = [...grid.querySelectorAll("[data-resize]")];
@@ -12,6 +13,7 @@ export function resizePanels(grid, local, scope) {
     const desktop = width > 920;
     const large = width > 1170;
     const drawerOpen = !grid.classList.contains("no-drawer");
+    const threadOpen = grid.classList.contains("thread-open");
     const rail = small ? 59 : desktop ? (large ? 72 : 66) : 60;
     const defaults = { sidebar: small ? 245 : large ? 247 : desktop ? 221 : 197,
       drawer: desktop ? (large ? 356 : 318) : 340 };
@@ -19,7 +21,7 @@ export function resizePanels(grid, local, scope) {
     const sideMax = small ? width - rail - 24 : available;
     const drawerMax = desktop ? available : width - 32;
     const bounds = { sidebar: [limits.sidebar[0], Math.min(limits.sidebar[1], sideMax)],
-      drawer: [limits.drawer[0], Math.min(limits.drawer[1], drawerMax)] };
+      drawer: [limits.drawer[0], Math.min(threadOpen ? threadMax : limits.drawer[1], drawerMax)] };
     for (const panel of Object.keys(bounds)) {
       const range = bounds[panel];
       range[0] = Math.max(0, Math.min(range[0], range[1]));

@@ -89,6 +89,8 @@ try {
   ];
   // Hash the complete input graph before expanding its self-references.
   const buildHash = createHash('sha256').update(await readFile(new URL(import.meta.url)));
+  const workerSource = await readFile(join(publicDirectory, 'sw.js'), 'utf8');
+  buildHash.update(workerSource).update('\0').update(await readFile(join(dirname(output), 'pwa.version')));
   for (const asset of assets.slice().sort((a, b) => a.name.localeCompare(b.name, 'en')))
     buildHash.update(asset.name).update('\0').update(integrity(asset.contents)).update('\n');
   const buildId = buildHash.digest('hex').slice(0, 24);
@@ -102,11 +104,11 @@ try {
     integrityByUrl[url] = integrity(asset.contents);
     await writeFile(join(temp, asset.name), asset.contents);
   }
-  const worker = rewrite(await readFile(join(publicDirectory, 'sw.js'), 'utf8'));
+  const worker = rewrite(workerSource);
   const manifest = JSON.stringify(integrityByUrl, Object.keys(integrityByUrl).sort());
   const cacheVersion = createHash('sha256').update(manifest).update(worker).digest('hex').slice(0, 24);
   const workerPath = join(temp, 'sw.js');
-  await writeFile(workerPath, `const SHELL = "supersimplechat-shell-${cacheVersion}";\nconst ASSET_INTEGRITY = ${manifest};\n${worker}`);
+  await writeFile(workerPath, `const SHELL = "supersimplechat-shell-${cacheVersion}";\nconst ASSET_INTEGRITY = ${manifest};\nconst PWA_BUILD = "${buildId}";\n${worker}`);
   const embedded = join(temp, 'chat.assets.c');
   await run(python, [...pythonArgs, embedder, embedded, '--assets', ...assets.map(asset => join(temp, asset.name)), workerPath]);
   await appendFile(embedded, `\nconst char app_asset_build[] = "${buildId}";\n`);

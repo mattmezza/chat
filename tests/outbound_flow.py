@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 import secrets
 import socket
 import ssl
@@ -66,7 +66,20 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
                         "slack_signature": self.headers["X-Slack-Signature"], "timestamp": self.headers["X-Slack-Request-Timestamp"],
                         "id": self.headers["X-Chat-Delivery"], "path": self.path
                     }) + "\\n")
-                result = b'{"response_type":"in_channel","text":"The slash fixture replied."}' if self.path == "/slash" else b''
+                result = {
+                    "/slash": b'{"response_type":"in_channel","text":"The slash fixture replied."}',
+                    "/private": b'{"text":"Only the caller receives this."}',
+                    "/public-empty": b'{"response_type":"in_channel"}',
+                    "/group": b'{"response_type":"in_channel","text":"Shared group DM reply."}',
+                }.get(self.path, b'')
+                if self.path == "/group" and "membership-race" in body:
+                    time.sleep(1)
+                if self.path == "/redirect":
+                    self.send_response(307)
+                    self.send_header("Location", "https://" + self.headers["Host"] + "/redirect-target")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 attempts[self.path] = attempts.get(self.path, 0) + 1
                 # /flaky* endpoints refuse their first delivery, so the second attempt succeeds.
                 failed = self.path == "/retry" or (self.path.startswith("/flaky") and attempts[self.path] == 1)
@@ -185,6 +198,9 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
     command=parse_qs(slack_delivery("/slash",slash["token"]))
     assert command["text"]==["teammates"] and command["channel_id"]==[f"C{ch}"]
     assert b"The slash fixture replied." in client.call(room+"/timeline")
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT user_id,body FROM messages WHERE channel_id=? ORDER BY id DESC LIMIT 2",(ch,)).fetchall()==[
+            (None,"The slash fixture replied."),(client.call("/state")["me"]["id"],"/hello teammates")]
     client.settings(ws,"integration",{"name":"Slow","kind":"slack-command","channel":ch,"endpoint":f"https://{ip}:8443/slow","command":"/slow"})
     def slow(_):
         try:
@@ -196,8 +212,83 @@ with TemporaryDirectory(prefix="chat-hooks-") as temp, ExitStack() as stack:
         statuses=sorted(pool.map(slow,range(3)))
     assert statuses==[200,200,503],statuses
     callback=command["response_url"][0].removeprefix(client.base)
-    assert client.call(callback,{"response_type":"in_channel","text":"A delayed slash response."})==b"ok"
+    anonymous=Client(client.base)
+    assert anonymous.call(callback,{"response_type":"in_channel","text":"A delayed slash response."},origin=False)==b"ok"
     assert b"A delayed slash response." in client.call(room+"/timeline")
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM messages WHERE channel_id=? AND body='/hello teammates'",(ch,)).fetchone()==(1,)
+
+    endpoint=f"https://{ip}:8443"
+    wide=client.settings(ws,"integration",{"name":"Workspace app","kind":"slack-command",
+        "endpoint":endpoint+"/private","command":"/hello","command_hint":"[name]"})
+    client.settings(ws,"integration",{"name":"Duplicate","kind":"slack-command",
+        "endpoint":endpoint+"/private","command":"/hello"},code=422)
+    echo=client.settings(ws,"integration",{"name":"Workspace echo","kind":"slack-command",
+        "endpoint":endpoint+"/public-empty","command":"/echo"})
+    assert client.call(room+"/commands?q=%2Fhel")==[{"command":"/hello","name":"Slash","hint":""}]
+    member=Client(client.base)
+    invitation=client.settings(ws,"invite",{"email":"peer@hooks.example","role":"member"})["url"]
+    member.register("peer@hooks.example","Slash Peer",parse_qs(urlsplit(invitation).query)["invite"][0])
+    peer=member.call("/state")["me"]["id"]
+    outsider=Client(client.base)
+    invitation=client.settings(ws,"invite",{"email":"other@hooks.example","role":"member"})["url"]
+    outsider.register("other@hooks.example","Slash Outsider",parse_qs(urlsplit(invitation).query)["invite"][0])
+    dm=client.settings(ws,"dm",{"users":[peer]})["id"]
+    direct=f"/w/{ws}/c/{dm}"
+    owner=client.call("/state")["me"]["id"]
+    assert client.call(direct+"/commands?q=%2Fhel")==[{"command":"/hello","name":"Workspace app","hint":"[name]"}]
+    outsider.call(direct+"/commands",code=404)
+    outsider.call(direct+"/command",{"text":"/hello outsider"},code=404)
+    client.call(direct+"/command",{"text":"/hello no csrf"},csrf=False,code=403)
+    result=client.call(direct+"/command",{"text":"/hello team & café"})
+    assert result["text"]=="Only the caller receives this."
+    form=parse_qs(slack_delivery("/private",wide["token"]))
+    assert form["channel_id"]==[f"D{dm}"] and form["channel_name"]==["directmessage"]
+    assert form["user_id"]==[f"U{owner}"] and form["text"]==["team & café"]
+    assert b"/hello team" not in member.call(direct+"/timeline")
+    receipt=direct+"/command-replies/"+result["receipt"]
+    delayed=urlsplit(form["response_url"][0]).path
+    member.call(receipt,code=404)
+    assert anonymous.call(delayed,{"text":"Just for the caller."},origin=False)==b"ok"
+    assert client.call(receipt)=={"replies":["Just for the caller."],"done":False}
+    assert b"Just for the caller." not in member.call(direct+"/timeline")
+    assert anonymous.call(delayed,{"response_type":"in_channel","channel":f"C{ch}",
+        "text":"A reply shared with the DM."},origin=False)==b"ok"
+    assert b"A reply shared with the DM." in member.call(direct+"/timeline")
+    assert b"A reply shared with the DM." not in client.call(room+"/timeline")
+    assert b"/hello team" not in member.call(direct+"/timeline")
+    assert client.call(direct+"/command",{"text":"/echo the invocation alone"})["handled"]
+    assert b"/echo the invocation alone" in member.call(direct+"/timeline")
+    assert parse_qs(slack_delivery("/public-empty",echo["token"]))["channel_id"]==[f"D{dm}"]
+    group_app=client.settings(ws,"integration",{"name":"Group app","kind":"slack-command",
+        "endpoint":endpoint+"/group","command":"/group"})
+    other=outsider.call("/state")["me"]["id"]
+    group=client.settings(ws,"dm",{"users":[peer,other]})["id"]
+    group_room=f"/w/{ws}/c/{group}"
+    assert client.call(group_room+"/command",{"text":"/group shared arguments"})["handled"]
+    group_form=parse_qs(slack_delivery("/group",group_app["token"]))
+    assert group_form["channel_id"]==[f"D{group}"] and group_form["channel_name"]==["directmessage"]
+    timeline=member.call(group_room+"/timeline")
+    assert b"/group shared arguments" in timeline and b"Shared group DM reply." in timeline
+    with ThreadPoolExecutor(1) as pool:
+        pending=pool.submit(client.call,group_room+"/command",{"text":"/group membership-race"},code=502)
+        assert wait(lambda:len(records("/group"))==2,3)
+        with sqlite3.connect(db) as conn:
+            conn.execute("DELETE FROM channel_members WHERE channel_id=? AND user_id=?",(group,owner))
+        pending.result()
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM messages WHERE channel_id=? AND body IN "
+            "('/group membership-race','Shared group DM reply.')",(group,)).fetchone()==(1,)
+    assert anonymous.call(urlsplit(group_form["response_url"][0]).path,
+        {"response_type":"in_channel","text":"Caller left"},origin=False,code=404)==b"expired"
+    client.settings(ws,"integration-toggle",{"id":wide["id"],"enabled":False})
+    client.settings(ws,"integration-toggle",{"id":wide["id"],"enabled":True})
+    anonymous.call(delayed,{"response_type":"in_channel","text":"Revoked reply"},origin=False,code=404)
+    client.call(receipt,code=404)
+    client.settings(ws,"integration",{"name":"Redirect","kind":"slack-command",
+        "endpoint":endpoint+"/redirect","command":"/redirect"})
+    client.call(room+"/command",{"text":"/redirect"},code=502)
+    assert records("/redirect") and not records("/redirect-target")
     client.call(room+"/messages/send",{"body":f"Visit http://{ip}/docs for the documentation."})
     client.call(room+"/resources",{"action":"save","kind":"link","url":f"http://{ip}/docs","title":""})
     deadline=time.monotonic()+15

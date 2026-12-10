@@ -222,6 +222,7 @@
             {@render choices("message_size","Message text size",account.message_size,[["standard","Standard"],["small","Small"],["large","Large"],["extra-large","Extra large"]])}
             {@render choices("message_time","Message timestamps",account.message_time,[["clock","Clock time"],["relative","Relative time"]])}
             {@render check("show_display","Prefer display names throughout Super Simple Chat",false)}
+            {@render check("show_message_avatars","Show message avatars",true)}
             {@render check("compact","Use compact spacing between messages",false)}
             {@render check("previews","Show image previews in conversations",true)}
             {@render check("link_previews","Automatically preview links in conversations",true)}

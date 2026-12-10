@@ -288,11 +288,17 @@ void dispatch_push(const app_state *app, Id now)
             Buffer preview={0};
             if (count==1 && flag(recent,"show_preview") && *str(recent,"preview"))
                 buf(&preview,"%s: %s",str(recent,"author"),str(recent,"preview"));
-            add_text(payload,"body",preview.data && !preview.failed ? preview.data : summary);
+            bool has_preview=preview.data && !preview.failed;
+            add_text(payload,"body",has_preview ? preview.data : summary);
             clear(&preview);
             if (count==1) add_int(payload,"activity",highest);
             add_int(payload,"count",activity_count(db,user));
-            if (strlen(json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN))>1400) add_text(payload,"body",summary);
+            if (has_preview && push_can_reply(db,user,highest))
+                add(payload,"reply",json_object_new_boolean(true));
+            if (strlen(json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN))>1400) {
+                add_text(payload,"body",summary);
+                json_object_object_del(payload,"reply");
+            }
         } else {
             highest=number(db,"SELECT coalesce(max(id),?) FROM activity WHERE user_id=?","ii",cursor,user);
         }

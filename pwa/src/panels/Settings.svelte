@@ -123,10 +123,10 @@
       <button type="button" class="secondary" data-do="bots"><Icon name="circle-dot"/> Manage bots</button>
     </div>{/snippet}
     {#if data.integrations?.length}
-      <DataTable headers={["Name","Type","Channel","Delivered","Failed","Status"]}>
+      <DataTable headers={["Name","Type","Scope","Delivered","Failed","Status"]}>
         {#each data.integrations as app (app.id)}
           <tr><td>{app.name}</td><td>{app.command || (app.protocol === "slack" ? "Slack events" : app.kind)}</td>
-            <td>#{app.channel}</td><td>{app.delivered}</td><td>{app.failed}</td>
+            <td>{app.channel_id ? "#" + app.channel : "Workspace"}</td><td>{app.delivered}</td><td>{app.failed}</td>
             <td><button type="button" class="secondary" data-setting="integration-toggle" data-id={app.id} data-enabled={+app.enabled}
               onclick={() => action("integration-toggle", app)}>{app.enabled ? "Disable" : "Enable"}</button></td>
           </tr>

@@ -403,7 +403,8 @@ export function createPanels(ui) {
       integration: () => dialogView("integration", {}, async fields => {
         const kind = fields.get("kind");
         const result = await save("integration", { kind, name: fields.get("name"),
-          channel: +fields.get("channel"), endpoint: fields.get("endpoint"), command: fields.get("command") });
+          channel: +fields.get("channel"), endpoint: fields.get("endpoint"), command: fields.get("command"),
+          command_hint: fields.get("command_hint") });
         await settings("apps");
         if (kind === "inbound") secret("Integration created", "Send a JSON message to this URL. Copy it now so you can configure your app.",
           "Incoming webhook URL", `${location.origin}/hooks/slack/${result.token}`);

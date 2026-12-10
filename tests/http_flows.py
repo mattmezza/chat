@@ -169,6 +169,8 @@ def thread_directory(owner, member, guest, outsider, ws, general, dm, other, dat
     assert root in ids(member,"?filter=read")
     member.call(endpoint+"/account/reading",{"mark_read":True})
     owner.call(chat+"/messages/delete",{"id":second})
+    restored=next(row for row in member.call(feed)["messages"] if row["id"]==root)
+    assert restored["latest_reply"]==first and restored["replies"]==2
     owner.call(chat+"/messages/delete",{"id":first})
     assert root not in ids(member)
 
@@ -403,6 +405,9 @@ def run(base, database):
     guest.register("guest@example.test","Guest Three",parse.parse_qs(parse.urlsplit(invitation).query)["invite"][0])
     gid = guest.call("/state")["me"]["id"]
     assert len(guest.call(endpoint+"/state")["channels"]) == 1
+    general_notices=guest.call(f"{endpoint}/c/{general}/timeline?data=1")["messages"]
+    assert [(row["user_id"],row["body"]) for row in general_notices if row["system_event"]=="member_joined"] == [
+        (mid,"Joined #general."),(gid,"Joined #general.")]
     guest.call(f"{endpoint}/c/{private}/timeline",code=404)
     member.call(f"{endpoint}/c/{private}/timeline",code=404)
     guest.call(f"{endpoint}/c/{private}/timeline?data=1",code=404)
@@ -427,9 +432,20 @@ def run(base, database):
     owner.call(lab_url+"/details/leave",{})
     assert lab not in {row["id"] for row in owner.call(endpoint+"/state")["channels"]}
     owner.call(lab_url+"/details/join",{})
+    owner.call(lab_url+"/details/join",{})
+    lab_notices=member.call(lab_url+"/timeline?data=1")["messages"]
+    assert [(row["user_id"],row["body"]) for row in lab_notices if row["system_event"]=="member_joined"] == [
+        (root["me"]["id"],"Joined #member-lab.")]*2
     guest.settings(ws,"channel",{"name":"guest-lab"},code=403)
-    owner.call(f"{endpoint}/c/{private}/details/add",{"user":mid})
-    owner.call(f"{endpoint}/c/{private}/details/manager",{"user":mid,"manager":True})
+    private_url=f"{endpoint}/c/{private}"
+    for _ in range(2):
+        owner.call(private_url+"/details/add",{"user":mid})
+    owner.call(private_url+"/details/manager",{"user":mid,"manager":True})
+    [added]=member.call(private_url+"/timeline?data=1")["messages"]
+    assert (added["system_event"],added["user_id"],added["body"],added["edit_deadline"]) == (
+        "member_added",root["me"]["id"],"Added Member Two to #private.",0)
+    assert b"Added Member Two to #private." in member.call(private_url+"/timeline")
+    owner.call(private_url+"/messages/edit",{"id":added["id"],"body":"Changed membership notice"},code=409)
     member.call(f"{endpoint}/c/{private}/insights/channel")
     assert "channels" not in member.call(f"{endpoint}/c/{private}/insights/channel")
     group_id=owner.settings(ws,"group",{"name":"team"})["id"]
@@ -447,6 +463,8 @@ def run(base, database):
     owner.call(endpoint+f"/groups/{group_id+9000}/channels/available",code=403)
     owner.settings(ws,"group-member",{"id":group_id,"user":mid})
     assert {onboarding_private,onboarding_public} <= {row["id"] for row in member.call(endpoint+"/state")["channels"]}
+    [auto_joined]=member.call(f"{endpoint}/c/{onboarding_private}/timeline?data=1")["messages"]
+    assert (auto_joined["system_event"],auto_joined["user_id"]) == ("member_joined",mid)
     owner.call(f"{endpoint}/c/{onboarding_public}/details/make-private",{})
     assert owner.call(f"{endpoint}/c/{onboarding_public}/details/details?fragment=1")
     assert any(row["kind"]=="private" and row["id"]==onboarding_public for row in member.call(endpoint+"/state")["channels"])
@@ -698,6 +716,11 @@ def run(base, database):
     owner.settings(ws,"dm",{"users":[sso_id,sso_id]},code=422)
     owner.settings(ws,"dm",{"users":[mid,gid]},code=403)
     group_url=f"{endpoint}/c/{group_dm}"
+    [group_added]=owner.call(group_url+"/timeline?data=1")["messages"]
+    assert (group_added["system_event"],group_added["user_id"],group_added["body"]) == (
+        "member_added",mid,"Added Owner One and sso to the conversation.")
+    with sqlite3.connect(database) as db:
+        assert not db.execute("SELECT 1 FROM activity WHERE message_id IN (?,?)", (added["id"],group_added["id"])).fetchone()
     owner.call(group_url+"/messages/send",{"body":"Private group fixture"})
     owner.call(group_url+"/details/hide",{})
     assert all(row["id"]!=group_dm for row in owner.call(endpoint+"/state")["channels"])
