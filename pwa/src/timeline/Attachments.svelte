@@ -19,7 +19,7 @@
   {:else if file.mime.startsWith('video/')}
     <video class="message-media" controls preload="metadata" {src}></video>
   {:else if file.mime.startsWith('image/')}
-    <button type="button" class="attachment-image"><img class="message-image" {src} loading="lazy" alt={'Preview ' + file.name}></button>
+    <button type="button" class="attachment-image"><img class="message-image" {src} decoding="async" alt={'Preview ' + file.name}></button>
   {/if}
   <div class="file-card">
     <a class="attachment-open" href={src} data-do="open-attachment" data-chat={page.channel}

@@ -1386,7 +1386,8 @@ static const char *media_type(const char *input)
 {
     static const char *const types[] = {"audio/webm", "audio/ogg",  "audio/mp4", "audio/mpeg",
                                         "audio/wav",  "video/webm", "video/mp4", "image/png",
-                                        "image/jpeg", "image/webp", "image/gif", "application/pdf"};
+                                        "image/jpeg", "image/webp", "image/gif", "image/avif",
+                                        "image/heic", "image/heif", "application/pdf"};
     size_t len = strcspn(input, ";");
     for (size_t i = 0; i < sizeof(types) / sizeof(*types); i++)
         if (len == strlen(types[i]) && !strncasecmp(input, types[i], len))

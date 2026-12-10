@@ -4,7 +4,8 @@
   let { name, url, mime } = $props();
   const type = $derived(mime === "application/pdf" ? "pdf" : mime.split("/")[0]);
   let failed = $state(false);
-  const preview = $derived(!failed && ["pdf", "image", "video", "audio"].includes(type));
+  const supported = $derived(["pdf", "image", "video", "audio"].includes(type));
+  const preview = $derived(!failed && supported);
   const onerror = () => failed = true;
 </script>
 
@@ -16,7 +17,9 @@
         </header>
         <div class="attachment-workspace">
             <div class="attachment-preview">
-                <p data-attachment-fallback hidden={preview}>A preview is unavailable for this file. Download it to open it.</p>
+                <p data-attachment-fallback hidden={preview}>A preview is unavailable for this file. Download it to open it.
+                    {#if failed && supported}<button type="button" class="secondary" onclick={() => failed = false}>Retry preview</button>{/if}
+                </p>
                 {#if preview}
                     {#if type === "image"}<img src={url} alt={name} {onerror}>
                     {:else if type === "video"}
