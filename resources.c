@@ -71,6 +71,21 @@ static bool save_bookmark(const Context *c,const bookmark_input *p)
 }
 
 #ifdef APP_HTML
+static Json *bookmark_list(const Context *c)
+{
+    return rows(c->db,"SELECT b.id,b.kind,b.link_id,coalesce(b.parent_id,0) parent,l.url,l.icon IS NOT NULL icon,"
+        "coalesce(nullif(b.title,''),nullif(l.title,''),l.host) label FROM channel_bookmarks b LEFT JOIN link_cards l "
+        "ON l.id=b.link_id WHERE b.channel_id=? ORDER BY b.parent_id,b.position,b.id","i",c->channel);
+}
+
+Json *channel_resource_data(const Context *c)
+{
+    Json *out=json_object_new_object();
+    add(out,"items",bookmark_list(c));
+    add_int(out,"pins",number(c->db,"SELECT count(*) FROM pinned_messages WHERE channel_id=?","i",c->channel));
+    return out;
+}
+
 static void bookmark_row(Buffer *b,Json *row,Id folder)
 {
     Id id=val(row,"id"), link=val(row,"link_id");
@@ -91,9 +106,7 @@ void view_channel_resources(Buffer *b,const Context *c)
     bool dm=number(c->db,"SELECT 1 FROM channels WHERE id=? AND kind='dm'","i",c->channel)>0;
     Id pins=number(c->db,"SELECT count(*) FROM pinned_messages WHERE channel_id=?","i",c->channel);
     if (dm && !pins) return;
-    Json *bookmarks=rows(c->db,"SELECT b.id,b.kind,b.link_id,coalesce(b.parent_id,0) parent,l.url,l.icon IS NOT NULL icon,"
-        "coalesce(nullif(b.title,''),nullif(l.title,''),l.host) label FROM channel_bookmarks b LEFT JOIN link_cards l "
-        "ON l.id=b.link_id WHERE b.channel_id=? ORDER BY b.parent_id,b.position,b.id","i",c->channel);
+    Json *bookmarks=bookmark_list(c);
     size_t root_count=0;
     Json *child_offsets=json_object_new_object();
     Id previous=0;
@@ -181,15 +194,20 @@ static void bookmark_fields(Buffer *b,const Context *c,Id id)
     json_object_put(items);
 }
 
-static void pins_list(Buffer *b,const Context *c)
+static Json *pinned_messages(const Context *c, Id cursor)
 {
-    Id cursor=integer(query(c->req,"before"));
-    Json *pins=rows(c->db,"SELECT p.message_id,m.thread_id,m.body,m.created,coalesce(m.original_author,"
+    return rows(c->db,"SELECT p.message_id,m.thread_id,m.body,m.created,coalesce(m.original_author,"
         CHAT_SCOPED_NAME("u","up","?3") ",'Former teammate') author FROM pinned_messages p "
         "JOIN messages m ON m.id=p.message_id LEFT JOIN users u ON u.id=m.user_id "
         "LEFT JOIN workspace_profiles up ON up.workspace_id=?4 AND up.user_id=m.user_id WHERE p.channel_id=?1 "
         "AND (?2=0 OR p.message_id<?2) ORDER BY p.message_id DESC LIMIT 21",
         "iiii",c->channel,cursor,(Id)prefers_display_names(c),c->workspace);
+}
+
+static void pins_list(Buffer *b,const Context *c)
+{
+    Id cursor=integer(query(c->req,"before"));
+    Json *pins=pinned_messages(c,cursor);
     bare_html_format(b,"<div class=\"pin-list\">");
     if (!view_count(pins)) bare_html_format(b,"<p class=\"feature-empty\">No pinned messages yet.</p>");
     for (size_t i=0;i<view_count(pins) && i<20;i++) {
@@ -235,6 +253,37 @@ bare_response *channel_resources(bare_request *r)
         return saved?ok(r):problem(r,422,"Check the bookmark title, web address, or location.");
     }
 #ifdef APP_HTML
+    if (!strcmp(query(r,"data"),"1")) {
+        Json *out;
+        if (!strcmp(view,"pins")) {
+            Json *pins=pinned_messages(&c,integer(query(r,"before")));
+            bool prefer=prefers_display_names(&c);
+            for (size_t i=0; i<view_count(pins) && i<20; i++) {
+                Json *pin=view_row(pins,i);
+                Buffer body={0};
+                message_markup(&body,str(pin,"body"),&c,prefer);
+                add_text(pin,"body_html",body.data ? body.data : "");
+                clear(&body);
+            }
+            out=pins;
+        } else if (!strcmp(view,"edit")) {
+            Id id=integer(query(r,"id"));
+            Json *items=rows(c.db,"SELECT b.kind,b.title,l.url,coalesce(b.parent_id,0) parent FROM channel_bookmarks b "
+                "LEFT JOIN link_cards l ON l.id=b.link_id WHERE b.channel_id=? AND b.id=?","ii",c.channel,id);
+            if (id && !view_count(items)) {
+                json_object_put(items);
+                context_close(&c);
+                return problem(r,404,"Bookmark unavailable.");
+            }
+            out=json_object_new_object();
+            add(out,"bookmark",json_object_get(view_row(items,0)));
+            json_object_put(items);
+            add(out,"folders",rows(c.db,"SELECT id,title FROM channel_bookmarks WHERE channel_id=? AND kind='folder' "
+                "ORDER BY position,id","i",c.channel));
+        } else out=channel_resource_data(&c);
+        context_close(&c);
+        return reply(r,out,200);
+    }
     Buffer b={0};
     if (!strcmp(view,"pins")) pins_list(&b,&c);
     else if (!strcmp(view,"edit")) {
@@ -273,6 +322,7 @@ bare_response *files_overview(bare_request *r)
         "CASE ?6 WHEN 'all' THEN 1 WHEN 'mine' THEN f.user_id=?1 ELSE f.user_id IS NOT ?1 END ORDER BY f.id DESC LIMIT 41",
         "iiisis",c.actor->id,c.workspace,before?before:9223372036854775807LL,needle,(Id)prefers_display_names(&c),filter);
     context_close(&c);
+    if (!strcmp(query(r,"data"),"1")) return reply(r,files,200);
     Buffer b={0};
     bare_html_format(&b,"<section class=\"wide-page files-page\">");
     view_page(&b,"Files",NULL);

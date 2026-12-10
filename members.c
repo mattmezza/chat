@@ -113,8 +113,15 @@ bare_response *member_list(bare_request *r)
         return view_members(&c, page, view, manager, display, next);
     }
 #endif
-    context_close(&c);
     Json *out = json_object_new_object();
+    if (!strcmp(query(r, "data"), "1")) {
+        add_int(out, "show_display", prefers_display_names(&c));
+        add_int(out, "can_manage", !strcmp(view, "channel") && channel_manage(&c) &&
+                number(c.db, "SELECT 1 FROM channels WHERE id=? AND kind<>'dm'", "i", target));
+        add_int(out, "viewer", c.actor->id);
+        add_text(out, "role", c.role);
+    }
+    context_close(&c);
     add(out, "members", page);
     add_int(out, "next", next);
     return reply(r, out, 200);

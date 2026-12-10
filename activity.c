@@ -421,11 +421,21 @@ bare_response *activity_feed(bare_request *r)
     bool unread=!strcmp(query(r,"unread"),"1");
     Id cursor=integer(query(r,"before"));
     bool fragment=!strcmp(query(r,"fragment"),"1");
-    Id latest=fragment && !cursor ? activity_latest(c.db,c.actor->id) : 0;
-    Id total=fragment && !cursor ? activity_count(c.db,c.actor->id) : 0;
+    bool data=!strcmp(query(r,"data"),"1");
+    Id latest=(fragment || data) && !cursor ? activity_latest(c.db,c.actor->id) : 0;
+    Id total=(fragment || data) && !cursor ? activity_count(c.db,c.actor->id) : 0;
     Json *list=activity_rows(c.db,c.actor->id,0,cursor,0,unread,41);
-    Json *me=fragment && !cursor ? account_profile(c.db,c.actor->id,preference_workspace(&c)) : NULL;
+    Json *me=(fragment || data) && !cursor ? account_profile(c.db,c.actor->id,preference_workspace(&c)) : NULL;
     context_close(&c);
+    if (data) {
+        Json *out=json_object_new_object();
+        add(out,"rows",list);
+        add_int(out,"latest",latest);
+        add_int(out,"unread_count",total);
+        add_int(out,"snoozed_until",val(me,"snoozed_until"));
+        json_object_put(me);
+        return reply(r,out,200);
+    }
     if (!fragment) return reply(r,list,200);
     Buffer b={0};
     size_t count=json_object_array_length(list);
@@ -530,6 +540,45 @@ bare_response *mention_picker(bare_request *r)
         "AND (?2='' OR instr(lower(name),lower(?2))=1) ORDER BY name LIMIT 5","is",c.workspace,q);
     bool prefer=prefers_display_names(&c);
     context_close(&c);
+    if (!strcmp(query(r,"data"),"1")) {
+        Json *choices=json_object_new_array();
+        const struct { const char *name, *description; } broadcast[]={
+            {"@all","Everyone in this conversation"}, {"@here","People online in this conversation"}
+        };
+        for (size_t i=0; conversation && i<sizeof(broadcast)/sizeof(*broadcast); i++) {
+            if (strncasecmp(broadcast[i].name+1,q,strlen(q))) continue;
+            Json *entry=json_object_new_object();
+            add_text(entry,"token",broadcast[i].name);
+            add_text(entry,"label",broadcast[i].name);
+            add_text(entry,"detail",broadcast[i].description);
+            json_object_array_add(choices,entry);
+        }
+        for (size_t kind=0; kind<2; kind++) {
+            Json *list=kind ? people : groups;
+            for (size_t i=0; i<json_object_array_length(list); i++) {
+                Json *row=json_object_array_get_idx(list,i), *entry=json_object_new_object();
+                const char *name=person_name(row,prefer && kind), *alternate=kind ? person_alternate(row,prefer) : "";
+                Buffer token={0}, detail={0};
+                buf(&token,"@[%s](%s:%lld)",name,kind ? "user" : "group",val(row,"id"));
+                if (*alternate) buf(&detail,"(%s%s)",prefer || *alternate=='@' ? "" : "@",alternate);
+                add_text(entry,"token",token.data ? token.data : "");
+                add_text(entry,"label",name);
+                add_text(entry,"detail",kind ? detail.data ? detail.data : "" : "User group");
+                if (!kind) {
+                    Buffer label={0};
+                    buf(&label,"@%s",name);
+                    add_text(entry,"label",label.data ? label.data : "");
+                    clear(&label);
+                }
+                clear(&token);
+                clear(&detail);
+                json_object_array_add(choices,entry);
+            }
+        }
+        json_object_put(people);
+        json_object_put(groups);
+        return reply(r,choices,200);
+    }
     Buffer b={0};
     if (conversation && !strncasecmp("all",q,strlen(q))) bare_html_format(&b,"<button type=\"button\" data-mention=\"@all\"><b>@all</b><span>Everyone in this conversation</span></button>");
     if (conversation && !strncasecmp("here",q,strlen(q))) bare_html_format(&b,"<button type=\"button\" data-mention=\"@here\"><b>@here</b><span>People online in this conversation</span></button>");
@@ -620,6 +669,21 @@ bare_response *contact_profile(bare_request *r)
         "iii",c.actor->id,id,c.workspace);
     bool prefer=prefers_display_names(&c);
     Buffer b={0};
+    if (!strcmp(query(r,"data"),"1")) {
+        Json *out = json_object_get(person);
+        Buffer bio = {0};
+        profile_markup(&bio, str(person,"bio"), &c, prefer);
+        add_text(out, "bio_html", bio.data ? bio.data : "");
+        clear(&bio);
+        add_int(out, "self", self);
+        add_int(out, "can_message", direct);
+        add_int(out, "show_display", prefer);
+        add_text(out, "effective_presence", person_presence(person, "seen"));
+        add_text(out, "workspace_key", c.workspace_key);
+        json_object_put(list);
+        context_close(&c);
+        return reply(r, out, 200);
+    }
     bool screen = !strcmp(query(r,"screen"),"1");
     const char *name=person_name(person,prefer), *alternate=person_alternate(person,prefer);
     const char *at=prefer || *alternate=='@' ? "" : "@";

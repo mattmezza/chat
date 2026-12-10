@@ -154,7 +154,7 @@ bare_response *scheduled_list(bare_request *r)
     if (!context_open(&c, r, false))
         return problem(r, 403, "Workspace access is required.");
     Id thread=integer(query(r,"thread"));
-    bool fragment=!strcmp(query(r,"fragment"),"1");
+    bool fragment=!strcmp(query(r,"fragment"),"1"), data=!strcmp(query(r,"data"),"1");
     Buffer statement={0};
     buf(&statement,"SELECT s.id,s.channel_id,s.thread_id,s.due,s.state,s.generation,%s,"
         "CASE WHEN ch.kind='dm' THEN coalesce((SELECT group_concat(name,', ') FROM (SELECT " CHAT_USER_NAME("u","?5") " name FROM channel_members cm "
@@ -163,11 +163,24 @@ bare_response *scheduled_list(bare_request *r)
         "FROM scheduled_messages s JOIN channels ch ON ch.id=s.channel_id "
         "WHERE ch.workspace_id=?1 AND s.user_id=?2 AND s.state<>'sent' AND "
         "(?3=0 OR (s.channel_id=?3 AND coalesce(s.thread_id,0)=?4)) ORDER BY s.state='failed',s.due,s.id LIMIT 200",
-        fragment ? "substr(s.body,1,4000) body,length(s.body)>4000 preview_cut,substr(s.body,1,300) snippet" :
+        fragment || data ? "substr(s.body,1,4000) body,length(s.body)>4000 preview_cut,substr(s.body,1,300) snippet" :
                    "substr(s.body,1,400) body");
     bool prefer=prefers_display_names(&c);
     Json *list=rows(c.db,statement.data,"iiiii",c.workspace,c.actor->id,c.channel,thread,(Id)prefer);
     clear(&statement);
+    if (data) {
+        for (size_t i=0; i<json_object_array_length(list); i++) {
+            Json *entry=json_object_array_get_idx(list,i);
+            Buffer preview={0};
+            if (!flag(entry,"preview_cut"))
+                message_markup(&preview,str(entry,"body"),&c,prefer);
+            if (!preview.failed && preview.len<=3200 && !flag(entry,"preview_cut"))
+                add_text(entry,"body_html",preview.data ? preview.data : "");
+            else
+                mention_text_preview(entry,"snippet",&c,prefer);
+            clear(&preview);
+        }
+    }
 #ifdef APP_HTML
     if (!fragment) {
         context_close(&c);
@@ -206,6 +219,11 @@ bare_response *scheduled_edit_fields(bare_request *r)
     if (!allowed) {
         json_object_put(list);
         return problem(r,404,"Scheduled message unavailable.");
+    }
+    if (!strcmp(query(r, "data"), "1")) {
+        json_object_get(row);
+        json_object_put(list);
+        return reply(r, row, 200);
     }
     Buffer b={0};
     bare_html_format(&b, "<div class=\"form-stack\" data-schedule-edit data-channel=\"%lld\" data-generation=\"%lld\" data-due=\"%lld\">"

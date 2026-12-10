@@ -100,6 +100,27 @@ bare_response *bot_manage(bare_request *r)
             "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id WHERE b.workspace_id=? "
             "AND b.id=? AND (cm.user_id IS NOT NULL OR c.kind='public' OR c.members_only=0) "
             "ORDER BY c.id LIMIT 100","iii",c.actor->id,c.workspace,integer(query(r,"bot"))));
+        if (!strcmp(query(r,"data"),"1")) {
+            Id id=integer(query(r,"bot"));
+            if (id) {
+                Json *bots=rows(c.db,"SELECT u.name,b.enabled FROM bots b JOIN users u ON u.id=b.user_id "
+                    "WHERE b.workspace_id=? AND b.id=?","ii",c.workspace,id);
+                Json *selected=json_object_array_get_idx(bots,0);
+                if (!selected) {
+                    json_object_put(bots);
+                    json_object_put(out);
+                    context_close(&c);
+                    return problem(r,404,"Bot unavailable.");
+                }
+                add(out,"selected",json_object_get(selected));
+                json_object_put(bots);
+                add(out,"channels",rows(c.db,"SELECT c.id,c.name FROM channels c LEFT JOIN channel_members cm "
+                    "ON cm.channel_id=c.id AND cm.user_id=? WHERE c.workspace_id=? AND c.kind<>'dm' AND c.archived IS NULL "
+                    "AND (c.members_only=0 OR cm.user_id IS NOT NULL) AND NOT EXISTS "
+                    "(SELECT 1 FROM bot_channels WHERE bot_id=? AND channel_id=c.id) ORDER BY c.name",
+                    "iii",c.actor->id,c.workspace,id));
+            }
+        }
 #ifdef APP_HTML
         if (!strcmp(query(r,"fragment"),"1")) {
             Buffer b={0};

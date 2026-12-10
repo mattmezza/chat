@@ -715,6 +715,19 @@ bare_response *view_insights(Context *c, Json *data, const char *view, Id days)
     return html(r, &b, 200);
 }
 
+static Json *page_data(Json *list, const char *name)
+{
+    Json *out=json_object_new_object();
+    Id next=0;
+    if (view_count(list)>40) {
+        next=val(view_row(list,39),"id");
+        json_object_array_del_idx(list,40,view_count(list)-40);
+    }
+    add_int(out,"next",next);
+    add(out,name,list);
+    return out;
+}
+
 bare_response *view_channel_directory(bare_request *r)
 {
     Context c;
@@ -737,6 +750,7 @@ bare_response *view_channel_directory(bare_request *r)
         "AND (?6='' OR instr(lower(c.name),lower(?6))>0 OR instr(lower(c.topic),lower(?6))>0) "
         "ORDER BY c.id LIMIT 41", "iiisss",c.actor->id,c.workspace,after,c.role,filter,needle);
     context_close(&c);
+    if (!strcmp(query(r,"data"),"1")) return reply(r,page_data(list,"members"),200);
     size_t count = view_count(list);
     Buffer b = {0};
     bare_html_format(&b, "<div data-member-page data-next=\"%lld\">", count > 40 ? val(view_row(list,39),"id") : 0);
@@ -792,6 +806,7 @@ bare_response *view_group_channels(bare_request *r)
             "iiisi", c.workspace, after, c.actor->id, needle, group);
     context_close(&c);
     if (status != 200) return problem(r, status, "Cannot load group channels.");
+    if (!strcmp(query(r,"data"),"1")) return reply(r,page_data(channels,"members"),200);
     size_t count = view_count(channels);
     Buffer b = {0};
     bare_html_format(&b, "<div data-member-page data-next=\"%lld\">", count > 40 ? val(view_row(channels, 39), "id") : 0);
@@ -817,11 +832,16 @@ bare_response *view_group_channels(bare_request *r)
     return html(r, &b, 200);
 }
 
+static Json *group_directory(const Context *c, Id after)
+{
+    return rows(c->db,"SELECT g.id,g.name,(SELECT count(*) FROM group_members gm WHERE gm.group_id=g.id) members "
+        "FROM user_groups g WHERE g.workspace_id=? AND g.id>? ORDER BY g.id LIMIT 41","ii",c->workspace,after);
+}
+
 static void groups_page(Buffer *b, const Context *c, Id after)
 {
     bool manage=admin(c);
-    Json *groups=rows(c->db,"SELECT g.id,g.name,(SELECT count(*) FROM group_members gm WHERE gm.group_id=g.id) members "
-        "FROM user_groups g WHERE g.workspace_id=? AND g.id>? ORDER BY g.id LIMIT 41","ii",c->workspace,after);
+    Json *groups=group_directory(c,after);
     bare_html_format(b,"<div class=\"wide-page directory-page\"><a href=\"/app/%s/people\" class=\"profile-directory-link\" data-do=\"people\">",
         c->workspace_key);
     view_icon(b,"arrow-left");
@@ -866,10 +886,23 @@ bare_response *view_panel(bare_request *r)
         return problem(r, 403, "Workspace access is required.");
     Buffer b = {0};
     const char *view = param(r,"view");
+    const bool ui_data=!strcmp(query(r,"data"),"1");
+    if (ui_data && (!strcmp(view,"people") || !strcmp(view,"channels") || !strcmp(view,"dm") || !strcmp(view,"search"))) {
+        Json *out=json_object_new_object();
+        add_text(out,"role",c.role);
+        context_close(&c);
+        return reply(r,out,200);
+    }
     if (!strcmp(view,"groups")) {
         if (!strcmp(c.role,"guest")) {
             context_close(&c);
             return problem(r,403,"User groups require workspace membership.");
+        }
+        if (!strcmp(query(r,"data"),"1")) {
+            Json *out=page_data(group_directory(&c,integer(query(r,"after"))),"groups");
+            add_int(out,"can_manage",admin(&c));
+            context_close(&c);
+            return reply(r,out,200);
         }
         groups_page(&b,&c,integer(query(r,"after")));
     } else if (!strcmp(view,"people") || !strcmp(view,"channels")) {
@@ -914,6 +947,21 @@ bare_response *view_panel(bare_request *r)
             "AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?4<>'guest') OR "
             "(c.kind='private' AND c.members_only=0 AND ?4 IN('owner','admin'))) ORDER BY c.id LIMIT 41",
             "iiis",actor,c.workspace,cursor,c.role);
+        if (ui_data) {
+            Json *entries=json_object_new_array();
+            Id next=view_count(list)>40 ? val(view_row(list,39),"id") : 0;
+            for (size_t i=0;i<view_count(list) && i<40;i++) {
+                Context channel=c;
+                channel.channel=val(view_row(list,i),"id");
+                json_object_array_add(entries,view_channel(&channel));
+            }
+            json_object_put(list);
+            context_close(&c);
+            Json *out=json_object_new_object();
+            add(out,"rows",entries);
+            add_int(out,"next",next);
+            return reply(r,out,200);
+        }
         if (!cursor) {
             bare_html_format(&b,"<div class=\"wide-page\">");
             view_page(&b,"Archived conversations",NULL);
@@ -1000,11 +1048,16 @@ static void group_dialog(Buffer *b, const Context *c, Id group, const char *name
            "<div role=\"alert\" data-group-error></div></div></div>");
 }
 
-static void channel_options(Buffer *b, Context *c, bool optional, Id selected)
+static Json *available_channels(Context *c)
 {
-    Json *channels = rows(c->db, "SELECT c.id,c.name FROM channels c WHERE c.workspace_id=? AND c.kind<>'dm' AND c.archived IS NULL "
+    return rows(c->db, "SELECT c.id,c.name FROM channels c WHERE c.workspace_id=? AND c.kind<>'dm' AND c.archived IS NULL "
                          "AND (c.members_only=0 OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id "
                          "AND cm.user_id=?)) ORDER BY c.name,c.id", "ii", c->workspace, c->actor->id);
+}
+
+static void channel_options(Buffer *b, Context *c, bool optional, Id selected)
+{
+    Json *channels = available_channels(c);
     bare_html_format(b, "<label>%s<select name=\"channel\"%s>", optional ? "Channel (required for guests)" : "Channel", optional ? "" : " required");
     if (optional) view_option(b, "0", "No channel", !selected);
     for (size_t i = 0; i < view_count(channels); ++i) {
@@ -1093,6 +1146,84 @@ static void dialog_sections(Buffer *b, Context *c, const char *view, Id target, 
     }
 }
 
+static bare_response *dialog_data(Context *c, const char *view, Id target, Id channel, bool guest, bool owner)
+{
+    bare_request *r=c->req;
+    const app_state *app=bare_request_app_context(r);
+    Json *out=json_object_new_object();
+    int status=200;
+    add_int(out,"owner",owner);
+    if (!strcmp(view,"invite")) {
+        const char *id=query(r,"invitation");
+        Json *list=rows(c->db,"SELECT email,role,channel_id FROM invitations WHERE invite_id=? AND workspace_id=? "
+            "AND accepted IS NULL AND expires>unixepoch()","si",id,c->workspace);
+        Json *invite=view_row(list,0);
+        if (*id && (!invite || (!owner && !strcmp(str(invite,"role"),"admin")))) status=404;
+        else {
+            add(out,"record",json_object_get(invite));
+            add(out,"channels",available_channels(c));
+            add_int(out,"mail_ready",account_mail_ready(app));
+            add(out,"workspace",one(c->db,"SELECT name FROM workspaces WHERE id=?",c->workspace));
+        }
+        json_object_put(list);
+    } else if (!strcmp(view,"signup-policy")) {
+        add(out,"record",one(c->db,"SELECT mode,domain FROM signup_rules WHERE workspace_id=?",c->workspace));
+        add(out,"addresses",rows(c->db,"SELECT email FROM signup_emails WHERE workspace_id=? ORDER BY email","i",c->workspace));
+        add_int(out,"mail_ready",account_mail_ready(app));
+    } else if (!strcmp(view,"integration")) {
+        add(out,"channels",available_channels(c));
+    } else if (!strncmp(view,"group-",6)) {
+        Json *list=rows(c->db,"SELECT name FROM user_groups WHERE id=? AND workspace_id=?","ii",target,c->workspace);
+        if ((!target && !strcmp(view,"group-form")) || view_count(list))
+            add(out,"record",json_object_get(view_row(list,0)));
+        else status=404;
+        json_object_put(list);
+    } else if (!strcmp(view,"move-channel")) {
+        add_int(out,"current",number(c->db,"SELECT sc.section_id FROM section_channels sc JOIN sections s ON s.id=sc.section_id "
+            "WHERE s.workspace_id=? AND s.user_id=? AND sc.channel_id=?","iii",c->workspace,c->actor->id,channel));
+        add(out,"sections",rows(c->db,"SELECT id,name FROM sections WHERE workspace_id=? AND user_id=? ORDER BY position,id",
+            "ii",c->workspace,c->actor->id));
+    } else if (!strcmp(view,"section-form") || !strcmp(view,"section-menu")) {
+        const char *builtin=query(r,"section");
+        Json *list=NULL;
+        if (target) {
+            list=rows(c->db,"SELECT name,position,sort,unread_first FROM sections WHERE id=? AND workspace_id=? AND user_id=?",
+                "iii",target,c->workspace,c->actor->id);
+            Json *record=view_row(list,0);
+            if (!record) status=404;
+            else {
+                Id position=val(record,"position");
+                add_int(out,"can_move_up",number(c->db,"SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? "
+                    "AND (position,id)<(?,?) LIMIT 1","iiii",c->workspace,c->actor->id,position,target));
+                add_int(out,"can_move_down",number(c->db,"SELECT 1 FROM sections WHERE workspace_id=? AND user_id=? "
+                    "AND (position,id)>(?,?) LIMIT 1","iiii",c->workspace,c->actor->id,position,target));
+            }
+        } else if (!strcmp(builtin,"channels") || !strcmp(builtin,"direct")) {
+            list=rows(c->db,"SELECT sort,unread_first FROM sidebar_orders WHERE workspace_id=? AND user_id=? AND section=?",
+                "iis",c->workspace,c->actor->id,builtin);
+            add_text(out,"builtin",builtin);
+        } else if (!strcmp(view,"section-menu")) status=404;
+        add(out,"record",json_object_get(view_row(list,0)));
+        json_object_put(list);
+    } else if (!strcmp(view,"edit-channel") || !strcmp(view,"convert-dm") || !strcmp(view,"channel-members")) {
+        Json *record=one(c->db,"SELECT kind,name,topic FROM channels WHERE id=?",channel);
+        bool dm=!strcmp(str(record,"kind"),"dm"), manage=!dm && channel_manage(c);
+        Id count=number(c->db,"SELECT count(*) FROM channel_members WHERE channel_id=?","i",channel);
+        add_int(out,"can_manage",manage);
+        add_int(out,"count",count);
+        add(out,"record",record);
+        if ((!strcmp(view,"edit-channel") && !manage) || (!strcmp(view,"convert-dm") && (!dm || guest || count<3)))
+            status=403;
+    } else if ((!strcmp(view,"new-channel") && !guest) || (!strcmp(view,"new-workspace") && owner && !app->dedicated_workspace) ||
+               !strcmp(view,"new-bot")) {
+        /* These dialogs have no dynamic fields. */
+    } else status=404;
+    context_close(c);
+    if (status==200) return reply(r,out,200);
+    json_object_put(out);
+    return problem(r,status,"Dialog unavailable.");
+}
+
 bare_response *view_dialog(bare_request *r)
 {
     Context c;
@@ -1113,6 +1244,7 @@ bare_response *view_dialog(bare_request *r)
         return problem(r, 403, "This dialog requires permission.");
     }
     c.channel = channel;
+    if (!strcmp(query(r,"data"),"1")) return dialog_data(&c,view,target,channel,guest,owner);
     Json *record = NULL;
     Buffer b = {0};
     int status = 200;

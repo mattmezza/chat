@@ -488,6 +488,19 @@ bare_response *channel_action(bare_request *r)
                  "i", c.channel));
         add_int(out, "can_manage", channel_manage(&c));
 #ifdef APP_HTML
+        if (!strcmp(query(r, "data"), "1")) {
+            Json *channel = view_channel(&c);
+            add_int(out, "show_display", prefers_display_names(&c));
+            add_int(out, "can_admin", admin(&c));
+            add_text(out, "role", c.role);
+            add_int(out, "viewer", c.actor->id);
+            workspace_url_key(c.db, c.workspace, c.workspace_key);
+            add_text(out, "workspace_key", c.workspace_key);
+            add(out, "channel", channel);
+            if (flag(channel, "joined") && !flag(channel, "archived")) {
+                add(out, "resources", channel_resource_data(&c));
+            }
+        }
         if (fragment_requested(r)) {
             Json *channel = view_channel(&c);
             add_int(out,"show_display",prefers_display_names(&c));
@@ -660,6 +673,7 @@ bare_response *insights(bare_request *r)
         days = 30;
 #ifdef APP_HTML
     bool fragment = fragment_requested(r);
+    bool ui_data = !strcmp(query(r, "data"), "1");
 #endif
     Json *out = json_object_new_object();
     if (!strcmp(view, "search")) {
@@ -692,7 +706,7 @@ bare_response *insights(bare_request *r)
     } else if (!strcmp(view, "workspace") && permitted) {
         counts(out, &c, number(c.db, "SELECT unixepoch()-(?-1)*86400", "i", days));
 #ifdef APP_HTML
-        if (fragment)
+        if (fragment || ui_data)
             add_int(out, "seat_bytes", number(c.db,
                 "SELECT (SELECT coalesce(sum(length(CAST(m.body AS BLOB))),0) FROM messages m "
                 "JOIN channels c ON c.id=m.channel_id JOIN members seat ON seat.workspace_id=c.workspace_id "
@@ -770,13 +784,18 @@ bare_response *insights(bare_request *r)
                  "AND cm.user_id=?)) ORDER BY i.id DESC",
                  "ii", ws, actor));
         add_int(out, "sso", getenv("CHAT_SSO_KEY") && strlen(getenv("CHAT_SSO_KEY")) >= 32);
+#ifdef APP_HTML
+        if (ui_data) add_int(out, "signup_enabled", number(c.db,
+            "SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode<>'invite'", "i", ws));
+#endif
     } else {
         json_object_put(out);
         context_close(&c);
         return problem(r, 403, "This view requires permission.");
     }
 #ifdef APP_HTML
-    if (fragment) {
+    if (fragment || ui_data) {
+        add_int(out, "is_admin", permitted);
         if (!c.channel && choice(view, "workspace", "organization")) {
             Id channel = integer(query(r, "channel")), actual = 0;
             if (channel && channel_access(c.db, channel, actor, &actual, NULL) && actual == ws) {
@@ -785,9 +804,11 @@ bare_response *insights(bare_request *r)
                 c.channel = 0;
             }
         }
-        bare_response *response = view_insights(&c, out, view, days);
-        context_close(&c);
-        return response;
+        if (fragment) {
+            bare_response *response = view_insights(&c, out, view, days);
+            context_close(&c);
+            return response;
+        }
     }
 #endif
     context_close(&c);

@@ -31,5 +31,6 @@ bare_response *view_sidebar(Context *, Json *state);
 bare_response *view_recent_chats(bare_request *);
 Json *view_channel(const Context *);
 bare_response *view_details(Context *, Json *channel, Json *details);
+Json *channel_resource_data(const Context *);
 void view_channel_resources(Buffer *,const Context *);
 #endif
