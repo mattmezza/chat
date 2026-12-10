@@ -13,8 +13,8 @@ async function publicAsset(url) {
 }
 
 async function installShell() {
-  // Video effects are optional and can be fetched when the user first enables one.
-  const urls = Object.keys(ASSET_INTEGRITY).filter(url => !/\/effects-[^/]+$/.test(url));
+  // Everything beyond the offline screen can be fetched and cached when used.
+  const urls = ["/offline", "/assets/app.css", "/assets/chat/theme.js", "/assets/chat/brand-mark.png"];
   const assets = await Promise.all(urls.map(async url => [url, await publicAsset(url)]));
   const cache = await caches.open(SHELL);
   try {

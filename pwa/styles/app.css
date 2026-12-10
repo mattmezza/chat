@@ -22,6 +22,9 @@
 }
 :root {
   color-scheme: light;
+  --body-font: "Geist Symbols", Geist, system-ui, sans-serif;
+  --display-font: var(--body-font);
+  --mono-font: "Geist Mono", ui-monospace, monospace;
   --rail: #14283e;
   --rail-solid: #1a344c;
   --rail-tint: #25465e;
@@ -239,7 +242,7 @@ body {
   height: 100%;
   background: var(--canvas);
   color: var(--text);
-  font-family: Inter, system-ui, sans-serif;
+  font-family: var(--body-font);
   font-size: 14px;
 }
 body {
@@ -329,7 +332,7 @@ a {
   gap: 9px;
   width: max-content;
   max-width: 100%;
-  font-family: Manrope, sans-serif;
+  font-family: var(--display-font);
   font-size: 23px;
   letter-spacing: -1px;
   color: #fff;
@@ -403,7 +406,7 @@ a {
   color: #d7c5ee;
 }
 .search-trigger kbd {
-  font-family: Inter, sans-serif;
+  font-family: var(--body-font);
   font-size: 10px;
   padding: 2px 4px;
   border: 1px solid var(--rail-line);
@@ -495,7 +498,7 @@ a {
   z-index: 8;
 }
 .rail-workspace {
-  font-family: Manrope, sans-serif;
+  font-family: var(--display-font);
   width: 43px;
   height: 43px;
   border-radius: 13px;
@@ -604,7 +607,7 @@ a {
   padding: 6px 0;
   background: transparent;
   border: 0;
-  font-family: Manrope, sans-serif;
+  font-family: var(--display-font);
   font-size: 19px;
   letter-spacing: -0.6px;
   font-weight: 800;
@@ -811,7 +814,7 @@ a {
 }
 .channel-badge .presence-indicator { outline-color: var(--canvas); }
 .channel-heading h1 {
-  font-family: Manrope, sans-serif;
+  font-family: var(--display-font);
   font-size: 23px;
   letter-spacing: -0.65px;
   margin: 0;
@@ -977,7 +980,7 @@ a {
   overflow: hidden;
   flex: none;
   border-radius: 9px;
-  font-family: Manrope, sans-serif;
+  font-family: var(--display-font);
   font-size: 12px;
   font-weight: 800;
   letter-spacing: -0.28px;
@@ -1257,7 +1260,7 @@ a {
   padding: 12px;
 }
 .empty-thread h3 {
-  font-family: Manrope, sans-serif;
+  font-family: var(--display-font);
   font-weight: 800;
   color: var(--text);
   margin: 12px 0 4px;
@@ -1400,8 +1403,7 @@ a {
 }
 .drawer-head h2 {
   font:
-    800 16px Manrope,
-    sans-serif;
+    800 16px var(--display-font);
   letter-spacing: -0.24px;
   margin: 0;
 }
@@ -1701,8 +1703,7 @@ a {
 }
 .dialog-head h2 {
   font:
-    800 20px Manrope,
-    sans-serif;
+    800 20px var(--display-font);
   letter-spacing: -0.4px;
   margin: 0;
 }
@@ -1898,15 +1899,13 @@ a {
 }
 .panel-page h1 {
   font:
-    800 29px Manrope,
-    sans-serif;
+    800 29px var(--display-font);
   letter-spacing: -0.8px;
   margin: 0 0 5px;
 }
 .panel-page h2 {
   font:
-    800 17px Manrope,
-    sans-serif;
+    800 17px var(--display-font);
   letter-spacing: -0.3px;
   margin: 0 0 12px;
 }
@@ -1973,8 +1972,7 @@ a {
 }
 .metric b {
   font:
-    800 23px Manrope,
-    sans-serif;
+    800 23px var(--display-font);
 }
 .metric span,
 .metric small {
@@ -2071,8 +2069,7 @@ a {
 }
 .login-art-copy h1 {
   font:
-    800 clamp(34px, 5vw, 66px)/1.04 Manrope,
-    sans-serif;
+    800 clamp(34px, 5vw, 66px)/1.04 var(--display-font);
   letter-spacing: -0.07em;
   margin: 18px 0;
 }
@@ -2092,8 +2089,7 @@ a {
 .login-card h1,
 .offline-card h1 {
   font:
-    800 33px Manrope,
-    sans-serif;
+    800 33px var(--display-font);
   letter-spacing: -0.06em;
   margin: 0;
 }
@@ -2363,7 +2359,7 @@ a {
     padding-inline: 8px;
     border-radius: 8px;
     color: inherit;
-    font: 800 15px Manrope, sans-serif;
+    font: 800 15px var(--display-font);
   }
   #mobile-sidebar .icon { color: var(--rail-fg); }
   #mobile-sidebar[aria-expanded="true"], #mobile-sidebar:hover, .mobile-search:hover {
@@ -2499,10 +2495,15 @@ a {
 }
 :root:not([data-font="classic"]), :root:not([data-font="classic"]) body,
 :root:not([data-font="classic"]) :is(h1,h2,h3,button,input,select,textarea,summary,.brand,.workspace-title,.channel-name) {
-  font-family: "Geist Symbols", Geist, system-ui, sans-serif;
+  font-family: var(--body-font);
+}
+:root[data-font="classic"] {
+  --body-font: Inter, system-ui, sans-serif;
+  --display-font: Manrope, sans-serif;
+  --mono-font: ui-monospace, monospace;
 }
 :root:not([data-font="classic"]) :is(code,kbd,pre,time,.count,[data-activity-count]) {
-  font-family: "Geist Mono", ui-monospace, monospace;
+  font-family: var(--mono-font);
 }
 :root:not([data-font="classic"]) .date-rule :is(button,span) { font-family: "Geist Mono", ui-monospace, monospace; }
 :root[data-message-time="relative"]:not([data-font="classic"]) .message-byline time { font-family: Geist, system-ui, sans-serif; }
@@ -2614,7 +2615,7 @@ button.mention:hover { text-decoration: underline; }
 .profile-action-row .primary { margin-top: 12px; }
 .profile-hero h1 {
   margin: 0;
-  font: 820 clamp(26px, 4vw, 39px)/1.13 var(--display-font, Manrope), sans-serif;
+  font: 820 clamp(26px, 4vw, 39px)/1.13 var(--display-font);
   letter-spacing: -.035em;
   overflow-wrap: anywhere;
 }
