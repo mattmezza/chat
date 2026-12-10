@@ -1,9 +1,9 @@
 FROM alpine:3.23 AS build
 RUN apk add --no-cache build-base binutils cmake patch pkgconf python3 nodejs npm git ca-certificates \
     sqlite-dev openssl-dev openssl-libs-static curl-dev curl zlib-dev zlib-static tzdata
-RUN git init /bare && git -C /bare fetch --depth 1 https://github.com/mattmezza/bare.git b106ad846437ee7f0efbf0c9c83ad93d0d5dfa18 && \
+RUN git init /bare && git -C /bare fetch --depth 1 https://github.com/mattmezza/bare.git 267b967e2d47db87bfa619eba5ffbf6098b8b74e && \
     git -C /bare checkout --detach FETCH_HEAD && \
-    test "$(git -C /bare rev-parse HEAD)" = b106ad846437ee7f0efbf0c9c83ad93d0d5dfa18
+    test "$(git -C /bare rev-parse HEAD)" = 267b967e2d47db87bfa619eba5ffbf6098b8b74e
 RUN curl --fail --silent --show-error --location --retry 3 \
     https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.gz \
     -o /tmp/libarchive.tar.gz && \
