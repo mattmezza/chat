@@ -134,5 +134,98 @@
         "min": 1
       }
     }
+  },
+  "ok_output": {
+    "kind": "output",
+    "fields": {
+      "ok": {"type":"bool"}
+    }
+  },
+  "activity_read_input": {
+    "kind": "input",
+    "fields": {
+      "id": {"type":"i64","required":false}
+    }
+  },
+  "push_subscription_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "endpoint": {"type":"text","max":2048},
+      "keys": {"type":"object","required":false,"fields":{
+        "p256dh": {"type":"text","max":87},
+        "auth": {"type":"text","max":22}
+      }},
+      "remove": {"type":"bool","required":false}
+    }
+  },
+  "scheduled_message_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "channel": {"type":"i64","source":"path","min":1},
+      "id": {"type":"i64","min":0,"required":false},
+      "generation": {"type":"i64","required":false},
+      "body": {"type":"text","max":32000,"nonblank":true},
+      "nonce": {"type":"text","max":80,"required":false},
+      "due": {"type":"i64"},
+      "thread": {"type":"i64","min":0,"required":false},
+      "quote": {"type":"i64","min":0,"required":false}
+    }
+  },
+  "scheduled_cancel_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "id": {"type":"i64","min":1},
+      "generation": {"type":"i64","required":false}
+    }
+  },
+  "bot_action_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "action": {"type":"text","max":8,"choices":["create","rotate","disable","grant","revoke"]},
+      "name": {"type":"text","max":80,"required":false},
+      "id": {"type":"i64","min":0,"required":false},
+      "channel": {"type":"i64","min":0,"required":false}
+    }
+  },
+  "bot_action_output": {
+    "kind": "output",
+    "fields": {
+      "id": {"type":"i64","min":1},
+      "token": {"type":"text","max":64,"required":false}
+    }
+  },
+  "bookmark_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "channel": {"type":"i64","source":"path","min":1},
+      "action": {"type":"text","max":6,"choices":["save","move","delete"]},
+      "id": {"type":"i64","min":0,"required":false},
+      "parent": {"type":"i64","min":0,"required":false},
+      "kind": {"type":"text","max":6,"choices":["link","folder"],"required":false},
+      "title": {"type":"text","max":160,"required":false},
+      "url": {"type":"text","max":2048,"required":false,"nullable":true},
+      "before": {"type":"i64","min":0,"required":false},
+      "direction": {"type":"i64","min":-1,"max":1,"required":false}
+    }
+  },
+  "command_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "channel": {"type":"i64","source":"path","min":1},
+      "text": {"type":"text","max":32000}
+    }
+  },
+  "command_output": {
+    "kind": "output",
+    "fields": {
+      "handled": {"type":"bool"},
+      "text": {"type":"text","max":32000,"required":false}
+    }
   }
 }

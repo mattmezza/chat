@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #include "bare_middleware.h"
 #include <ctype.h>
 #include <pthread.h>
@@ -594,19 +595,18 @@ static void slash_rate_open(void)
 
 bare_response *slash_command(bare_request *r)
 {
+    command_input input;
+    if (command_input_bind(r,&input)!=BARE_OK) return problem(r,422,"Enter a slash command.");
     Context c;
     if (!context_open(&c,r,false)) return problem(r,404,"Channel unavailable.");
-    Json *input=read_json(bare_request_body(r));
-    const char *body=str(input,"text");
+    const char *body=request_string(r,input.text);
     size_t width=strcspn(body," \t\r\n");
     if (!width || width>81 || *body!='/' || strlen(body)>32000) {
         chat_close(c.db);
-        json_object_put(input);
         return problem(r,422,"Enter a slash command.");
     }
     if (!channel_joined(c.db,c.channel,c.actor->id)) {
         chat_close(c.db);
-        json_object_put(input);
         return problem(r,403,"Join the channel to use a command.");
     }
     char command[82];
@@ -624,7 +624,6 @@ bare_response *slash_command(bare_request *r)
     if (!record) {
         chat_close(c.db);
         json_object_put(records);
-        json_object_put(input);
         return reply(r,out,200);
     }
     char member[24];
@@ -637,7 +636,6 @@ bare_response *slash_command(bare_request *r)
         if (busy) atomic_fetch_sub(&slash_calls,1);
         chat_close(c.db);
         json_object_put(records);
-        json_object_put(input);
         json_object_put(out);
         return limited ? problem(r,429,"Too many commands. Try again in a minute.")
                        : problem(r,503,"Commands are busy. Try again in a moment.");
@@ -688,7 +686,6 @@ bare_response *slash_command(bare_request *r)
     clear(&response);
     clear(&callback);
     json_object_put(records);
-    json_object_put(input);
     if (sent) return reply(r,out,200);
     json_object_put(out);
     return problem(r,502,"The command endpoint did not return a successful response.");

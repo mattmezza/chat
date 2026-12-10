@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -41,11 +42,12 @@ static bool move_bookmark(const Context *c,Id id,Id folder,Id before,Id directio
     return valid;
 }
 
-static bool save_bookmark(const Context *c,Json *p)
+static bool save_bookmark(const Context *c,const bookmark_input *p)
 {
-    Id id=val(p,"id"), folder=val(p,"parent");
-    const char *action=str(p,"action"), *kind=str(p,"kind"), *title=str(p,"title"), *url=str(p,"url");
-    if (!strcmp(action,"move")) return move_bookmark(c,id,folder,val(p,"before"),val(p,"direction"));
+    Id id=p->id, folder=p->parent;
+    const char *action=request_string(c->req,p->action), *kind=request_string(c->req,p->kind),
+               *title=request_string(c->req,p->title), *url=request_string(c->req,p->url);
+    if (!strcmp(action,"move")) return move_bookmark(c,id,folder,p->before,p->direction);
     if (!strcmp(action,"delete")) {
         Id next=number(c->db,"SELECT coalesce(max(position),0)+1 FROM channel_bookmarks WHERE channel_id=? "
             "AND parent_id IS NULL","i",c->channel);
@@ -224,6 +226,9 @@ static void pins_list(Buffer *b,const Context *c)
 bare_response *channel_resources(bare_request *r)
 {
     bool write=bare_request_method(r)==BARE_POST;
+    bookmark_input p;
+    if (write && bookmark_input_bind(r,&p)!=BARE_OK)
+        return problem(r,422,"Check the bookmark title, web address, or location.");
     Context c;
     if (!context_open(&c,r,write)) return problem(r,404,"Channel resources unavailable.");
     const char *view=query(r,"view");
@@ -235,11 +240,9 @@ bare_response *channel_resources(bare_request *r)
         return problem(r,404,"Channel resources unavailable.");
     }
     if (write) {
-        Json *p=read_json(bare_request_body(r));
-        bool saved=save_bookmark(&c,p) &&
+        bool saved=save_bookmark(&c,&p) &&
             run_sql(c.db,"UPDATE channels SET revision=revision+1 WHERE id=?","i",c.channel) &&
             run_sql(c.db,"COMMIT","");
-        json_object_put(p);
         chat_close(c.db);
         return saved?ok(r):problem(r,422,"Check the bookmark title, web address, or location.");
     }

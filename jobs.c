@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #include "bare_jobs.h"
 #ifdef APP_HTML
 #include "views.h"
@@ -45,8 +46,11 @@ bare_response *scheduled_write(bare_request *r)
     const app_state *app = bare_request_app_context(r);
     const Actor *actor = bare_request_actor(r);
     Id channel = integer(param(r, "channel")), workspace = integer(param(r, "workspace"));
-    Json *p = read_json(bare_request_body(r));
-    Id edited=val(p,"id"), generation=val(p,"generation");
+    scheduled_message_input p = {0};
+    scheduled_cancel_input cancel = {0};
+    if ((channel ? scheduled_message_input_bind(r, &p) : scheduled_cancel_input_bind(r, &cancel)) != BARE_OK)
+        return problem(r, 422, "Choose a future send time within one year and enter a message.");
+    Id edited = channel ? p.id : cancel.id, generation = channel ? p.generation : cancel.generation;
     if (!channel) {
         sqlite3 *db = chat_db(app);
         bool removed = db && run_sql(db,
@@ -54,19 +58,17 @@ bare_response *scheduled_write(bare_request *r)
             "AND channel_id IN (SELECT id FROM channels WHERE workspace_id=?3)",
             "iiii", edited, actor->id, workspace,generation) && sqlite3_changes(db);
         chat_close(db);
-        json_object_put(p);
         return removed ? ok(r) : problem(r, 404, "Scheduled message unavailable.");
     }
 
-    const char *body = str(p, "body"), *nonce = str(p, "nonce");
-    Id due = val(p, "due"), now = time(NULL), id = 0;
+    const char *body = request_string(r, p.body), *nonce = request_string(r, p.nonce);
+    Id due = p.due, now = time(NULL), id = 0;
     if (!*body || strlen(body)>32000 || strspn(body," \r\n\t")==strlen(body) ||
         (edited ? generation<1 : !name_ok(nonce,80)) || due<=now || due>now+366*86400LL) {
-        json_object_put(p);
         return problem(r, 422, "Choose a future send time within one year and enter a message.");
     }
     const bare_value args[] = {bare_i64(channel), bare_i64(actor->id), bare_text(bytes(body)),
-        bare_i64(val(p, "thread")), bare_i64(val(p, "quote")), bare_i64(due), bare_text(bytes(nonce)),
+        bare_i64(p.thread), bare_i64(p.quote), bare_i64(due), bare_text(bytes(nonce)),
         bare_i64(workspace)};
     bare_tx *tx = NULL;
     bare_status status = bare_tx_begin_write(app->db, r, &tx);
@@ -101,7 +103,6 @@ bare_response *scheduled_write(bare_request *r)
         status = bare_tx_commit(tx);
     else if (tx)
         bare_tx_rollback(tx);
-    json_object_put(p);
     if (status != BARE_OK || !id)
         return problem(r,status==BARE_BUSY ? 503 : edited ? 409 : 422,
             edited ? "The scheduled message changed or is no longer available. Refresh and try again." :
