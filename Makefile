@@ -36,7 +36,7 @@ ifeq ($(BROWSER),1)
 ifneq ($(PROFILE),api)
 LIB_PROFILE = $(PROFILE)
 override CPPFLAGS += -DAPP_HTML
-OBJECTS += $(BUILD)/assets.gen.o $(BUILD)/chat.assets.o $(BUILD)/panel_views.o $(BUILD)/shell_views.o
+OBJECTS += $(BUILD)/chat.assets.o $(BUILD)/panel_views.o $(BUILD)/shell_views.o
 ifeq ($(DEV),1)
 override CPPFLAGS += -DBARE_DEV -I$(BARE_HOME)/tools/scaffolds/reload
 OBJECTS += $(BUILD)/dev.o
@@ -70,23 +70,17 @@ $(BUILD)/migrations.gen.c: $(BUILD)/migrations.list $(MIGRATIONS) $(BARE_HOME)/t
 	$(PYTHON) $(BARE_HOME)/tools/embed.py $@ --migrations migrations
 
 ifeq ($(BROWSER),1)
-assets: $(BUILD)/app.css
+assets: $(BUILD)/chat.assets.c
 endif
 
+PWA_SOURCES := $(shell find pwa/src -type f)
 TAILWIND ?= $(BARE_HOME)/tools/frontend/node_modules/.bin/tailwindcss
 TAILWIND_STAMP = $(BARE_HOME)/tools/frontend/node_modules/.package-lock.json
 $(TAILWIND_STAMP): $(BARE_HOME)/tools/frontend/package-lock.json
 	npm --prefix $(BARE_HOME)/tools/frontend ci --no-audit --no-fund
 
-$(BUILD)/app.css: $(BUILD)/templates.list assets/app.css assets/icons.css $(wildcard assets/chat/*.js) $(TEMPLATES) $(TAILWIND_STAMP)
+$(BUILD)/app.css: $(BUILD)/templates.list assets/app.css assets/icons.css $(wildcard assets/chat/*.js) $(PWA_SOURCES) $(TEMPLATES) $(TAILWIND_STAMP)
 	NODE_PATH=$(abspath $(BARE_HOME)/tools/frontend/node_modules) $(TAILWIND) -i assets/app.css -o $@ --minify
-
-$(BUILD)/deps/%/.sha256: $(BARE_HOME)/tools/dependencies.py $(BARE_HOME)/third_party/versions.json | $(BUILD)
-	$(PYTHON) $(BARE_HOME)/tools/dependencies.py $* $(@D)
-
-$(BUILD)/assets.gen.c: $(BUILD)/templates.list $(TEMPLATES) $(BUILD)/app.css $(BUILD)/deps/htmx/.sha256 $(BUILD)/deps/alpine/.sha256 $(BARE_HOME)/tools/embed.py
-	$(PYTHON) $(BARE_HOME)/tools/embed.py $@ --templates templates --feature-templates features \
-	    --css $(BUILD)/app.css --htmx $(BUILD)/deps/htmx/htmx.js --alpine $(BUILD)/deps/alpine
 
 $(BUILD)/dev.o: $(BARE_HOME)/tools/scaffolds/reload/dev.c $(BUILD)/configuration
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -124,12 +118,13 @@ test: check $(BUILD)/app-test
 node_modules/.package-lock.json: package.json package-lock.json
 	npm ci --no-audit --no-fund
 
-$(BUILD)/%.js: frontend/%.js node_modules/.package-lock.json | $(BUILD)
-	node_modules/.bin/esbuild $< --bundle --format=esm --target=es2020 --minify '--external:/assets/chat/*' --outfile=$@
+PWA_BUNDLES = $(addprefix $(BUILD)/,workspace.js auth.js markup.js code-highlight.js)
+$(PWA_BUNDLES) &: $(PWA_SOURCES) pwa/build.mjs node_modules/.package-lock.json | $(BUILD)
+	node pwa/build.mjs $(BUILD)
 
-CHAT_ASSETS = $(wildcard assets/chat/*) $(BUILD)/markup.js $(BUILD)/code-highlight.js
-$(BUILD)/chat.assets.c: $(CHAT_ASSETS) tools/embed_assets.py | $(BUILD)
-	$(PYTHON) tools/embed_assets.py $@ $(CHAT_ASSETS)
+CHAT_ASSETS = $(wildcard assets/chat/*) $(PWA_BUNDLES)
+$(BUILD)/chat.assets.c: $(CHAT_ASSETS) tools/embed_assets.py $(BUILD)/templates.list $(TEMPLATES) $(BUILD)/app.css package.json | $(BUILD)
+	$(PYTHON) tools/embed_assets.py $@ --templates $(TEMPLATES) --css $(BUILD)/app.css --assets $(CHAT_ASSETS)
 
 $(BUILD)/chat.assets.o: $(BUILD)/chat.assets.c $(BUILD)/configuration
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@

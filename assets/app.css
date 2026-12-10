@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./icons.css";
 @source "../templates";
+@source "../pwa/src";
 @source "./chat";
 @font-face {
   font-family: Inter;
@@ -270,8 +271,7 @@ a {
   color: inherit;
   text-decoration: none;
 }
-[hidden],
-[x-cloak] {
+[hidden] {
   display: none !important;
 }
 .icon {

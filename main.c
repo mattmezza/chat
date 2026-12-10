@@ -75,7 +75,7 @@ static void print_version(void)
            bool_json_text(bare_http_tls_enabled()), bool_json_text(bare_curl_version() != NULL),
            bool_json_text(bare_png_version() != NULL));
 #ifdef APP_HTML
-    printf("\"html\":true,\"htmx\":\"4.0.2\",\"tailwind\":\"4.1.18\",\"alpine\":\"%s\",", app_alpine_version);
+    printf("\"html\":true,\"tailwind\":\"4.1.18\",\"svelte\":\"%s\",", app_svelte_version);
 #else
     printf("\"html\":false,");
 #endif

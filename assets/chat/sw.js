@@ -1,30 +1,19 @@
-const SHELL = "supersimplechat-shell-v8";
+const SHELL = "supersimplechat-shell-v9";
 const appPath = /^\/app\/[a-f0-9]{10}(?:\/|$)/;
 const files = [
   "/offline",
   "/manifest.webmanifest",
   "/assets/app.css",
-  "/assets/htmx.js",
-  "/assets/alpine.js",
   "/assets/chat/theme.js",
-  "/assets/chat/app.js?v=24",
-  "/assets/chat/reactions.js",
-  "/assets/chat/live.js?v=3",
-  "/assets/chat/layout.js?v=3",
-  "/assets/chat/panels.js?v=15",
-  "/assets/chat/markup.js?v=16",
-  "/assets/chat/recorder.js?v=1",
-  "/assets/chat/code-highlight.js?v=13",
-  "/assets/chat/navigation.js",
-  "/assets/chat/account.js?v=4",
-  "/assets/chat/meeting.js?v=8",
-  "/assets/chat/emoji.js",
+  "/assets/chat/workspace.js",
+  "/assets/chat/auth.js",
+  "/assets/chat/markup.js",
+  "/assets/chat/code-highlight.js",
   "/assets/chat/emoji-catalog.json",
   "/assets/chat/geist.woff2",
   "/assets/chat/geist-mono.woff2",
   "/assets/chat/register.js",
   "/assets/chat/login.css",
-  "/assets/chat/login.js?v=2",
   "/assets/chat/icon-192.png",
   "/assets/chat/notification-badge.png",
   "/assets/chat/icon-512.png",
@@ -38,8 +27,7 @@ self.addEventListener("install", (event) =>
   event.waitUntil(
     caches
       .open(SHELL)
-      .then((cache) => cache.addAll(files))
-      .then(() => self.skipWaiting()),
+      .then((cache) => cache.addAll(files)),
   ),
 );
 self.addEventListener("activate", (event) =>
@@ -65,18 +53,18 @@ self.addEventListener("fetch", (event) => {
     (url.pathname === "/" || url.pathname === "/login" || appPath.test(url.pathname))
   ) {
     event.respondWith(fetch(request).catch(() => caches.match("/offline")));
-  } else if (files.includes(url.pathname + url.search)) {
+  } else if (files.includes(url.pathname)) {
     event.respondWith(
       (async () => {
         try {
           const response = await fetch(request);
           if (response.ok) {
             const cache = await caches.open(SHELL);
-            await cache.put(request, response.clone());
+            await cache.put(url.pathname, response.clone());
           }
           return response;
         } catch {
-          return (await caches.match(request)) || Response.error();
+          return (await caches.match(url.pathname)) || Response.error();
         }
       })(),
     );

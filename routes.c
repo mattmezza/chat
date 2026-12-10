@@ -44,14 +44,6 @@ static bare_response *css(bare_request *r)
     return bare_asset_reply(r, &app_css_asset, false);
 #endif
 }
-static bare_response *htmx(bare_request *r)
-{
-    return bare_asset_reply(r, &app_htmx_asset, false);
-}
-static bare_response *alpine(bare_request *r)
-{
-    return bare_asset_reply(r, &app_alpine_asset, false);
-}
 #endif
 
 static bare_response *before(bare_request *r, void *unused)
@@ -158,8 +150,6 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/app/{key}/{screen}/{selection}", BARE_OPTIONAL_SESSION, home),
     ROUTE(BARE_GET, "/login", BARE_PUBLIC, login_page),
     ROUTE(BARE_GET, "/assets/app.css", BARE_PUBLIC, css),
-    ROUTE(BARE_GET, "/assets/htmx.js", BARE_PUBLIC, htmx),
-    ROUTE(BARE_GET, "/assets/alpine.js", BARE_PUBLIC, alpine),
     ROUTE(BARE_GET, "/assets/chat/{asset}", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/sw.js", BARE_PUBLIC, asset),
     ROUTE(BARE_GET, "/manifest.webmanifest", BARE_PUBLIC, asset),
