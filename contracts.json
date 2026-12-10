@@ -269,5 +269,19 @@
       "command": {"type":"text","max":81,"required":false,"nullable":true},
       "enabled": {"type":"bool","required":false}
     }
+  },
+  "auth_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "email": {"type":"text","max":254,"required":false},
+      "password": {"type":"text","max":256,"required":false},
+      "confirm": {"type":"text","max":256,"required":false},
+      "name": {"type":"text","max":80,"required":false},
+      "join": {"type":"text","max":64,"required":false},
+      "reset": {"type":"text","max":256,"required":false},
+      "invite": {"type":"text","max":256,"required":false},
+      "verify": {"type":"text","max":256,"required":false}
+    }
   }
 }
