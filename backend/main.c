@@ -111,17 +111,21 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     size_t task_count=3;
     if (state->call_control) tasks[task_count++]=(bare_worker_task){"meetings", 2000, meeting_task};
     if (strcmp(setting("CHAT_LINK_FETCH","1"),"0")) tasks[task_count++]=(bare_worker_task){"link-previews", 1000, link_task};
-    /* Webhook deliveries share the job threads with scheduled sends, so a slow endpoint must leave threads free. */
+    /* SMTP and webhook calls share the job threads with scheduled sends and use bounded network timeouts. */
     const bare_workers_options background = {.context = app->context, .db = state->db,
         .handlers = chat_job_handlers, .handler_count = chat_job_handler_count, .job_threads = 4,
         .lease_seconds = 120, .tasks = tasks, .task_count = task_count};
     bare_workers *workers = NULL;
-    if (!drill && bare_workers_start(&background, &workers) != BARE_OK)
+    bare_status background_status=drill ? BARE_OK : bare_workers_start(&background,&workers);
+    int wait_error=0;
+    if (background_status!=BARE_OK) {
         fputs("Background work is unavailable.\n", stderr);
-    printf("listening %s://%s\n", options->tls_certificate ? "https" : "http", bare_server_address(server));
-    fflush(stdout);
-    int received;
-    int wait_error = sigwait(&signals, &received);
+    } else {
+        printf("listening %s://%s\n", options->tls_certificate ? "https" : "http", bare_server_address(server));
+        fflush(stdout);
+        int received;
+        wait_error=sigwait(&signals,&received);
+    }
     /* Running handlers finish their current unit; outbound calls have their own timeouts. */
     while (workers && bare_workers_stop(workers, 5000) == BARE_DEADLINE) {}
     do {
@@ -129,7 +133,7 @@ static bare_status serve(const bare_app *app, const bare_server_options *options
     } while (status == BARE_DEADLINE);
     live_stop(app->context); /* It publishes through the server until joined. */
     if (status == BARE_OK) status = bare_server_destroy(server);
-    return wait_error ? BARE_IO : status;
+    return background_status!=BARE_OK ? background_status : wait_error ? BARE_IO : status;
 }
 
 #ifdef APP_DATABASE

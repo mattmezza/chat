@@ -1,5 +1,5 @@
 #include "chat.h"
-#include "bare_mail.h"
+#include "bare_jobs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,14 +13,39 @@ static const char *env(const char *key)
 
 static bare_str bytes(const char *s) { return (bare_str){s,strlen(s)}; }
 
+static bare_curl_endpoint smtp_connection(void)
+{
+    return (bare_curl_endpoint){.endpoint=env("CHAT_SMTP_URL"),.username=env("CHAT_SMTP_USER"),
+        .password=env("CHAT_SMTP_PASSWORD"),.ca_file=env("CHAT_SMTP_CA_FILE"),.timeout_ms=3500};
+}
+
+bool smtp_mail_configured(void)
+{
+    const char *from=env("CHAT_MAIL_FROM");
+    const bare_curl_endpoint connection=smtp_connection();
+    bare_mail_driver driver;
+    return from && bare_mail_address(bytes(from)) && bare_curl_smtp(&connection,&driver)==BARE_OK;
+}
+
+bool smtp_mail_send(const char *recipient, const bare_mail_content *content)
+{
+    const char *from=env("CHAT_MAIL_FROM");
+    const bare_curl_endpoint connection=smtp_connection();
+    bare_mail_driver driver;
+    if (!from || bare_curl_smtp(&connection,&driver)!=BARE_OK) return false;
+    const bare_mail mail={.from=bytes(from),.to=bytes(recipient),.subject=content->subject,
+        .body=content->text,.html=content->html};
+    return bare_mail_send(&driver,NULL,&mail)==BARE_OK;
+}
+
+bool mail_job_active(sqlite3 *db, const bare_job *job)
+{
+    return number(db,"SELECT 1 FROM bare_jobs WHERE id=? AND attempts=? AND state='running' AND lease_until>unixepoch()",
+        "ii",(Id)job->id,(Id)job->attempt)!=0;
+}
+
 static bool digest_render_send(const app_state *app, Json *profile, Id count, const char *workspace)
 {
-    const char *from=env("CHAT_MAIL_FROM"), *to=str(profile,"email");
-    const bare_curl_endpoint connection={.endpoint=env("CHAT_SMTP_URL"),.username=env("CHAT_SMTP_USER"),
-        .password=env("CHAT_SMTP_PASSWORD"),.ca_file=env("CHAT_SMTP_CA_FILE"),.timeout_ms=3000};
-    bare_mail_driver driver;
-    if (!connection.endpoint || !from || !bare_mail_address(bytes(from)) ||
-        !bare_mail_address(bytes(to)) || bare_curl_smtp(&connection,&driver)!=BARE_OK) return false;
     char total[24], url[512];
     if (count>=101) snprintf(total,sizeof(total),"100+");
     else snprintf(total,sizeof(total),"%lld",count);
@@ -46,8 +71,7 @@ static bool digest_render_send(const app_state *app, Json *profile, Id count, co
     const bare_template_field fields[]={{.name="name",.value=bytes(*name?name:str(profile,"name"))},{.name="count",.value=bytes(total)},{.name="url",.value=bytes(url)}};
     bare_mail_content content={0};
     if (bare_mail_render(&template,fields,3,&content)!=BARE_OK) return false;
-    const bare_mail mail={.from=bytes(from),.to=bytes(to),.subject=content.subject,.body=content.text,.html=content.html};
-    bool sent=bare_mail_send(&driver,NULL,&mail)==BARE_OK;
+    bool sent=smtp_mail_send(str(profile,"email"),&content);
     bare_mail_content_destroy(&content);
     return sent;
 }
@@ -73,84 +97,89 @@ static Id digest_slot(const char *zone, Id now, int minute, char date[16], bool 
     return due>now ? due : now+60;
 }
 
-/* Claims commit first; each target then reads, sends and records its outcome in separate transactions. */
-static void dispatch_digest(const app_state *app, Id now)
+void queue_due_digests(const app_state *app, Id now)
 {
-    if (!env("CHAT_SMTP_URL") || !env("CHAT_MAIL_FROM")) return;
+    if (!smtp_mail_configured()) return;
     bare_tx *tx;
-    sqlite3 *db=db_begin(app,true,&tx);
+    sqlite3 *db=db_begin(app,false,&tx);
     if (!db) return;
-    Json *targets=rows(db,"SELECT workspace_id,user_id,failures FROM digest_due WHERE due<=? "
-        "ORDER BY due,workspace_id,user_id LIMIT 4","i",now);
-    for (size_t i=0;i<json_object_array_length(targets);i++) {
-        Json *row=json_object_array_get_idx(targets,i);
-        run_sql(db,"UPDATE digest_due SET due=? WHERE workspace_id=? AND user_id=?","iii",
-            now+120,val(row,"workspace_id"),val(row,"user_id"));
+    bool due=number(db,"SELECT 1 FROM digest_due WHERE mail_job_id IS NULL AND due<=? LIMIT 1","i",now)!=0;
+    db_end(tx,false);
+    if (!due || !(db=db_begin(app,true,&tx))) return;
+    Json *targets=rows(db,"SELECT workspace_id,user_id FROM digest_due WHERE mail_job_id IS NULL AND due<=? "
+        "ORDER BY due,workspace_id,user_id LIMIT 32","i",now);
+    const bare_job_input job={.kind=BARE_STR("digest_mail"),.payload=BARE_STR("{}"),
+        .locale=BARE_STR("en"),.available_at=now,.max_attempts=9};
+    bool queued=true;
+    for (size_t i=0;queued && i<json_object_array_length(targets);i++) {
+        Json *target=json_object_array_get_idx(targets,i);
+        queued=bare_job_enqueue(tx,&job)==BARE_OK &&
+            run_sql(db,"UPDATE digest_due SET mail_job_id=last_insert_rowid() WHERE workspace_id=? AND user_id=?",
+                "ii",val(target,"workspace_id"),val(target,"user_id"));
     }
-    if (!db_end(tx,true)) { json_object_put(targets); return; }
-    for (size_t i=0;i<json_object_array_length(targets);i++) {
-        Json *row=json_object_array_get_idx(targets,i);
-        Id user=val(row,"user_id"), scope=val(row,"workspace_id"), failures=val(row,"failures");
-        if (!(db=db_begin(app,false,&tx))) break;
-        Json *p=account_profile(db,user,scope);
-        Json *unread=activity_rows(db,user,scope,0,0,true,101);
-        Id count=0;
-        char workspace[11]="";
-        bool all=!strcmp(str(p,"notify"),"all");
-        for (size_t j=0;j<json_object_array_length(unread);j++) {
-            Json *activity=json_object_array_get_idx(unread,j);
-            if (!all && val(activity,"reason")<=1) continue;
-            if (!count) snprintf(workspace,sizeof(workspace),"%s",str(activity,"workspace_key"));
-            count++;
-        }
-        json_object_put(unread);
-        bool skip=!p || (item(p,"email_digest") && !flag(p,"email_digest")) || !strcmp(str(p,"notify"),"nothing");
-        const char *clock=str(p,"digest_time"), *zone=str(p,"digest_timezone");
-        int minute=strlen(clock)==5 ? 60*atoi(clock)+atoi(clock+3) : 540;
-        char today[16]="";
-        bool elapsed=false;
-        Id next=skip || !count ? 0 : digest_slot(zone,now,minute,today,&elapsed);
-        Id paused=val(p,"snoozed_until");
-        bool due=next && elapsed && paused<=now && !number(db,
-            "SELECT 1 FROM user_preferences WHERE workspace_id=? AND user_id=? AND digest_day=?","iis",scope,user,today);
-        db_end(tx,false);
-        bool sent=due && digest_render_send(app,p,count,workspace);
-        if (!(db=db_begin(app,true,&tx))) {
-            json_object_put(p);
-            break;
-        }
-        if (skip) {
-            run_sql(db,"DELETE FROM digest_due WHERE workspace_id=? AND user_id=? AND due=?","iii",scope,user,now+120);
-        } else if (!count) {
-            run_sql(db,"DELETE FROM digest_due WHERE workspace_id=?1 AND user_id=?2 AND due=?3 AND NOT EXISTS("
-                "SELECT 1 FROM activity a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id "
-                "WHERE c.workspace_id=?1 AND a.user_id=?2 AND a.read_at IS NULL AND (a.reason>1 OR ?4))",
-                "iiii",scope,user,now+120,(Id)all);
-            run_sql(db,"UPDATE digest_due SET due=? WHERE workspace_id=? AND user_id=? AND due=?","iiii",
-                now+3600,scope,user,now+120);
-        } else {
-            if (sent) {
-                run_sql(db,"INSERT INTO user_preferences(workspace_id,user_id,digest_day) VALUES(?,?,?) "
-                    "ON CONFLICT(workspace_id,user_id) DO UPDATE SET digest_day=excluded.digest_day","iis",scope,user,today);
-                failures=0;
-            } else if (due) {
-                ++failures;
-                Id delay=60LL << (failures>7 ? 7 : failures);
-                fprintf(stderr,"Super Simple Chat digest delivery failed for user %lld\n",user);
-                if (now+delay<next) next=now+delay;
-            } else if (paused>now && paused<next) {
-                next=paused;
-            }
-            run_sql(db,"UPDATE digest_due SET due=?,failures=? WHERE workspace_id=? AND user_id=? AND due=?",
-                "iiiii",next,failures,scope,user,now+120);
-        }
-        db_end(tx,true);
-        json_object_put(p);
-    }
+    db_end(tx,queued);
     json_object_put(targets);
 }
 
-static void dispatch_push(const app_state *app, Id now)
+bool digest_mail_deliver(const app_state *app, const bare_job *job)
+{
+    bare_tx *tx;
+    sqlite3 *db=db_begin(app,true,&tx);
+    if (!db) return false;
+    if (!mail_job_active(db,job)) return db_end(tx,false);
+    sqlite3_stmt *target=sql(db,"SELECT d.workspace_id,d.user_id,d.due,w.url_key,p.digest_day FROM digest_due d "
+        "JOIN workspaces w ON w.id=d.workspace_id LEFT JOIN user_preferences p "
+        "ON p.workspace_id=d.workspace_id AND p.user_id=d.user_id WHERE d.mail_job_id=?","i",(Id)job->id);
+    int found=target ? sqlite3_step(target) : SQLITE_ERROR;
+    if (found!=SQLITE_ROW) {
+        sqlite3_finalize(target);
+        db_end(tx,false);
+        return found==SQLITE_DONE;
+    }
+    Id scope=sqlite3_column_int64(target,0), user=sqlite3_column_int64(target,1), due=sqlite3_column_int64(target,2);
+    char workspace[11], last_day[16];
+    snprintf(workspace,sizeof(workspace),"%s",col(target,3));
+    snprintf(last_day,sizeof(last_day),"%s",col(target,4));
+    sqlite3_finalize(target);
+    Json *profile=account_profile(db,user,scope);
+    const char *notify=str(profile,"notify"), *recipient=str(profile,"email");
+    bool skip=strcmp(notify,"nothing")==0 || (item(profile,"email_digest") && !flag(profile,"email_digest")) ||
+        !account_email(recipient) || !bare_mail_address(bytes(recipient));
+    Id count=skip ? 0 : digest_activity_count(db,user,scope,strcmp(notify,"all")==0);
+    Id now=time(NULL), paused=val(profile,"snoozed_until");
+    const char *clock=str(profile,"digest_time");
+    int minute=strlen(clock)==5 ? 60*atoi(clock)+atoi(clock+3) : 540;
+    char today[16]="";
+    bool elapsed=false;
+    Id next=digest_slot(str(profile,"digest_timezone"),now,minute,today,&elapsed);
+    bool send=count>0 && elapsed && paused<=now && strcmp(today,last_day);
+    bool completed;
+    if (count<0 || !profile) {
+        completed=db_end(tx,false);
+    } else if (!count) {
+        completed=db_end(tx,run_sql(db,"DELETE FROM digest_due WHERE mail_job_id=?","i",(Id)job->id));
+    } else if (!send) {
+        if (paused>now && paused<next) next=paused;
+        completed=db_end(tx,run_sql(db,"UPDATE digest_due SET due=?,mail_job_id=NULL WHERE mail_job_id=?",
+            "ii",next,(Id)job->id));
+    } else {
+        /* Record acceptance in the same transaction that releases this digest.
+         * If Bare redelivers before its separate ack, there is no target left. */
+        db_end(tx,false);
+        completed=smtp_mail_configured() && digest_render_send(app,profile,count,workspace) &&
+            (db=db_begin(app,true,&tx)) && db_end(tx,mail_job_active(db,job) &&
+                run_sql(db,"INSERT INTO user_preferences(workspace_id,user_id,digest_day) "
+                    "SELECT workspace_id,user_id,? FROM digest_due WHERE mail_job_id=? "
+                    "ON CONFLICT(workspace_id,user_id) DO UPDATE SET digest_day=excluded.digest_day","si",today,(Id)job->id) &&
+                run_sql(db,"UPDATE digest_due SET due=CASE WHEN due=? THEN ? ELSE due END,failures=0,mail_job_id=NULL "
+                    "WHERE mail_job_id=?","iii",due,next,(Id)job->id));
+        if (!completed) fprintf(stderr,"Super Simple Chat digest delivery failed for job %lld\n",(Id)job->id);
+    }
+    json_object_put(profile);
+    return completed;
+}
+
+void dispatch_push(const app_state *app, Id now)
 {
     bare_tx *tx;
     sqlite3 *db=push_configured() ? db_begin(app,true,&tx) : NULL;
@@ -218,12 +247,4 @@ static void dispatch_push(const app_state *app, Id now)
         db_end(tx,true);
     }
     json_object_put(targets);
-}
-
-bool dispatch_notifications(const app_state *app)
-{
-    Id now=time(NULL);
-    dispatch_push(app,now);
-    dispatch_digest(app,now);
-    return true;
 }

@@ -4,6 +4,7 @@
 #include "bare_html.h"
 #include "bare_session.h"
 #include "bare_files.h"
+#include "bare_mail.h"
 #include <curl/curl.h>
 #include <json-c/json.h>
 #include <sqlite3.h>
@@ -77,8 +78,8 @@ bool signup_allowed(sqlite3 *, Id, const char *);
 bool signup_allowed_identity(sqlite3 *, Id, const char *, const char *);
 bool account_mail_ready(const app_state *);
 bool account_mail_enqueue(const app_state *, bare_request *, const char *, const char *);
-bool account_mail_deliver(const app_state *, const char *);
-bool invitation_mail_deliver(const app_state *, const char *);
+bool account_mail_deliver(const app_state *, const bare_job *);
+bool invitation_mail_deliver(const app_state *, const bare_job *);
 Json *read_json(bare_str);
 char *request_string(bare_request *, bare_str);
 const char *query(bare_request *, const char *);
@@ -131,7 +132,12 @@ bool delete_message(const Context *, Id message);
 bool push_keygen(void);
 bool push_configured(void);
 int push_send(const char *, const char *, const char *, const char *);
-bool dispatch_notifications(const app_state *);
+void dispatch_push(const app_state *, Id now);
+void queue_due_digests(const app_state *, Id now);
+bool digest_mail_deliver(const app_state *, const bare_job *);
+bool smtp_mail_configured(void);
+bool smtp_mail_send(const char *recipient, const bare_mail_content *);
+bool mail_job_active(sqlite3 *, const bare_job *);
 bare_response *push_settings(bare_request *);
 void chat_schedule(void *, const bare_worker_control *);
 extern const bare_job_handler chat_job_handlers[];
@@ -164,6 +170,7 @@ void profile_markup(Buffer *,const char *,const Context *,bool);
 bool markup_fence(const char *, const char *, size_t *);
 bool activity_message(sqlite3 *, Id, Id, bool);
 Id activity_count(sqlite3 *, Id);
+Id digest_activity_count(sqlite3 *, Id user, Id workspace, bool all);
 Id activity_latest(sqlite3 *, Id);
 Json *activity_unread_workspaces(sqlite3 *, Id);
 Json *activity_rows(sqlite3 *, Id, Id, Id, Id, bool, Id);

@@ -4,7 +4,7 @@ from email import policy
 from email.parser import BytesParser
 import os
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
 import socket
 import socketserver
 import sqlite3
@@ -34,8 +34,14 @@ class SMTPFixture(socketserver.StreamRequestHandler):
                     if row == b".\r\n":
                         break
                     content.extend(row[1:] if row.startswith(b"..") else row)
-                self.server.captured.put(bytes(content))
-                self.wfile.write(b"250 OK\r\n")
+                try:
+                    self.server.reject_next.get_nowait()
+                except Empty:
+                    self.server.captured.put(bytes(content))
+                    self.wfile.write(b"250 OK\r\n")
+                else:
+                    self.server.rejected.put(bytes(content))
+                    self.wfile.write(b"451 Temporary failure\r\n")
             elif command == b"QUIT":
                 self.wfile.write(b"221 bye\r\n")
                 return
@@ -46,6 +52,8 @@ class SMTPFixture(socketserver.StreamRequestHandler):
 class TLSFixture(socketserver.TCPServer):
     def __init__(self, certificate, key):
         self.captured = Queue()
+        self.rejected = Queue()
+        self.reject_next = Queue()
         self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.tls.load_cert_chain(certificate, key)
         super().__init__(("127.0.0.1", 0), SMTPFixture)
@@ -118,9 +126,11 @@ def run(temp):
                 else:
                     raise AssertionError("Digest worker did not defer delivery to the status expiry")
             assert smtp.captured.empty()
+            smtp.reject_next.put(True)
+            rejected = BytesParser(policy=policy.default).parsebytes(smtp.rejected.get(timeout=50))
             mail = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=50))
             assert time.time() >= until
-            assert mail["To"] == "member@example.test"
+            assert mail["To"] == rejected["To"] == "member@example.test"
             assert mail["Subject"] == "Your Super Simple Chat activity digest"
             assert mail.get_content_type() == "multipart/alternative"
             plain = mail.get_body(preferencelist=("plain",)).get_content()
@@ -128,7 +138,17 @@ def run(temp):
             activity = base+f"/app/{root['workspaces'][0]['url_key']}/activity"
             assert "Hi Tess" in plain and "Open Super Simple Chat" in plain and activity in plain
             assert f'href="{activity}"' in html and ">Open Super Simple Chat</a>" in html
-            print("Configured upload limit, Web Push registration and TLS multipart digest passed")
+            with sqlite3.connect(directory/"chat.db") as db:
+                # The earlier snooze check completes a job without delivery. The actual digest retries in place.
+                digest = "SELECT id,state,attempts FROM bare_jobs WHERE kind='digest_mail' ORDER BY id DESC LIMIT 1"
+                until_row(db, digest, lambda row: row and row[1:] == ("done", 2))
+                job_id = db.execute(digest).fetchone()[0]
+                db.execute("UPDATE bare_jobs SET state='running',lease_until=0 WHERE id=?", (job_id,))
+                db.commit()
+                until_row(db, digest, lambda row: row == (job_id, "done", 3))
+                assert db.execute("SELECT mail_job_id FROM digest_due WHERE user_id=?", (mid,)).fetchone() == (None,)
+            assert smtp.captured.empty()
+            print("Configured upload limit, Web Push registration, and durable TLS digest retries passed")
         finally:
             proc.terminate()
             proc.wait(timeout=10)
@@ -136,6 +156,16 @@ def run(temp):
             if errors:
                 print(errors)
             smtp.shutdown()
+
+
+def until_row(db, statement, predicate, timeout=10):
+    deadline = time.monotonic() + timeout
+    while True:
+        row = db.execute(statement).fetchone()
+        if predicate(row):
+            return row
+        assert time.monotonic() < deadline, row
+        time.sleep(.05)
 
 
 if __name__ == "__main__":

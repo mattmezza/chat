@@ -1,10 +1,10 @@
 #include "chat.h"
 #include "bare_jobs.h"
-#include "bare_mail.h"
 #include <openssl/crypto.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static bare_str bytes(const char *s) { return (bare_str){s, strlen(s)}; }
 
@@ -116,10 +116,9 @@ bool signup_allowed(sqlite3 *db, Id workspace, const char *email)
 
 bool account_mail_ready(const app_state *app)
 {
-    const char *from = getenv("CHAT_MAIL_FROM"), *smtp = getenv("CHAT_SMTP_URL");
     const char *origin = app->origin ? app->origin : "";
     size_t scheme = !strncmp(origin,"https://",8) ? 8 : !strncmp(origin,"http://",7) ? 7 : 0;
-    return smtp && *smtp && from && bare_mail_address(bytes(from)) && scheme && origin[scheme] &&
+    return smtp_mail_configured() && scheme && origin[scheme] &&
         !strpbrk(origin + scheme, "/?#@, \t\r\n") && strlen(origin) < 280;
 }
 
@@ -135,11 +134,6 @@ static const char *accent(const char *color)
 static bool send_account_mail(const app_state *app, const char *to, const char *workspace, const char *color,
                               const char *inviter, const char *kind, const char *token)
 {
-    if (!account_mail_ready(app) || !account_email(to) || !bare_mail_address(bytes(to))) return false;
-    const bare_curl_endpoint connection = {.endpoint=getenv("CHAT_SMTP_URL"),.username=getenv("CHAT_SMTP_USER"),
-        .password=getenv("CHAT_SMTP_PASSWORD"),.ca_file=getenv("CHAT_SMTP_CA_FILE"),.timeout_ms=3500};
-    bare_mail_driver driver;
-    if (bare_curl_smtp(&connection,&driver) != BARE_OK) return false;
     bool reset = !strcmp(kind,"reset"), invited = !strcmp(kind,"invite");
     char url[430];
     snprintf(url,sizeof(url),"%s/login?%s=%s", app->origin, !strcmp(kind,"join") ? "verify" : kind, token);
@@ -180,39 +174,44 @@ static bool send_account_mail(const app_state *app, const char *to, const char *
     };
     bare_mail_content content = {0};
     if (bare_mail_render(&template,fields,sizeof(fields)/sizeof(*fields),&content) != BARE_OK) return false;
-    const bare_mail mail = {.from=bytes(getenv("CHAT_MAIL_FROM")),.to=bytes(to),.subject=content.subject,
-        .body=content.text,.html=content.html};
-    bool sent = bare_mail_send(&driver,NULL,&mail) == BARE_OK;
+    bool sent = smtp_mail_send(to,&content);
     bare_mail_content_destroy(&content);
     return sent;
 }
 
-bool invitation_mail_deliver(const app_state *app, const char *id)
+bool invitation_mail_deliver(const app_state *app, const bare_job *job)
 {
+    const char *id=job->payload;
     bare_tx *tx;
     sqlite3 *db=db_begin(app,true,&tx);
     if (!db) return false;
-    Json *details=rows(db,"SELECT i.email,i.mail_inviter,w.name,w.color FROM invitations i "
+    if (!mail_job_active(db,job)) return db_end(tx,false);
+    Json *details=rows(db,"SELECT i.email,i.mail_inviter,w.name,w.color,i.role,i.channel_id FROM invitations i "
         "JOIN workspaces w ON w.id=i.workspace_id WHERE i.invite_id=? AND i.mail_status='queued' "
-        "AND i.accepted IS NULL AND i.expires>unixepoch() AND (i.role<>'guest' OR i.channel_id IS NOT NULL)","s",id);
+        "AND i.accepted IS NULL AND i.expires>unixepoch()","s",id);
     Json *row=json_object_array_get_idx(details,0);
-    bool delivered=!row, linked=false;
+    const char *recipient=str(row,"email");
     char token[65], digest[65];
-    if (row && random_hex(token,32)) {
+    bool delivered;
+    if (!row) {
+        delivered=sqlite3_errcode(db)==SQLITE_OK;
+        db_end(tx,false);
+    } else if ((!strcmp(str(row,"role"),"guest") && !val(row,"channel_id")) ||
+               !account_email(recipient) || !bare_mail_address(bytes(recipient))) {
+        delivered=db_end(tx,run_sql(db,"UPDATE invitations SET mail_status='failed' WHERE invite_id=?","s",id));
+    } else if (!account_mail_ready(app) || !random_hex(token,32)) {
+        delivered=db_end(tx,false);
+    } else {
         /* A relay retry can mint another delivery link. All links are invalidated
          * together when the invitation is accepted, replaced, revoked or expires. */
         sha(token,digest);
-        delivered=run_sql(db,"INSERT INTO invitation_mail_links(digest,invite_id) SELECT ?,invite_id FROM invitations "
-            "WHERE invite_id=? AND mail_status='queued' AND accepted IS NULL AND expires>unixepoch()","ss",digest,id);
-        linked=delivered && sqlite3_changes(db)>0;
-        delivered=db_end(tx,delivered);
-    } else db_end(tx,false);
-    /* The link commits before the mail goes out, and the status is recorded after it. */
-    if (delivered && linked)
-        delivered=send_account_mail(app,str(row,"email"),str(row,"name"),str(row,"color"),str(row,"mail_inviter"),"invite",token) &&
-            (db=db_begin(app,true,&tx)) &&
-            db_end(tx,run_sql(db,"UPDATE invitations SET mail_status='sent' WHERE invite_id=? AND mail_status='queued'","s",id));
+        delivered=db_end(tx,run_sql(db,"INSERT INTO invitation_mail_links(digest,invite_id) VALUES(?,?)","ss",digest,id)) &&
+            send_account_mail(app,recipient,str(row,"name"),str(row,"color"),str(row,"mail_inviter"),"invite",token) &&
+            (db=db_begin(app,true,&tx)) && db_end(tx,mail_job_active(db,job) &&
+                run_sql(db,"UPDATE invitations SET mail_status='sent' WHERE invite_id=? AND mail_status='queued'","s",id));
+    }
     OPENSSL_cleanse(token,sizeof(token));
+    if (!delivered && row) fprintf(stderr,"Invitation email delivery deferred for job %lld.\n",(Id)job->id);
     json_object_put(details);
     return delivered;
 }
@@ -243,7 +242,8 @@ bool account_mail_enqueue(const app_state *app, bare_request *r, const char *ema
         "VALUES(?,?,?,nullif(?,0),nullif(?,0))",
         fields,sizeof(fields)/sizeof(*fields),NULL);
     if (status == BARE_OK) {
-        const bare_job_input job = {.kind=BARE_STR("account_mail"),.payload=bytes(id),.locale=BARE_STR("en"),.max_attempts=3};
+        const bare_job_input job = {.kind=BARE_STR("account_mail"),.payload=bytes(id),.locale=BARE_STR("en"),
+            .available_at=time(NULL),.max_attempts=9};
         status = bare_job_enqueue(tx,&job);
     }
     if (status == BARE_OK) return request_commit(r);
@@ -251,11 +251,13 @@ bool account_mail_enqueue(const app_state *app, bare_request *r, const char *ema
     return false;
 }
 
-bool account_mail_deliver(const app_state *app, const char *id)
+bool account_mail_deliver(const app_state *app, const bare_job *job)
 {
+    const char *id=job->payload;
     bare_tx *tx;
     sqlite3 *db = db_begin(app,true,&tx);
     if (!db) return false;
+    if (!mail_job_active(db,job)) return db_end(tx,false);
     Json *request = rows(db,"SELECT r.kind,r.email,r.workspace_id,r.signup_link_id,w.name,w.color FROM account_mail_requests r "
         "LEFT JOIN workspaces w ON w.id=r.workspace_id LEFT JOIN signup_links l ON l.id=r.signup_link_id "
         "WHERE r.id=? AND r.created>=unixepoch()-900 AND (r.kind='reset' OR (l.workspace_id=r.workspace_id AND l.revoked=0))", "s",id);
@@ -264,26 +266,29 @@ bool account_mail_deliver(const app_state *app, const char *id)
     const char *kind = str(entry,"kind");
     Id workspace = val(entry,"workspace_id");
     bool reset = !strcmp(kind,"reset");
-    bool eligible = entry && account_mail_ready(app) &&
+    bool loaded = sqlite3_errcode(db)==SQLITE_OK;
+    bool eligible = loaded && entry &&
         (reset ? number(db,"SELECT id FROM users WHERE email=? AND password IS NOT NULL","s",email) :
                  signup_allowed(db,workspace,email));
-    bool ready=true;
     char token[65], digest[65];
-    if (ready && eligible) {
-        ready = random_hex(token,32);
-        if (ready) {
-            sha(token,digest);
-            ready = run_sql(db,"INSERT INTO account_tokens(token,kind,email,workspace_id,expires,signup_link_id) "
-                "VALUES(?,?,?,nullif(?,0),unixepoch()+?,nullif(?,0))","sssiii",digest,kind,email,workspace,
-                reset ? 1800LL : 3600LL,val(entry,"signup_link_id"));
-        }
+    bool ready;
+    if (!loaded || sqlite3_errcode(db)!=SQLITE_OK) {
+        ready=db_end(tx,false);
+    } else if (!eligible) {
+        ready=db_end(tx,run_sql(db,"DELETE FROM account_mail_requests WHERE id=?","s",id));
+    } else if (!account_mail_ready(app) || !random_hex(token,32)) {
+        ready=db_end(tx,false);
+    } else {
+        sha(token,digest);
+        ready=db_end(tx,run_sql(db,"INSERT INTO account_tokens(token,kind,email,workspace_id,expires,signup_link_id) "
+            "VALUES(?,?,?,nullif(?,0),unixepoch()+?,nullif(?,0))","sssiii",digest,kind,email,workspace,
+            reset ? 1800LL : 3600LL,val(entry,"signup_link_id"))) &&
+            send_account_mail(app,email,reset ? "Super Simple Chat" : str(entry,"name"),str(entry,"color"),"",kind,token) &&
+            (db=db_begin(app,true,&tx)) && db_end(tx,mail_job_active(db,job) &&
+                run_sql(db,"DELETE FROM account_mail_requests WHERE id=?","s",id));
     }
-    ready = db_end(tx,ready);
-    if (ready && eligible)
-        ready = send_account_mail(app,email,reset ? "Super Simple Chat" : str(entry,"name"),str(entry,"color"),"",kind,token);
-    if (ready) ready = (db = db_begin(app,true,&tx)) &&
-        db_end(tx,run_sql(db,"DELETE FROM account_mail_requests WHERE id=?","s",id));
-    else if (eligible) fprintf(stderr,"Account email delivery deferred. Check relay configuration.\n");
+    OPENSSL_cleanse(token,sizeof(token));
+    if (!ready && eligible) fprintf(stderr,"Account email delivery deferred for job %lld.\n",(Id)job->id);
     json_object_put(request);
     return ready;
 }

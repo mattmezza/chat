@@ -273,16 +273,18 @@ static bool deliver_scheduled(bare_tx *tx, Id id, Id generation)
     return success;
 }
 
-/* Recurring notification delivery is due every 20 s; the job threads run it. */
 void chat_schedule(void *context, const bare_worker_control *control)
 {
     (void)control;
     const app_state *app = context;
-    if (!getenv("CHAT_VAPID_KEY_FILE") && !getenv("CHAT_SMTP_URL")) return;
+    Id now=time(NULL);
+    queue_due_digests(app,now);
+    const char *vapid_key=getenv("CHAT_VAPID_KEY_FILE");
+    if (!vapid_key || !*vapid_key) return;
     const bare_schedule_spec periodic = {.name=BARE_STR("notification_delivery"),.every_seconds=20,
         .job={.kind=BARE_STR("notification_delivery"),.payload=BARE_STR("{}"),.locale=BARE_STR("en"),.max_attempts=4},
         .overlap=BARE_SCHEDULE_COALESCE};
-    bare_schedule_tick(app->db,&periodic,1,time(NULL),NULL);
+    bare_schedule_tick(app->db,&periodic,1,now,NULL);
 }
 
 static bare_status scheduled_message_job(void *context, const bare_job *job, const bare_worker_control *control)
@@ -303,21 +305,27 @@ static bare_status scheduled_message_job(void *context, const bare_job *job, con
 static bare_status notification_job(void *context, const bare_job *job, const bare_worker_control *control)
 {
     (void)job; (void)control;
-    return dispatch_notifications(context) ? BARE_OK : BARE_IO;
+    dispatch_push(context,time(NULL));
+    return BARE_OK;
 }
 static bare_status account_mail_job(void *context, const bare_job *job, const bare_worker_control *control)
 {
     (void)control;
-    return account_mail_deliver(context,job->payload) ? BARE_OK : BARE_IO;
+    return account_mail_deliver(context,job) ? BARE_OK : BARE_IO;
 }
 static bare_status invitation_mail_job(void *context, const bare_job *job, const bare_worker_control *control)
 {
     (void)control;
-    return invitation_mail_deliver(context,job->payload) ? BARE_OK : BARE_IO;
+    return invitation_mail_deliver(context,job) ? BARE_OK : BARE_IO;
+}
+static bare_status digest_mail_job(void *context, const bare_job *job, const bare_worker_control *control)
+{
+    (void)control;
+    return digest_mail_deliver(context,job) ? BARE_OK : BARE_IO;
 }
 const bare_job_handler chat_job_handlers[] = {
     {"scheduled_message", scheduled_message_job}, {"notification_delivery", notification_job},
-    {"account_mail", account_mail_job}, {"invitation_mail", invitation_mail_job},
+    {"account_mail", account_mail_job}, {"invitation_mail", invitation_mail_job}, {"digest_mail", digest_mail_job},
     {BARE_WEBHOOK_DELIVERY_JOB, webhook_job},
 };
 const size_t chat_job_handler_count = sizeof(chat_job_handlers)/sizeof(*chat_job_handlers);

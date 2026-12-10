@@ -383,6 +383,18 @@ Id activity_count(sqlite3 *db, Id user)
     return count;
 }
 
+Id digest_activity_count(sqlite3 *db, Id user, Id workspace, bool all)
+{
+    Buffer statement={0};
+    buf(&statement,"SELECT count(*) FROM (SELECT 1 %s AND c.workspace_id=?2 AND a.read_at IS NULL "
+        "AND (?3 OR a.reason>1) LIMIT 101)",activity_join);
+    sqlite3_stmt *s=statement.failed ? NULL : sql(db,statement.data,"iii",user,workspace,(Id)all);
+    Id count=s && sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_int64(s,0) : -1;
+    sqlite3_finalize(s);
+    clear(&statement);
+    return count;
+}
+
 Id activity_latest(sqlite3 *db, Id user)
 {
     Buffer b={0};

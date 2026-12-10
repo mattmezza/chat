@@ -1,4 +1,5 @@
 """Exercise the workspace signup, invitations, and password reset with a TLS mail relay."""
+from contextlib import contextmanager
 from email import policy
 from email.parser import BytesParser
 from hashlib import sha256
@@ -13,15 +14,31 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from http_flows import Client, app
-from notification_delivery import TLSFixture
+from notification_delivery import TLSFixture, until_row
 
 
 def signup_links(client, workspace):
-    return client.call(f"/w/{workspace}/insights/settings?data=1&tab=people")["signup_links"]
+    return client.call(f"/w/{workspace}/insights/settings?data=1&tab=signup")["signup_links"]
 
 
 def link_key(link):
     return link["url"].split("?join=")[1]
+
+
+@contextmanager
+def running(env):
+    proc = subprocess.Popen([app,"start"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    try:
+        while line := proc.stdout.readline():
+            if b"listening" in line:
+                break
+        else:
+            raise RuntimeError(proc.stderr.read().decode())
+        yield
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+        print(proc.stderr.read().decode(),end="")
 
 
 def exercise(directory):
@@ -42,13 +59,7 @@ def exercise(directory):
                    CHAT_SSO_ISSUER="https://accounts.google.com", CHAT_SSO_KEY="fixture-broker-key-with-adequate-length")
         for opt in ("CHAT_DEMO", "CHAT_OPEN_SIGNUP", "SSC_DEMO", "SSC_OPEN_SIGNUP"):
             env.pop(opt,None)
-        proc = subprocess.Popen([app,"start"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-        try:
-            while line := proc.stdout.readline():
-                if b"listening" in line:
-                    break
-            else:
-                raise RuntimeError(proc.stderr.read().decode())
+        with running(env):
             owner, member, visitor = Client(base), Client(base), Client(base)
             assert b"Create account" in visitor.call("/login")
             owner.register("owner@example.test","Owner")
@@ -67,8 +78,11 @@ def exercise(directory):
             key = link_key(signup_links(owner,ws)[0])
             denied = {"email":"intruder@sub.example.test","join":key}
             assert b"Send confirmation link" in visitor.call(f"/login?join={key}")
+            smtp.reject_next.put(True)
             assert visitor.call("/authenticate/request-join",denied) == visitor.call(
                 "/authenticate/request-join",{"email":"new@example.test","join":key})
+            rejected = BytesParser(policy=policy.default).parsebytes(smtp.rejected.get(timeout=10))
+            assert rejected["To"] == "new@example.test"
             message = take_mail(smtp,"new@example.test","Confirm your email for My workspace")
             verify = re.search(r"/login\?verify=([a-f0-9]{64})",message)[1]
             assert b"Create account" in member.call(f"/login?verify={verify}")
@@ -90,8 +104,11 @@ def exercise(directory):
             visitor.call("/authenticate/register",{"name":"Obsolete","email":"approved@other.test",
                 "password":"chat-test-pwd","verify":obsolete},code=422)
 
+            smtp.reject_next.put(True)
             invite = owner.settings(ws,"invite",{"email":"old@other.test","role":"member","send_mail":True})
             assert invite["mail_status"] == "queued"
+            rejected = BytesParser(policy=policy.default).parsebytes(smtp.rejected.get(timeout=10))
+            assert rejected["To"] == "old@other.test"
             message = take_mail(smtp,"old@other.test","Owner invited you to My workspace")
             mailed = "/login?invite=" + re.search(r"/login\?invite=([a-f0-9]{64})",message)[1]
             assert mailed != invite["url"]
@@ -162,11 +179,55 @@ def exercise(directory):
             public_community(owner,member,base,ws,smtp,denied_google)
             assert smtp.captured.empty()
             print("Workspace signup rules, public verification, MIME invitations, trusted Google claims and password reset passed")
-        finally:
-            proc.terminate()
-            proc.wait(timeout=10)
-            print(proc.stderr.read().decode(),end="")
-            smtp.shutdown()
+        mail_recovery(env, smtp, owner, ws, base)
+        smtp.shutdown()
+
+
+def mail_recovery(env, smtp, owner, workspace, base):
+    jobs = "SELECT id,kind,state,attempts,max_attempts FROM bare_jobs WHERE id IN "
+    job_for = "SELECT id FROM bare_jobs WHERE payload=? AND kind=?"
+    with running(dict(env, SSC_RESTORE_DRILL="1")), sqlite3.connect(env["BARE_DB"]) as db:
+        # Enqueue through HTTP while workers are stopped, then restart with the relay unconfigured.
+        for email in ("retry@other.test", "failed@other.test"):
+            assert owner.settings(workspace,"invite",{"email":email,"role":"member","send_mail":True})["mail_status"] == "queued"
+        Client(base).call("/authenticate/request-reset", {"email":"owner@example.test"})
+        request_id, = db.execute("SELECT id FROM account_mail_requests WHERE email='owner@example.test'").fetchone()
+        retry_id, failed_id = [db.execute("SELECT invite_id FROM invitations WHERE email=?", (email,)).fetchone()[0]
+                               for email in ("retry@other.test", "failed@other.test")]
+        account_job, = db.execute(job_for, (request_id, "account_mail")).fetchone()
+        retry_job, = db.execute(job_for, (retry_id, "invitation_mail")).fetchone()
+        failed_job, = db.execute(job_for, (failed_id, "invitation_mail")).fetchone()
+        db.execute("UPDATE bare_jobs SET max_attempts=1 WHERE id=?", (failed_job,))
+        tracked = jobs + f"({account_job},{retry_job}) ORDER BY kind"
+        assert [row[2:] for row in db.execute(tracked)] == [("pending", 0, 9), ("pending", 0, 13)]
+        assert smtp.captured.empty()
+
+    offline = {key: value for key, value in env.items() if key not in ("CHAT_SMTP_URL", "SSC_SMTP_URL")}
+    with running(offline), sqlite3.connect(env["BARE_DB"]) as db:
+        for job in (account_job, retry_job):
+            until_row(db, jobs + f"({job})", lambda row: row and row[2] == "pending" and row[3] >= 1)
+        until_row(db, jobs + f"({failed_job})", lambda row: row and row[2:] == ("failed", 1, 1))
+        assert db.execute("SELECT mail_status FROM invitations WHERE invite_id=?", (failed_id,)).fetchone() == ("failed",)
+        assert db.execute("SELECT 1 FROM account_mail_requests WHERE id=?", (request_id,)).fetchone() == (1,)
+        assert smtp.captured.empty()
+
+    with running(env), sqlite3.connect(env["BARE_DB"]) as db:
+        visitor = Client(base)
+        notices = {"owner@example.test": (r"/login\?reset=[a-f0-9]{64}", b"Set a new password"),
+                   "retry@other.test": (r"/login\?invite=[a-f0-9]{64}", b"retry@other.test")}
+        for _ in range(len(notices)):
+            message = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=25))
+            pattern, expected = notices.pop(str(message["To"]))
+            url = re.search(pattern, message.get_body(preferencelist=("plain",)).get_content())[0]
+            assert expected in visitor.call(url)
+        assert not notices
+        for job in (account_job, retry_job):
+            _, _, _, attempts, _ = until_row(db, jobs + f"({job})", lambda row: row and row[2] == "done")
+            db.execute("UPDATE bare_jobs SET state='running',lease_until=0 WHERE id=?", (job,))
+            db.commit()
+            until_row(db, jobs + f"({job})", lambda row: row and row[2:4] == ("done", attempts + 1))
+        assert smtp.captured.empty()
+        print("Invitation and password-reset jobs survive restart, missing SMTP configuration, and lease recovery")
 
 
 def take_mail(smtp, address, subject):
@@ -193,6 +254,8 @@ def public_community(owner, member, base, private_ws, smtp, broker):
     secondary = signup_links(owner,community)[1]
     assert secondary["id"] == secondary_id and secondary["name"] == "Conference"
     assert link_key(secondary) != key
+    assert owner.call(endpoint+"/insights/settings?data=1&tab=people")["signup_links"] == [primary, secondary]
+    assert "signup_links" not in owner.call(endpoint+"/insights/settings?data=1&tab=members")
     owner.settings(private_ws,"signup-link-revoke",{"id":secondary_id},code=422)
     owner.settings(community,"inactive-members",{"days":30})
     assert b"Save inactivity period" in owner.call(endpoint+"/insights/settings?fragment=1&tab=data")
@@ -219,6 +282,7 @@ def public_community(owner, member, base, private_ws, smtp, broker):
     newcomer.settings(community,"signup-link-create",{"name":"Unauthorized"},code=403)
     newcomer.settings(community,"signup-link-regenerate",{"id":secondary_id},code=403)
     newcomer.call(endpoint+"/insights/settings?data=1&tab=people",code=403)
+    newcomer.call(endpoint+"/insights/settings?data=1&tab=signup",code=403)
 
     google = Client(base)
     gmail = "publicvisitor@gmail.com"

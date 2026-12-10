@@ -92,7 +92,9 @@ static bool prune_digest_jobs(sqlite3 *db)
 {
     return run_sql(db,"DELETE FROM digest_due WHERE NOT EXISTS (SELECT 1 FROM activity a "
         "JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id "
-        "WHERE a.user_id=digest_due.user_id AND c.workspace_id=digest_due.workspace_id AND a.read_at IS NULL)","");
+        "WHERE a.user_id=digest_due.user_id AND c.workspace_id=digest_due.workspace_id AND a.read_at IS NULL)","") &&
+        run_sql(db,"DELETE FROM bare_jobs WHERE kind='digest_mail' AND state IN ('pending','running') "
+            "AND NOT EXISTS(SELECT 1 FROM digest_due WHERE mail_job_id=bare_jobs.id)","");
 }
 
 static bool scope_snapshot(sqlite3 *db, Id workspace)
