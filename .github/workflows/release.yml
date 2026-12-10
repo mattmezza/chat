@@ -51,7 +51,7 @@ jobs:
       - name: Test onboarding and account email from the release executable
         if: matrix.arch == 'amd64'
         run: CHAT_TEST_APP=artifacts/supersimplechat-linux-amd64 python3 tests/onboarding.py
-      - name: Test calls with the released Videocalls server
+      - name: Test the PWA and calls with the release executable
         if: matrix.arch == 'amd64'
         run: |
           set -euo pipefail
@@ -62,8 +62,9 @@ jobs:
           chmod +x artifacts/videocalls
           npm ci
           npx playwright install --with-deps chromium
-          CHAT_TEST_APP=artifacts/supersimplechat-linux-amd64 SSC_TEST_VIDEOCALLS=artifacts/videocalls \
-            SSC_TEST_CALLS_ONLY=1 npm run test:browser
+          export CHAT_TEST_APP=artifacts/supersimplechat-linux-amd64 SSC_TEST_VIDEOCALLS=artifacts/videocalls
+          npm run test:browser
+          SSC_TEST_CALLS_ONLY=1 npm run test:browser
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: supersimplechat-${{ matrix.arch }}
