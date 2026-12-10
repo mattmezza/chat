@@ -231,16 +231,16 @@ bare_response *channel_resources(bare_request *r)
     if (!channel_joined(c.db,c.channel,c.actor->id) ||
         !number(c.db,"SELECT 1 FROM channels WHERE id=? AND archived IS NULL","i",c.channel) ||
         (!regular && (write || strcmp(view,"pins")))) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,404,"Channel resources unavailable.");
     }
     if (write) {
         Json *p=read_json(bare_request_body(r));
         bool saved=save_bookmark(&c,p) &&
             run_sql(c.db,"UPDATE channels SET revision=revision+1 WHERE id=?","i",c.channel) &&
-            run_sql(c.db,"COMMIT","");
+            context_commit(&c);
         json_object_put(p);
-        chat_close(c.db);
+        context_close(&c);
         return saved?ok(r):problem(r,422,"Check the bookmark title, web address, or location.");
     }
 #ifdef APP_HTML
@@ -249,15 +249,15 @@ bare_response *channel_resources(bare_request *r)
     else if (!strcmp(view,"edit")) {
         Id id=integer(query(r,"id"));
         if (id && !number(c.db,"SELECT 1 FROM channel_bookmarks WHERE channel_id=? AND id=?","ii",c.channel,id)) {
-            chat_close(c.db);
+            context_close(&c);
             return problem(r,404,"Bookmark unavailable.");
         }
         bookmark_fields(&b,&c,id);
     } else view_channel_resources(&b,&c);
-    chat_close(c.db);
+    context_close(&c);
     return html(r,&b,200);
 #else
-    chat_close(c.db);
+    context_close(&c);
     return problem(r,404,"Channel resources unavailable.");
 #endif
 }
@@ -270,7 +270,7 @@ bare_response *files_overview(bare_request *r)
     const char *needle=query(r,"q"), *filter=query(r,"filter");
     Id before=integer(query(r,"before"));
     if (strlen(needle)>160 || before<0 || (*filter && strcmp(filter,"all") && strcmp(filter,"mine"))) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,422,"Check the file search fields.");
     }
     Json *files=rows(c.db,"SELECT f.id,f.public_id,f.name,f.size,f.mime,m.id message,m.thread_id,m.created,c.id channel,c.kind,c.name slug,"
@@ -281,7 +281,7 @@ bare_response *files_overview(bare_request *r)
         "WHERE c.workspace_id=?2 AND f.id<?3 AND (?4='' OR instr(lower(f.name),lower(?4))>0) AND "
         "CASE ?6 WHEN 'all' THEN 1 WHEN 'mine' THEN f.user_id=?1 ELSE f.user_id IS NOT ?1 END ORDER BY f.id DESC LIMIT 41",
         "iiisis",c.actor->id,c.workspace,before?before:9223372036854775807LL,needle,(Id)prefers_display_names(&c),filter);
-    chat_close(c.db);
+    context_close(&c);
     Buffer b={0};
     buf(&b,"<section class=\"wide-page files-page\">");
     view_page(&b,"Files",NULL);

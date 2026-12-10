@@ -280,7 +280,7 @@ bare_response *push_settings(bare_request *r)
     bool write=bare_request_method(r)==BARE_POST;
     if (!context_open(&c,r,write)) return problem(r,403,"Please sign in.");
     if (!write) {
-        chat_close(c.db);
+        context_close(&c);
         unsigned char point[65];
         char text[90]="";
         pthread_mutex_lock(&vapid_lock);
@@ -309,8 +309,8 @@ bare_response *push_settings(bare_request *r)
                 "failures=0,next_attempt=0","isss",user,endpoint,p256dh,auth);
         EVP_PKEY_free(peer);
     }
-    saved=saved && run_sql(c.db,"COMMIT","");
+    saved=saved && context_commit(&c);
     json_object_put(p);
-    chat_close(c.db);
+    context_close(&c);
     return saved ? ok(r) : problem(r,422,"This device’s push subscription could not be saved.");
 }

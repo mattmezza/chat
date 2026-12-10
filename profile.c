@@ -308,10 +308,10 @@ bare_response *account_write(bare_request *r)
             "WHERE a.user_id=?1 AND a.read_at IS NULL AND (?2=0 OR c.workspace_id=?2) "
             "ON CONFLICT(workspace_id,user_id) DO UPDATE SET due=excluded.due,failures=0","ii",me,
             !strcmp(tab,"detect-zone") ? 0 : c.workspace);
-    success = success && run_sql(c.db,"COMMIT","");
+    success = success && context_commit(&c);
     Json *out = success ? account_profile(c.db,me,c.workspace) : NULL;
     json_object_put(p);
-    chat_close(c.db);
+    context_close(&c);
 #ifdef APP_HTML
     bare_response *view = success ? preference_write_view(r) : NULL;
     if (view) {
@@ -342,10 +342,11 @@ bare_response *avatar_upload(bare_request *r)
     const char *mime = upload_image_type(r);
     if (!mime) return problem(r,422,"Choose a PNG, JPEG or WebP image.");
     Context c;
-    if (!context_open(&c,r,false)) return problem(r,403,"Please sign in.");
+    if (!context_open(&c,r,true)) return problem(r,403,"Please sign in.");
     char key[65];
-    bool staged = storage_stage(c.db,app->storage,key);
-    chat_close(c.db);
+    /* The cleanup entry commits before the upload, so an abandoned object is still collected. */
+    bool staged = storage_stage(c.db,app->storage,key) && context_commit(&c);
+    context_close(&c);
     if (!staged || !storage_publish(r,NULL,key) || !context_open(&c,r,true))
         return problem(r,503,"Avatar storage is temporarily unavailable.");
     bool saved = c.workspace ?
@@ -355,8 +356,8 @@ bare_response *avatar_upload(bare_request *r)
         run_sql(c.db, "UPDATE users SET avatar_key=?,avatar_storage=?,avatar_mime=?,"
             "avatar_bytes=?,avatar_version=max(avatar_version+1,unixepoch()) WHERE id=?",
             "sisii",key,(Id)app->storage,mime,(Id)size,c.actor->id);
-    saved = saved && run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
-    chat_close(c.db);
+    saved = saved && run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && context_commit(&c);
+    context_close(&c);
 #ifdef APP_HTML
     bare_response *view = saved ? preference_write_view(r) : NULL;
     if (view) return view;
@@ -386,9 +387,9 @@ bare_response *avatar_read(bare_request *r)
         size=(size_t)sqlite3_column_int64(s,3);
     }
     sqlite3_finalize(s);
-    chat_close(c.db);
+    context_close(&c);
     if (!*key) return problem(r,404,"Avatar unavailable.");
-    int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL);
+    int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL,0);
     if (fd<0) return problem(r,503,"Avatar storage temporarily unavailable.");
     const bare_file_options options={.content_type=mime};
     return bare_file_reply(r,fd,&options);
@@ -503,12 +504,12 @@ static bare_response *render_preferences(bare_request *r, const char *tab)
         number(c.db,"SELECT w.id FROM workspaces w JOIN members m ON m.workspace_id=w.id WHERE w.url_key=? AND m.user_id=?",
             "si",key,c.actor->id) : preference_workspace(&c);
     if (*key && !workspace) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,403,"This page requires permission.");
     }
     Json *p=account_profile(c.db,c.actor->id,workspace);
     Json *work=rows(c.db,"SELECT name,url_key FROM workspaces WHERE id=?","i",workspace);
-    chat_close(c.db);
+    context_close(&c);
     char base[40] = "", path[64] = "";
     if (workspace) {
         snprintf(base,sizeof(base),"/w/%lld",workspace);

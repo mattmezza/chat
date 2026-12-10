@@ -5,98 +5,59 @@
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <ctype.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-static sqlite3 *open_db(const app_state *app)
+/* Remains only for live.c, which keeps one raw connection on its worker thread until it moves onto app->db. */
+sqlite3 *chat_db(const app_state *app)
 {
     sqlite3 *db = NULL;
-    int rc = sqlite3_open_v2(app->database_path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL);
-    if (rc != SQLITE_OK) {
+    if (sqlite3_open_v2(app->database_path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK ||
+        sqlite3_exec(db, "PRAGMA foreign_keys=ON", NULL, NULL, NULL) != SQLITE_OK) {
         sqlite3_close(db);
         return NULL;
     }
     sqlite3_busy_timeout(db, 4500);
-    if (sqlite3_exec(db, app->s3_only ? "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY"
-                                      : "PRAGMA foreign_keys=ON", NULL, NULL, NULL) != SQLITE_OK) {
-        sqlite3_close(db);
-        return NULL;
-    }
     return db;
 }
 
-/* Each thread keeps one connection to the app's database: opening one parses the schema and starts with a
- * cold page cache, which cost about 3 ms per request. A nested open while it is in use gets a fresh connection.
- * One-off databases (workspace snapshot copies have no bare_db) always close, folding their WAL into the file. */
-typedef struct {
-    sqlite3 *db;
-    char *path;
-    bool busy;
-} CachedDb;
-static pthread_key_t cached_db;
-static pthread_once_t cached_db_once = PTHREAD_ONCE_INIT;
+void chat_close(sqlite3 *db) { sqlite3_close_v2(db); }
 
-static void cached_db_free(void *value)
+/* The request's transaction on app->db, shared by the guard and the handler, as a raw handle for the helpers below.
+ * A write after a read moves to a write on the same connection, so an earlier handle stays valid. NULL when the
+ * pool or write admission stays busy. Uncommitted work is rolled back by request_close, or at the end of dispatch
+ * when the response is an error. */
+sqlite3 *request_db(bare_request *r, bool write)
 {
-    CachedDb *cached = value;
-    if (cached->db) sqlite3_close_v2(cached->db);
-    free(cached->path);
-    free(cached);
+    const app_state *app = bare_request_app_context(r);
+    bare_tx *tx;
+    return bare_request_tx(r, app->db, write, &tx) == BARE_OK ? bare_tx_sqlite(tx) : NULL;
 }
 
-static void cached_db_init(void)
-{
-    if (pthread_key_create(&cached_db, cached_db_free)) abort();
-}
+/* Commits now, for callers that act on the outcome or run side effects after it. Earlier handles are invalid. */
+bool request_commit(bare_request *r) { return bare_request_tx_finish(r, true) == BARE_OK; }
 
-sqlite3 *chat_db(const app_state *app)
+/* Ends the handler's use of the database like closing a connection: what it did not commit is rolled back. */
+void request_close(bare_request *r) { bare_request_tx_finish(r, false); }
+
+/* A transaction on app->db outside a request: workers, jobs and commands. End it with db_end. */
+sqlite3 *db_begin(const app_state *app, bool write, bare_tx **tx)
 {
-    pthread_once(&cached_db_once, cached_db_init);
-    CachedDb *cached = pthread_getspecific(cached_db);
-    if (cached && cached->db && !cached->busy && !strcmp(cached->path, app->database_path)) {
-        cached->busy = true;
-        return cached->db;
-    }
-    sqlite3 *db = open_db(app);
-    if (db && app->db && !cached && (cached = calloc(1, sizeof(*cached)))) {
-        cached->path = strdup(app->database_path);
-        if (!cached->path || pthread_setspecific(cached_db, cached)) {
-            free(cached->path);
-            free(cached);
-            cached = NULL;
-        }
-    }
-    if (db && cached && !cached->db && !strcmp(cached->path, app->database_path)) {
-        cached->db = db;
-        cached->busy = true;
-    }
+    if ((write ? bare_tx_begin_write : bare_tx_begin_read)(app->db, NULL, tx) != BARE_OK) return NULL;
+    sqlite3 *db = bare_tx_sqlite(*tx);
+    if (!db) bare_tx_rollback(*tx);
     return db;
 }
 
-/* Release a connection from chat_db. The thread's cached one is kept only as a fresh connection would be:
- * no open transaction and no live statements, so it never pins a WAL snapshot between requests. */
-void chat_close(sqlite3 *db)
+/* Commits when commit is set, otherwise rolls back. Returns whether a commit succeeded. */
+bool db_end(bare_tx *tx, bool commit)
 {
-    if (!db) return;
-    CachedDb *cached = pthread_getspecific(cached_db);
-    if (cached && cached->db == db) {
-        /* FTS5 keeps its own prepared statements here, reset between uses. Only a statement still
-         * stepping means the caller isn't done: let it finish on a connection that closes after it. */
-        bool stepping = false;
-        for (sqlite3_stmt *stmt = NULL; !stepping && (stmt = sqlite3_next_stmt(db, stmt));) stepping = sqlite3_stmt_busy(stmt);
-        if (!stepping) {
-            if (!sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
-            cached->busy = false;
-            return;
-        }
-        cached->db = NULL;
-        cached->busy = false;
-    }
-    sqlite3_close_v2(db);
+    if (commit) return bare_tx_commit(tx) == BARE_OK;
+    bare_tx_rollback(tx);
+    return false;
 }
 
 static sqlite3_stmt *prepare(sqlite3 *db, const char *statement, const char *types, va_list args)
@@ -554,14 +515,12 @@ static bool context_check(Context *c)
 bool context_open(Context *c, bare_request *r, bool write)
 {
     *c = (Context){.req = r, .actor = bare_request_actor(r)};
-    if (!c->actor || !(c->db = chat_db(bare_request_app_context(r))))
+    if (!c->actor || !(c->db = request_db(r, write)))
         return false;
     bare_str workspace_id = bare_request_param(r, "workspace"), channel_id = bare_request_param(r, "channel");
     c->workspace = integer(request_string(r, workspace_id));
     c->channel = integer(request_string(r, channel_id));
-    if ((workspace_id.data && !c->workspace) || (channel_id.data && !c->channel) ||
-        (write && !run_sql(c->db, "BEGIN IMMEDIATE", "")) || !context_check(c)) {
-        chat_close(c->db);
+    if ((workspace_id.data && !c->workspace) || (channel_id.data && !c->channel) || !context_check(c)) {
         c->db = NULL;
         return false;
     }
@@ -571,7 +530,21 @@ bool context_open(Context *c, bare_request *r, bool write)
 /* Upgrade a read context opened earlier: access may have changed since, so check it again under the lock. */
 bool context_write(Context *c)
 {
-    return run_sql(c->db, "BEGIN IMMEDIATE", "") && context_check(c);
+    return (c->db = request_db(c->req, true)) && context_check(c);
+}
+
+/* Commits the context's work now. c->db then reads a fresh snapshot, so code after the commit keeps working. */
+bool context_commit(Context *c)
+{
+    bool committed = request_commit(c->req);
+    c->db = request_db(c->req, false);
+    return committed;
+}
+
+void context_close(Context *c)
+{
+    request_close(c->req);
+    c->db = NULL;
 }
 
 Id preference_workspace(const Context *c)
@@ -591,28 +564,30 @@ void audit(sqlite3 *db, Id ws, Id actor, const char *event, const char *detail)
     run_sql(db, "INSERT INTO audit(workspace_id,actor,action,detail) VALUES(?,nullif(?,0),?,?)", "iiss", ws,
             actor, event, detail);
 }
-/* Runs outside any transaction: each chunk is its own short write, since FTS delete triggers fire per row. */
-void retention(sqlite3 *db, Id ws)
+/* Each chunk is its own short write, since FTS delete triggers fire per row. Call it outside any transaction. */
+void retention(const app_state *app, Id ws)
 {
+    bare_tx *tx;
+    sqlite3 *db = db_begin(app, false, &tx);
     Id days = number(db, "SELECT retention FROM workspaces WHERE id=?", "i", ws), total = 0, deleted = 1000;
+    if (db) db_end(tx, false);
     if (days <= 0)
         return;
     Id cutoff = (Id)time(NULL) - days * 86400;
-    while (deleted == 1000 && run_sql(db, "BEGIN IMMEDIATE", "")) {
+    while (deleted == 1000 && (db = db_begin(app, true, &tx))) {
         deleted = run_sql(db, "DELETE FROM messages WHERE id IN(SELECT m.id FROM channels c JOIN messages m "
                               "ON m.channel_id=c.id WHERE c.workspace_id=? AND m.created<? LIMIT 1000)",
                           "ii", ws, cutoff) ? sqlite3_changes(db) : -1;
-        if (deleted < 0 || !run_sql(db, "COMMIT", "")) {
-            run_sql(db, "ROLLBACK", "");
+        if (!db_end(tx, deleted >= 0))
             break;
-        }
         total += deleted;
     }
-    if (!total)
+    if (!total || !(db = db_begin(app, true, &tx)))
         return;
     char detail[80];
     snprintf(detail, sizeof(detail), "%lld expired messages", total);
     audit(db, ws, 0, "retention.applied", detail);
+    db_end(tx, true);
 }
 
 #include <errno.h>

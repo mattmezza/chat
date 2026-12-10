@@ -264,12 +264,13 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
     status=workspace_db_check(state,setting("CHAT_WORKSPACE_KEY",NULL));
     if (status!=BARE_OK) return status;
     if (state->s3_only) {
-        sqlite3 *db=chat_db(state);
+        bare_tx *tx;
+        sqlite3 *db=db_begin(state,false,&tx);
         Id migrated=number(db,"SELECT NOT (EXISTS(SELECT 1 FROM files WHERE storage<>2) OR "
             "EXISTS(SELECT 1 FROM users WHERE avatar_key<>'' AND avatar_storage<>2) OR "
             "EXISTS(SELECT 1 FROM workspace_profiles WHERE avatar_key<>'' AND avatar_storage<>2) OR "
             "EXISTS(SELECT 1 FROM workspaces WHERE icon_key<>'' AND icon_storage<>2))","");
-        chat_close(db);
+        if (db) db_end(tx,false);
         if (!migrated) {
             fputs("Migrate existing media to S3 before enabling SSC_S3_ONLY.\n",stderr);
             return BARE_CONFLICT;

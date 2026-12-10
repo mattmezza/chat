@@ -424,7 +424,7 @@ bare_response *activity_feed(bare_request *r)
     Id total=fragment && !cursor ? activity_count(c.db,c.actor->id) : 0;
     Json *list=activity_rows(c.db,c.actor->id,0,cursor,0,unread,41);
     Json *me=fragment && !cursor ? account_profile(c.db,c.actor->id,preference_workspace(&c)) : NULL;
-    chat_close(c.db);
+    context_close(&c);
     if (!fragment) return reply(r,list,200);
     Buffer b={0};
     size_t count=json_object_array_length(list);
@@ -491,9 +491,9 @@ bare_response *activity_write(bare_request *r)
     Json *p=read_json(bare_request_body(r));
     Id id=val(p,"id");
     bool saved=run_sql(c.db,"UPDATE activity SET read_at=unixepoch() WHERE user_id=?1 AND read_at IS NULL AND (?2=0 OR id=?2)",
-        "ii",c.actor->id,id) && run_sql(c.db,"COMMIT","");
+        "ii",c.actor->id,id) && context_commit(&c);
     json_object_put(p);
-    chat_close(c.db);
+    context_close(&c);
     return saved ? ok(r) : problem(r,503,"Activity could not be updated.");
 }
 
@@ -503,7 +503,7 @@ bare_response *mention_picker(bare_request *r)
     if (!context_open(&c,r,false)) return problem(r,404,"Mention suggestions unavailable.");
     const char *q=query(r,"q");
     if (strlen(q)>80) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,422,"Mention search is too long.");
     }
     const bool guest=!strcmp(c.role,"guest");
@@ -533,7 +533,7 @@ bare_response *mention_picker(bare_request *r)
     Json *groups=!conversation ? json_object_new_array() : rows(c.db,"SELECT id,name FROM user_groups WHERE workspace_id=? "
         "AND (?2='' OR instr(lower(name),lower(?2))=1) ORDER BY name LIMIT 5","is",c.workspace,q);
     bool prefer=prefers_display_names(&c);
-    chat_close(c.db);
+    context_close(&c);
     Buffer b={0};
     if (conversation && !strncasecmp("all",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@all\"><b>@all</b><span>Everyone in this conversation</span></button>");
     if (conversation && !strncasecmp("here",q,strlen(q))) buf(&b,"<button type=\"button\" data-mention=\"@here\"><b>@here</b><span>People online in this conversation</span></button>");
@@ -621,7 +621,7 @@ bare_response *contact_profile(bare_request *r)
         "iiiis",c.workspace,id,(Id)guest,c.actor->id,subject);
     Json *person=view_row(list,0);
     if (!person) {
-        chat_close(c.db);
+        context_close(&c);
         json_object_put(list);
         return problem(r,404,"Profile unavailable.");
     }
@@ -677,7 +677,7 @@ bare_response *contact_profile(bare_request *r)
         buf(&b,"<section class=\"profile-detail-card\"><h2>Details</h2><dl>");
         profile_details(&b,person);
         buf(&b,"</dl></section></div></div>");
-        chat_close(c.db);
+        context_close(&c);
         json_object_put(list);
         return html(r,&b,200);
     }
@@ -718,7 +718,7 @@ bare_response *contact_profile(bare_request *r)
     buf(&b,"</a>");
     profile_actions(&b,self,direct,id);
     buf(&b,"</footer></section>");
-    chat_close(c.db);
+    context_close(&c);
     json_object_put(list);
     return html(r,&b,200);
 }

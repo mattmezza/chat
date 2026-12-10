@@ -43,11 +43,9 @@ bare_response *webhook(bare_request *r)
     if (hook_message_input_bind(r, &input) != BARE_OK)
         return problem(r, 422, "Supply a text message.");
     const char *body = request_string(r, input.text), *nonce = request_string(r, input.nonce);
-    sqlite3 *db = chat_db(bare_request_app_context(r));
-    if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
-        chat_close(db);
+    sqlite3 *db = request_db(r, true);
+    if (!db)
         return problem(r, 503, "Integration temporarily unavailable.");
-    }
     sqlite3_stmt *s = sql(db,
                           "SELECT workspace_id,channel_id,name,id FROM integrations WHERE kind='inbound' AND "
                           "token=? AND enabled=1 AND EXISTS(SELECT 1 FROM channels WHERE id=channel_id AND archived IS NULL)",
@@ -73,8 +71,8 @@ bare_response *webhook(bare_request *r)
                               nonce, id);
     }
     if (success)
-        success = run_sql(db, "COMMIT", "");
-    chat_close(db);
+        success = request_commit(r);
+    request_close(r);
     if (!success)
         return problem(r, valid ? 500 : 401,
                        valid ? "The message could not be posted." : "Integration token is inactive.");
@@ -139,9 +137,12 @@ bool slack_request(const char *endpoint,const char *secret,const char *body,bool
     return send_hook(endpoint,secret,body,0,true,form?response:NULL);
 }
 
-static void deliver(sqlite3 *db)
+/* Claims commit before the endpoints are called, and each outcome is its own short write. */
+static void deliver(const app_state *app)
 {
-    if (!run_sql(db, "BEGIN IMMEDIATE", ""))
+    bare_tx *tx;
+    sqlite3 *db = db_begin(app, true, &tx);
+    if (!db)
         return;
     Json *pending =
         rows(db,
@@ -152,16 +153,18 @@ static void deliver(sqlite3 *db)
     for (size_t i = 0; i < json_object_array_length(pending); i++)
         run_sql(db, "UPDATE deliveries SET next=unixepoch()+90 WHERE id=?", "i",
                 val(json_object_array_get_idx(pending, i), "id"));
-    bool claimed = run_sql(db, "COMMIT", "");
+    bool claimed = db_end(tx, true);
     for (size_t i = 0; claimed && i < json_object_array_length(pending); i++) {
         Json *d = json_object_array_get_idx(pending, i);
         Id id = val(d, "id"), tries = val(d, "tries") + 1;
         bool sent = send_hook(str(d,"endpoint"),str(d,"token"),str(d,"payload"),id,!strcmp(str(d,"protocol"),"slack"),NULL);
-        run_sql(db, "UPDATE deliveries SET tries=?,status=?,next=unixepoch()+? WHERE id=?", "isii", tries,
+        if (!(db = db_begin(app, true, &tx)))
+            break;
+        db_end(tx, run_sql(db, "UPDATE deliveries SET tries=?,status=?,next=unixepoch()+? WHERE id=?", "isii", tries,
                 sent         ? "delivered"
                 : tries >= 8 ? "failed"
                              : "pending",
-                (Id)15 << tries, id);
+                (Id)15 << tries, id));
     }
     json_object_put(pending);
 }
@@ -170,30 +173,28 @@ static void deliver(sqlite3 *db)
 void chat_deliveries(void *app, const bare_worker_control *control)
 {
     (void)control;
-    sqlite3 *db = chat_db(app);
-    if (db) deliver(db);
-    chat_close(db);
+    deliver(app);
 }
 
 void chat_storage_gc(void *app, const bare_worker_control *control)
 {
     (void)control;
-    sqlite3 *db = chat_db(app);
-    if (db) storage_collect(app, db);
-    chat_close(db);
+    storage_collect(app);
 }
 
 void chat_cleanup(void *app, const bare_worker_control *control)
 {
     (void)control;
-    sqlite3 *db = chat_db(app);
+    bare_tx *tx;
+    sqlite3 *db = db_begin(app, false, &tx);
     if (!db) return;
-    /* Retention commits its own batches, so it runs before the cleanup transaction. */
     Json *workspaces = rows(db, "SELECT id FROM workspaces WHERE retention>0", "");
+    db_end(tx, false);
+    /* Retention commits its own batches, so it runs before the cleanup transaction. */
     for (size_t i = 0; i < json_object_array_length(workspaces); i++)
-        retention(db, val(json_object_array_get_idx(workspaces, i), "id"));
+        retention(app, val(json_object_array_get_idx(workspaces, i), "id"));
     json_object_put(workspaces);
-    if (run_sql(db, "BEGIN IMMEDIATE", "")) {
+    if ((db = db_begin(app, true, &tx))) {
         run_sql(db, "UPDATE users SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
             "WHERE status_until<=unixepoch()", "");
         run_sql(db, "UPDATE workspace_profiles SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
@@ -213,7 +214,6 @@ void chat_cleanup(void *app, const bare_worker_control *control)
             "AND NOT EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=link_cards.id)","i",gc))
             run_sql(db,"DELETE FROM link_gc WHERE link_id<=?","i",gc);
         run_sql(db, "DELETE FROM signals WHERE created<unixepoch()-180", "");
-        run_sql(db, "COMMIT", "");
+        db_end(tx, true);
     }
-    chat_close(db);
 }

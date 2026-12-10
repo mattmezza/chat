@@ -207,10 +207,33 @@ static Id slack_channel(Context *c, Json *channels, Json *users, const char *fol
  * import skips stored messages (ON CONFLICT) and only adds what is missing. */
 static bool import_batch(Context *c)
 {
-    return run_sql(c->db, "COMMIT", "") && context_write(c) && admin(c);
+    return context_commit(c) && context_write(c) && admin(c);
 }
 
-static bool slack_messages(Context *c, Id channel, Json *messages, Json *users, Id *imported)
+/* Replies wait for the final pass. Batches commit in between and may land on another pooled connection, so they
+ * are kept here rather than in a temporary table. */
+typedef struct {
+    struct { Id message, channel; char parent[33]; } *rows;
+    size_t count, cap;
+} Threads;
+
+static bool thread_add(Threads *t, Id message, Id channel, const char *parent)
+{
+    if (t->count == t->cap) {
+        size_t cap = t->cap ? t->cap * 2 : 256;
+        void *grown = realloc(t->rows, cap * sizeof(*t->rows));
+        if (!grown)
+            return false;
+        t->rows = grown;
+        t->cap = cap;
+    }
+    t->rows[t->count].message = message;
+    t->rows[t->count].channel = channel;
+    snprintf(t->rows[t->count++].parent, sizeof(t->rows->parent), "%s", parent);
+    return true;
+}
+
+static bool slack_messages(Context *c, Id channel, Json *messages, Json *users, Id *imported, Threads *threads)
 {
     for (size_t i = 0; i < json_object_array_length(messages); i++) {
         Json *m = json_object_array_get_idx(messages, i);
@@ -244,14 +267,14 @@ static bool slack_messages(Context *c, Id channel, Json *messages, Json *users, 
             Id stored = *thread && strcmp(thread, timestamp)
                 ? number(c->db, "SELECT id FROM messages WHERE channel_id=? AND slack_ts=? AND thread_id IS NULL",
                          "is", channel, timestamp) : 0;
-            if (stored && !run_sql(c->db, "INSERT INTO slack_threads VALUES(?,?,?)", "iis", stored, channel, thread))
+            if (stored && !thread_add(threads, stored, channel, thread))
                 return false;
             continue;
         }
         ++*imported;
         Id message = sqlite3_last_insert_rowid(c->db);
         if (*thread && strcmp(thread, timestamp) &&
-            !run_sql(c->db, "INSERT INTO slack_threads VALUES(?,?,?)", "iis", message, channel, thread))
+            !thread_add(threads, message, channel, thread))
             return false;
         Json *reactions = item(m, "reactions");
         for (size_t k = 0; k < array_len(reactions) && k < 100; k++) {
@@ -313,18 +336,17 @@ bare_response *archive_import(bare_request *r)
     if (!context_open(&c, r, false))
         return problem(r, 403, "A workspace admin is required.");
     if (!admin(&c)) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r, 403, "A workspace admin is required.");
     }
     ImportReader upload={.request=r,.size=bare_upload_size(r)};
     if (!upload.size || upload.size>upload_limit(bare_request_app_context(r))) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r, 422, "Choose a Slack export ZIP within the server upload limit.");
     }
     Json *users = json_object_new_object(), *channels = json_object_new_object();
-    bool success =
-        run_sql(c.db, "DROP TABLE IF EXISTS temp.slack_threads", "") && /* connections are reused per thread */
-        run_sql(c.db, "CREATE TEMP TABLE slack_threads(message INTEGER,channel INTEGER,parent TEXT)", "");
+    bool success = true;
+    Threads threads = {0};
     Id imported = 0, taken = 0;
     Json *skipped = json_object_new_object();
     for (int pass = 0; pass < 2 && success; pass++) {
@@ -394,12 +416,12 @@ bare_response *archive_import(bare_request *r)
                     Id channel = context_write(&c) && admin(&c) ? slack_channel(&c, channels, users, name) : 0;
                     if (channel > 0) {
                         taken++;
-                        success = slack_messages(&c, channel, value, users, &imported);
+                        success = slack_messages(&c, channel, value, users, &imported, &threads);
                     } else if (channel < 0)
                         add_int(skipped, name, 1);
                     else
                         success = false;
-                    success = success && run_sql(c.db, "COMMIT", "");
+                    success = success && context_commit(&c);
                 }
             }
             json_object_put(value);
@@ -414,6 +436,11 @@ bare_response *archive_import(bare_request *r)
     if (success && (taken || skipped_count)) {
         /* Until this pass replies show as plain messages; never turn one that got replies meanwhile into a reply. */
         success = context_write(&c) && admin(&c) &&
+                  run_sql(c.db, "CREATE TEMP TABLE slack_threads(message INTEGER,channel INTEGER,parent TEXT)", "");
+        for (size_t i = 0; success && i < threads.count; i++)
+            success = run_sql(c.db, "INSERT INTO slack_threads VALUES(?,?,?)", "iis", threads.rows[i].message,
+                              threads.rows[i].channel, threads.rows[i].parent);
+        success = success &&
                   run_sql(c.db,
                           "UPDATE messages SET thread_id=(SELECT p.id FROM slack_threads t JOIN messages p "
                           "ON p.channel_id=t.channel AND p.slack_ts=t.parent WHERE t.message=messages.id AND "
@@ -422,15 +449,17 @@ bare_response *archive_import(bare_request *r)
                           "nested.message=p.id) LIMIT 1) "
                           "WHERE id IN(SELECT message FROM slack_threads) AND "
                           "NOT EXISTS(SELECT 1 FROM messages child WHERE child.thread_id=messages.id)",
-                          "");
+                          "") &&
+                  run_sql(c.db, "DROP TABLE slack_threads", "");
         char detail[96];
         snprintf(detail, sizeof(detail), "%lld messages imported from Slack", imported);
         if (success)
             audit(c.db, c.workspace, c.actor->id, "slack.imported", detail);
-        success = success && run_sql(c.db, "COMMIT", "");
+        success = success && context_commit(&c);
     } else
         success = false;
-    chat_close(c.db);
+    free(threads.rows);
+    context_close(&c);
     if (!success)
         return problem(r, 422, "The ZIP could not be imported. Use a Slack JSON export with channel folders.");
     Json *out = json_object_new_object();
@@ -510,7 +539,7 @@ bare_response *archive_export(bare_request *r)
     if (!context_open(&c, r, false))
         return problem(r, 403, "Workspace access is required.");
     if (!admin(&c) && (!c.channel || !channel_manage(&c))) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r, 403, "A workspace admin or channel manager is required.");
     }
     Id w = c.workspace, user = c.actor->id;
@@ -518,7 +547,8 @@ bare_response *archive_export(bare_request *r)
     int fd = temporary_file(app);
     ExportWriter output={.fd=fd};
     struct archive *zip = archive_write_new();
-    bool success = fd >= 0 && zip && run_sql(c.db, "BEGIN", "") &&
+    /* The request's read transaction gives the whole export one snapshot. */
+    bool success = fd >= 0 && zip &&
                    archive_write_set_format_zip(zip) == ARCHIVE_OK &&
                    (app->s3_only ? archive_write_open(zip,&output,NULL,export_write,NULL) :
                                    archive_write_open_fd(zip,fd)) == ARCHIVE_OK;
@@ -577,17 +607,18 @@ bare_response *archive_export(bare_request *r)
                                     "WHERE m.channel_id=? ORDER BY m.id",
                                     "i", id));
         sqlite3_stmt *files = success ? sql(c.db,
-                                            "SELECT f.id,f.data,f.size,f.object_key,f.storage FROM files f JOIN messages m ON "
+                                            "SELECT f.id,NULL,f.size,f.object_key,f.storage FROM files f JOIN messages m ON "
                                             "m.id=f.message_id WHERE m.channel_id=? ORDER BY f.id",
                                             "i", id)
                                       : NULL;
         int step = SQLITE_DONE;
         while (files && (step = sqlite3_step(files)) == SQLITE_ROW) {
-            snprintf(path, sizeof(path), "attachments/%lld", sqlite3_column_int64(files, 0));
+            Id file = sqlite3_column_int64(files, 0);
+            snprintf(path, sizeof(path), "attachments/%lld", file);
             size_t size = (size_t)sqlite3_column_int64(files, 2);
             int attachment = bare_request_cancelled(r) ? -1 :
                 storage_read(bare_request_app_context(r), r, col(files, 3), sqlite3_column_int64(files, 4),
-                             size, sqlite3_column_blob(files, 1));
+                             size, c.db, file);
             success = attachment >= 0 && zip_file(zip, path, size, attachment);
             if (attachment >= 0)
                 close(attachment);
@@ -612,10 +643,11 @@ bare_response *archive_export(bare_request *r)
             success = false;
         archive_write_free(zip);
     }
-    run_sql(c.db, "ROLLBACK", "");
-    if (success)
+    if (success && context_write(&c)) {
         audit(c.db, w, user, "workspace.exported", c.channel ? "Channel export" : "Workspace export");
-    chat_close(c.db);
+        context_commit(&c);
+    }
+    context_close(&c);
     if (!success) {
         if (fd >= 0)
             close(fd);

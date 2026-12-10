@@ -48,12 +48,12 @@ bare_response *scheduled_write(bare_request *r)
     Json *p = read_json(bare_request_body(r));
     Id edited=val(p,"id"), generation=val(p,"generation");
     if (!channel) {
-        sqlite3 *db = chat_db(app);
+        sqlite3 *db = request_db(r, true);
         bool removed = db && run_sql(db,
             "DELETE FROM scheduled_messages WHERE id=?1 AND user_id=?2 AND state<>'sent' AND (?4=0 OR generation=?4) "
             "AND channel_id IN (SELECT id FROM channels WHERE workspace_id=?3)",
-            "iiii", edited, actor->id, workspace,generation) && sqlite3_changes(db);
-        chat_close(db);
+            "iiii", edited, actor->id, workspace,generation) && sqlite3_changes(db) && request_commit(r);
+        request_close(r);
         json_object_put(p);
         return removed ? ok(r) : problem(r, 404, "Scheduled message unavailable.");
     }
@@ -69,7 +69,7 @@ bare_response *scheduled_write(bare_request *r)
         bare_i64(val(p, "thread")), bare_i64(val(p, "quote")), bare_i64(due), bare_text(bytes(nonce)),
         bare_i64(workspace)};
     bare_tx *tx = NULL;
-    bare_status status = bare_tx_begin_write(app->db, r, &tx);
+    bare_status status = bare_request_tx(r, app->db, true, &tx);
     int64_t changed = 0;
     if (status==BARE_OK && edited) {
         const bare_value update[]={bare_text(bytes(body)),bare_i64(due),bare_i64(edited),bare_i64(generation),
@@ -98,9 +98,9 @@ bare_response *scheduled_write(bare_request *r)
         status = bare_job_enqueue(tx, &job);
     }
     if (status == BARE_OK && id)
-        status = bare_tx_commit(tx);
-    else if (tx)
-        bare_tx_rollback(tx);
+        status = bare_request_tx_finish(r, true);
+    else
+        request_close(r);
     json_object_put(p);
     if (status != BARE_OK || !id)
         return problem(r,status==BARE_BUSY ? 503 : edited ? 409 : 422,
@@ -169,7 +169,7 @@ bare_response *scheduled_list(bare_request *r)
     clear(&statement);
 #ifdef APP_HTML
     if (!fragment) {
-        chat_close(c.db);
+        context_close(&c);
         return reply(r, list, 200);
     }
     Buffer b = {0};
@@ -182,10 +182,10 @@ bare_response *scheduled_list(bare_request *r)
         buf(&b, "<p class=\"feature-empty\">No messages are scheduled.</p>");
     buf(&b, c.channel ? "</div>" : "</div></div>");
     json_object_put(list);
-    chat_close(c.db);
+    context_close(&c);
     return html(r, &b, 200);
 #else
-    chat_close(c.db);
+    context_close(&c);
     return reply(r,list,200);
 #endif
 }
@@ -201,7 +201,7 @@ bare_response *scheduled_edit_fields(bare_request *r)
     Json *row=view_row(list,0);
     Id scope=0;
     bool allowed=row && channel_access(c.db,val(row,"channel_id"),c.actor->id,&scope,NULL) && scope==c.workspace;
-    chat_close(c.db);
+    context_close(&c);
     if (!allowed) {
         json_object_put(list);
         return problem(r,404,"Scheduled message unavailable.");
@@ -260,15 +260,13 @@ static bare_status scheduled_message_job(void *context, const bare_job *job, con
     const app_state *app = context;
     char *tail;
     Id id=strtoll(job->payload,&tail,10), generation=*tail==':' ? integer(tail+1) : 1;
-    sqlite3 *db = chat_db(app);
-    bool completed = db && run_sql(db, "BEGIN IMMEDIATE", "") &&
-        deliver_scheduled(db,id,generation) && run_sql(db, "COMMIT", "");
-    if (db && !completed && !sqlite3_get_autocommit(db)) run_sql(db, "ROLLBACK", "");
+    bare_tx *tx;
+    sqlite3 *db = db_begin(app, true, &tx);
+    bool completed = db && db_end(tx, deliver_scheduled(db,id,generation));
     /* The last of the job's 8 attempts stops showing the message as pending. */
-    if (db && !completed && job->attempt>=8)
-        run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND generation=? AND state='pending'",
-            "ii",id,generation);
-    chat_close(db);
+    if (!completed && job->attempt>=8 && (db = db_begin(app, true, &tx)))
+        db_end(tx, run_sql(db,"UPDATE scheduled_messages SET state='failed' WHERE id=? AND generation=? AND state='pending'",
+            "ii",id,generation));
     return completed ? BARE_OK : BARE_IO;
 }
 static bare_status notification_job(void *context, const bare_job *job, const bare_worker_control *control)

@@ -46,7 +46,8 @@ static bool snapshot_schema_supported(sqlite3 *db)
 
 bare_status workspace_db_check(app_state *app, const char *expected_key)
 {
-    sqlite3 *db=chat_db(app);
+    bare_tx *tx;
+    sqlite3 *db=db_begin(app,false,&tx);
     if (!db) return BARE_IO;
     sqlite3_stmt *s=sql(db,"SELECT w.url_key,(SELECT count(*) FROM workspaces) FROM workspace_placement p "
                           "LEFT JOIN workspaces w ON w.id=p.workspace_id","");
@@ -55,7 +56,7 @@ bare_status workspace_db_check(app_state *app, const char *expected_key)
     bool valid=rc==SQLITE_DONE ? !expected_key : rc==SQLITE_ROW && sqlite3_column_int(s,1)==1 &&
         key_valid(col(s,0)) && (!expected_key || !strcmp(col(s,0),expected_key));
     sqlite3_finalize(s);
-    chat_close(db);
+    db_end(tx,false);
     if (!valid) fputs("Workspace placement does not match this database or CHAT_WORKSPACE_KEY.\n",stderr);
     return valid ? BARE_OK : BARE_CONFLICT;
 }
@@ -175,6 +176,19 @@ static bool validate_snapshot(sqlite3 *db)
     return valid;
 }
 
+/* The snapshot is a private copy made by bare_db_backup and deleted afterwards, with no bare_db. Pruning it needs
+ * what bare's pool denies on purpose: transaction control, secure_delete, integrity checks and VACUUM. */
+static sqlite3 *open_copy(const char *path)
+{
+    sqlite3 *db=NULL;
+    if (sqlite3_open_v2(path,&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_NOMUTEX,NULL)!=SQLITE_OK ||
+        sqlite3_exec(db,"PRAGMA foreign_keys=ON",NULL,NULL,NULL)!=SQLITE_OK) {
+        sqlite3_close(db);
+        return NULL;
+    }
+    return db;
+}
+
 bare_status workspace_db_snapshot(const app_state *source, const char *key, const char *destination, bool remainder)
 {
     if (!key_valid(key) || !*destination) {
@@ -196,8 +210,7 @@ bare_status workspace_db_snapshot(const app_state *source, const char *key, cons
     char *file=sqlite3_mprintf("%s/chat.db",folder);
     bare_status result=file ? bare_db_backup(source->db,file) : BARE_INTERNAL;
     if (result==BARE_OK) {
-        app_state copy={.database_path=file};
-        sqlite3 *db=chat_db(&copy);
+        sqlite3 *db=open_copy(file);
         Id workspace=db ? number(db,"SELECT id FROM workspaces WHERE url_key=?","s",key) : 0;
         if (!db) result=BARE_IO;
         else if (!workspace) {
@@ -212,7 +225,7 @@ bare_status workspace_db_snapshot(const app_state *source, const char *key, cons
             fputs("Workspace snapshot failed its extraction or validation checks.\n",stderr);
             result=BARE_IO;
         }
-        chat_close(db);
+        sqlite3_close_v2(db);
         if (result==BARE_OK && link(file,destination)) result=errno==EEXIST ? BARE_CONFLICT : BARE_IO;
     }
     if (file) unlink(file);
@@ -224,7 +237,8 @@ bare_status workspace_db_snapshot(const app_state *source, const char *key, cons
 
 bare_status workspace_db_objects(const app_state *app)
 {
-    sqlite3 *db=chat_db(app);
+    bare_tx *tx;
+    sqlite3 *db=db_begin(app,false,&tx);
     if (!db) return BARE_IO;
     sqlite3_stmt *s=sql(db,"SELECT storage,object_key,size FROM files WHERE storage IN (1,2) "
         "UNION SELECT avatar_storage,avatar_key,avatar_bytes FROM users WHERE avatar_key<>'' AND avatar_storage IN (1,2) "
@@ -242,6 +256,6 @@ bare_status workspace_db_objects(const app_state *app)
         }
     }
     sqlite3_finalize(s);
-    chat_close(db);
+    db_end(tx,false);
     return rc==SQLITE_DONE && !fflush(stdout) ? BARE_OK : BARE_IO;
 }
