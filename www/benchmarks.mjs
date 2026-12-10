@@ -1,6 +1,5 @@
 import { escape, link, repo } from "./site.mjs";
 
-const benchmarkVersion = "v0.9.0";
 const number = new Intl.NumberFormat("en-US");
 const decimal = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const milliseconds = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -10,6 +9,10 @@ export const benchmarkTitle = "Performance benchmarks";
 export const benchmarkSummary = "See measured memory, page latency, and the effect of dedicated workspace databases on Super Simple Chat.";
 
 export function benchmarks(http, writes) {
+  const benchmarkVersion = http.release;
+  if (!/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(benchmarkVersion) || writes.release !== benchmarkVersion) {
+    throw new Error("Use benchmark reports from the same tagged release.");
+  }
   const { fixture, memory_after_workload_kib: after, latencies } = http;
   const peakRam = decimal.format(after.VmHWM / 1024);
   const setupRam = decimal.format(http.memory_kib.after_owner_setup.VmRSS / 1024);
@@ -19,11 +22,11 @@ export function benchmarks(http, writes) {
     ["Peak during the run", after.VmHWM / 1024],
   ];
   const endpoints = [
-    ["Channel timeline", "timeline"],
+    ["Channel timeline", "timeline_json"],
     ["Full-text message search", "message_search"],
-    ["People directory", "people_fragment"],
-    ["Group roster", "group_members_fragment"],
-    ["Group member search", "group_members_search_fragment"],
+    ["People directory", "people_first_page"],
+    ["Group roster", "group_members"],
+    ["People search", "people_search"],
     ["Workspace state", "workspace_state"],
   ];
   const writeRuns = [
@@ -61,7 +64,7 @@ export function benchmarks(http, writes) {
   <div class="metrics wrap benchmark-metrics">
     <div><strong>${setupRam} <small>MiB</small></strong><span>RAM after owner setup</span></div>
     <div><strong>${peakRam} <small>MiB</small></strong><span>Peak RAM in the run</span></div>
-    <div><strong>${Math.round(latencies.timeline.p95_ms)} <small>ms</small></strong><span>Channel timeline p95</span></div>
+    <div><strong>${Math.round(latencies.timeline_json.p95_ms)} <small>ms</small></strong><span>Channel timeline p95</span></div>
   </div>
   <div class="wrap benchmark-content">
     <section class="bench-section">
@@ -70,11 +73,11 @@ export function benchmarks(http, writes) {
       ${chart("Response times in milliseconds", endpointRows, ["Median (p50)", "95th percentile (p95)"], "ms", 50, milliseconds)}</div>
     </section>
     <section class="bench-section">
-      <div class="section-intro"><h2>When another workspace gets busy</h2><p>Under concurrent writes, quiet-workspace send p95 fell from <strong>${sharedP95} ms</strong> on the shared database to <strong>${dedicatedP95} ms</strong> with a dedicated database and process.</p></div>
+      <div class="section-intro"><h2>When another workspace gets busy</h2><p>With writers active in both workspaces, the quiet workspace’s send time at p95 was <strong>${sharedP95} ms</strong> on the shared database and <strong>${dedicatedP95} ms</strong> with its own database and process.</p></div>
       ${chart("Quiet workspace send response in milliseconds", writeRows, ["Median (p50)", "95th percentile (p95)"], "ms", 25, milliseconds)}
     </section>
     <section class="bench-section methodology" id="methodology">
-      <div><h2>How we measured it</h2><p>The server and clients ran on a Linux x86-64 machine with an Intel Core Ultra 5 235U. Disk speed, message history, and concurrent writes affect how these figures translate to a deployment.</p><p>${scope}</p><p>${writeScope}</p><p>${link("Run the benchmarks yourself", "/docs/operations/#benchmark", "text-link")}</p></div>
+      <div><h2>How we measured it</h2><p>The server and clients ran on a Linux x86-64 machine with an Intel Core Ultra 5 235U. The release executable served loopback requests with its database on tmpfs. RAM figures measure the chat process. Allow separately for the operating system, filesystem cache, proxy, and optional call service.</p><p>${scope}</p><p>${writeScope}</p><p>${link("Run the benchmarks yourself", "/docs/operations/#benchmark", "text-link")}</p></div>
       <div id="benchmark-data"><h3>Raw results</h3><div class="data-links">${link("Workspace benchmark JSON", "/benchmarks/workspace.json", "button outline")}${link("Write benchmark JSON", "/benchmarks/writes.json", "button outline")}${link("Benchmark scripts on GitHub", `${repo}/tree/${benchmarkVersion}/tests`, "text-link", "corner")}</div></div>
     </section>
   </div>`;

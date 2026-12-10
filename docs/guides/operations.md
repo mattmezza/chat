@@ -25,9 +25,10 @@ supersimplechat version --json
 
 The [benchmark page](/benchmarks/) shows measured memory, page latency, and the effect of giving a busy workspace its own database and process. Each chart uses the published results from the synthetic runs. Download the [workspace data](/benchmarks/workspace.json) and [write contention data](/benchmarks/writes.json) for the full measurements.
 
-Run the fixtures from a [source checkout](https://github.com/mattmezza/supersimple.chat) after building the executable.
+To reproduce a published measurement, check out its release tag and set `CHAT_TEST_APP` to the downloaded Linux executable. The fixtures create a temporary database. Set `TMPDIR` to a tmpfs directory to match the published storage setup. Without `CHAT_TEST_APP`, the scripts use the local `build/app` executable. [Source and releases](https://github.com/mattmezza/supersimple.chat/releases)
 
 ```sh
+export CHAT_TEST_APP=/absolute/path/to/supersimplechat-linux-amd64
 python3 tests/benchmark.py
 uv run --no-project --with websockets python tests/write_benchmark.py
 ```

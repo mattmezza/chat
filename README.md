@@ -351,21 +351,21 @@ Bare serves the Svelte PWA from the chat executable. The browser reads private, 
 
 New messages appear in the conversation while they send. If a send fails, retry it from the message using the same delivery ID. Messages composed while offline stay in the local outbox and send when the app reconnects.
 
-The v0.9.0 loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 21.3 MiB RSS after initial owner setup and peaked at 33.3 MiB. An idle HTTP fallback check took 7.9 ms at p95 with an empty response body. A full workspace snapshot took 15.4 ms at p95 and returned 2,641 bytes in this fixture.
+The v0.14.0 Linux amd64 release build used **11.6 MiB of resident memory after account setup** and peaked at **24.7 MiB** in the chat workload. The test populated one workspace with 10,001 members and 100,000 messages, then made 100 loopback requests per route with eight concurrent clients. The server and clients ran on an Intel Core Ultra 5 235U with the fixture database on tmpfs.
 
-Directory, permissions, and group roster HTML pages took 8.4, 8.9, and 8.5 ms at p95. A group roster search for a teammate near the end of the roster took 17.9 ms at p95. The timeline, indexed mention picker, and selective message search took 13.1, 8.1, and 8.8 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+The first people page took 35.1 ms at p95, a channel timeline JSON response took 64.9 ms, and the message search took 11.7 ms. The memory figures measure the chat process. Budget separately for the operating system, file cache, proxy, and optional calling service. This fixture exercises chat reads and includes no uploads or live calls. [Workspace benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
 ```
 
-The write benchmark sent concurrent `@all` messages to 128 members in a busy workspace while sending 40 messages and measuring WebSocket delivery in a quiet workspace. Both had 10,000 historical messages. The two dedicated Super Simple Chat processes ran on the same Linux host as the shared configuration. Each run uses an independent SQLite writer-lock probe in the quiet workspace's database. The busy workspace completed 125 sends a second on the shared database and 148 on its own. Writers in the server queue in arrival order, so under that load a typical send waits longer (31 ms at p50) while the slowest wait much less. A writer in another process, such as the lock probe, competes with that queue: 2 of its 10 attempts during the busy run timed out. [Write benchmark results](docs/write-benchmark.json)
+The write benchmark sent concurrent `@all` messages to 128 teammates in a busy workspace and measured 40 sends in a quiet workspace. Each workspace had 10,000 historical messages. The same host ran both database layouts. The busy workspace completed 108.7 sends per second on the shared database and 131.4 with its own database and process. [Write benchmark results](docs/write-benchmark.json)
 
 | Quiet workspace p95 | Shared, idle | Shared, busy neighbor | Dedicated, busy neighbor |
 | --- | ---: | ---: | ---: |
-| Send response | 4.2 ms | 193.6 ms | 5.8 ms |
-| Writer lock probe | 1.12 ms | 429.64 ms | 1.18 ms |
-| Send to WebSocket update | 51 ms | 201 ms | 51 ms |
+| Send response | 5.8 ms | 152.3 ms | 5.5 ms |
+| Writer lock probe | 1.45 ms | 128.90 ms | 1.20 ms |
+| Send to WebSocket update | 50.8 ms | 200.7 ms | 50.9 ms |
 
 ```sh
 uv run --no-project --with websockets python tests/write_benchmark.py

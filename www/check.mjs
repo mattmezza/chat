@@ -130,9 +130,11 @@ assert.equal(await readFile(new URL("llm-full.txt", root), "utf8"), fullText);
 const benchmark = html.get("benchmarks/index.html");
 assert.match(benchmark, /<meter /);
 const measurement = JSON.parse(await readFile(new URL("benchmarks/workspace.json", root), "utf8"));
-const measuredRelease = measurement.release ?? "v0.9.0";
+const measuredRelease = measurement.release;
+assert.match(measuredRelease, /^v\d+\.\d+\.\d+$/);
 assert.ok(benchmark.includes(`Published results · ${measuredRelease}`));
 assert.ok(homepage.includes(`Measured on ${measuredRelease}.`));
+assert.ok(benchmark.includes(`<strong>${Math.round(measurement.latencies.timeline_json.p95_ms)} <small>ms</small></strong>`));
 for (const kib of [measurement.memory_kib.after_owner_setup.VmRSS, measurement.memory_after_workload_kib.VmHWM]) {
   const mib = (kib / 1024).toFixed(1);
   assert.ok(homepage.includes(`<dd>${mib} <small>MiB</small></dd>`));
