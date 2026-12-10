@@ -4,7 +4,7 @@ import ReactionPeople from './ReactionPeople.svelte';
 
 async function read(url, signal) {
   const request = new URL(url, location.origin);
-  request.searchParams.set('format', 'json');
+  request.searchParams.set('data', '1');
   const response = await fetch(request, { signal, headers: { Accept: 'application/json' } });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));

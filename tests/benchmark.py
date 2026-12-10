@@ -77,6 +77,7 @@ def run(folder):
             "permission_fragment": prefix + "/members/permissions?fragment=1",
             "channel_details": prefix + f"/c/{channel}/details/details",
             "timeline": prefix + f"/c/{channel}/timeline",
+            "timeline_json": prefix + f"/c/{channel}/timeline?data=1",
             "message_search": prefix + "/insights/search?q=24583+in%3Ageneral",
             "mention_picker": prefix + f"/c/{channel}/mentions?q=Teammate+09999",
             "activity": "/activity?fragment=1",

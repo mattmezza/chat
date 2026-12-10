@@ -1127,7 +1127,7 @@ bare_response *timeline(bare_request *r)
     bool manage=channel_manage(&c);
     c.mentions=json_object_new_object();
     bare_response *response;
-    if (!strcmp(query(r,"format"),"json"))
+    if (!strcmp(query(r,"data"),"1"))
         response=reply(r,timeline_data(&c,pages,prefs,joined,manage,anchored,latest,revision,
                                        anchored ? around : 0,first_unread),200);
     else
@@ -1188,7 +1188,7 @@ bare_response *reaction_people(bare_request *r)
         "LEFT JOIN workspace_profiles p ON p.workspace_id=?2 AND p.user_id=u.id "
         "WHERE rx.message_id=?3 AND rx.emoji=?4 AND rx.user_id>?5 ORDER BY rx.user_id LIMIT ?6",
         "iiisii",(Id)prefers_display_names(&c),c.workspace,id,emoji,after,(Id)page_size+1);
-    bool data=!strcmp(query(r,"format"),"json");
+    bool data=!strcmp(query(r,"data"),"1");
     Json *names=data ? json_object_new_array() : NULL;
     Buffer b={0};
     if (!data) bare_html_format(&b,"<ul class=\"reaction-people-list\">");

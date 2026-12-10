@@ -1487,7 +1487,7 @@ workflows: try {
     let continueLatest, continueSend;
     const latestRequested=new Promise(resolve=>{ continueLatest=resolve; });
     const sendRequested=new Promise(resolve=>{ continueSend=resolve; });
-    await owner.route(url=>url.pathname===historyApi+'/timeline'&&url.search==='?format=json',async route=>{
+    await owner.route(url=>url.pathname===historyApi+'/timeline'&&url.search==='?data=1',async route=>{
         await latestRequested;
         await route.continue();
     },{times:1});
