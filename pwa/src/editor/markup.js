@@ -12,7 +12,7 @@ const inline = {
   InlineCode: "markup-code",
 };
 const fence = /^`{3}[\w+#-]{0,24}[ \t]*$/;
-const listPrefix = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)/;
+const listPrefix = /^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]+|$)/;
 const quotePrefix = /^( {0,3})>[ \t]?/;
 
 const syntaxReady = StateEffect.define();
@@ -31,7 +31,21 @@ export function highlightBlocks(root) {
 export function previewMessageMarkup(target, text) {
   const fragment = document.createDocumentFragment();
   const lines = text.split("\n");
-  const rows = lines.map(line => ({ line, quote: quotePrefix.exec(line), list: listPrefix.exec(line) }));
+  function width(spaces, column = 0) {
+    for (const space of spaces) column += space === "\t" ? 4 - column % 4 : 1;
+    return column;
+  }
+  const rows = lines.map(line => {
+    const marker = listPrefix.exec(line);
+    const indent = marker ? width(marker[1]) : 0;
+    const markerEnd = marker ? indent + marker[2].length : 0;
+    const gap = marker ? width(marker[3], markerEnd) - markerEnd : 0;
+    const list = marker && line.length > marker[0].length
+      ? { indent, content: markerEnd + (gap > 4 ? 1 : gap), text: line.slice(marker[0].length),
+        number: /^\d/.test(marker[2]) ? parseInt(marker[2], 10) : null }
+      : null;
+    return { line, quote: quotePrefix.exec(line), list };
+  });
   function node(tag, parent, value) {
     const el = document.createElement(tag);
     if (value !== undefined) el.textContent = value;
@@ -94,6 +108,32 @@ export function previewMessageMarkup(target, text) {
     }
     if (paragraph) render(parent, paragraph, 2, line.length);
   }
+  function renderList(parent, first, indent, depth = 1) {
+    let index = first, item = rows[index].list;
+    const ordered = item.number !== null;
+    const block = node(ordered ? "ol" : "ul", parent);
+    if (ordered) block.start = item.number;
+    const within = (candidate, base) => candidate && candidate.indent >= base && candidate.indent <= base + 3;
+    const nextItem = (start) => {
+      while (start < rows.length && /^[ \t\r]*$/.test(rows[start].line)) start++;
+      return start;
+    };
+    for (;;) {
+      const entry = node("li", block);
+      phrasing(entry, item.text);
+      const nested = item.content;
+      let next = nextItem(++index);
+      item = rows[next]?.list;
+      while (depth < 32 && within(item, nested)) {
+        index = renderList(entry, next, nested, depth + 1);
+        next = nextItem(index);
+        item = rows[next]?.list;
+      }
+      if (!within(item, indent) || (item.number !== null) !== ordered) break;
+      index = next;
+    }
+    return index;
+  }
   for (let i = 0; i < rows.length;) {
     const { line, quote, list } = rows[i];
     const language = /^```([\w+#-]{0,24})[ \t\r]*$/.exec(line)?.[1];
@@ -114,14 +154,8 @@ export function previewMessageMarkup(target, text) {
         phrasing(block, lines[i].slice(rows[i].quote[0].length));
         if (rows[++i]?.quote) block.append("\n");
       } while (rows[i]?.quote);
-    } else if (list && line.length > list[0].length) {
-      const ordered = /^\d/.test(list[2]);
-      const block = node(ordered ? "ol" : "ul", fragment);
-      if (ordered) block.start = parseInt(list[2], 10);
-      do {
-        phrasing(node("li", block), lines[i].slice(rows[i].list[0].length));
-        i++;
-      } while (rows[i]?.list && lines[i].length > rows[i].list[0].length && /^\d/.test(rows[i].list[2]) === ordered);
+    } else if (list?.indent <= 3) {
+      i = renderList(fragment, i, 0);
     } else {
       phrasing(fragment, line);
       if (++i < lines.length) fragment.append("\n");
@@ -330,8 +364,8 @@ export function formatMarkup(field, type) {
     });
     const bullet = (line, index) => {
       const match = listPrefix.exec(line);
-      const indent = match?.[1] || "";
-      const body = match ? line.slice(match[0].length) : line;
+      const indent = match?.[1] || line.match(/^[ \t]*/)[0];
+      const body = line.slice(match ? match[0].length : indent.length);
       const prefix = remove ? "" : ordered ? `${index + 1}. ` : "- ";
       return indent + prefix + body;
     };

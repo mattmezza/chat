@@ -2969,6 +2969,8 @@ button.mention:hover { text-decoration: underline; }
 .message-code pre code { padding: 0; color: var(--text); background: none; }
 .hljs-keyword, .hljs-literal, .hljs-type, .hljs-selector-tag { color: var(--brand-ink); font-weight: 700; }
 .hljs-string, .hljs-regexp, .hljs-addition { color: var(--code-string, #176641); }
+.message-body ul ul { list-style: circle; }
+.message-body ul ul ul { list-style: square; }
 .hljs-number, .hljs-variable, .hljs-attr, .hljs-attribute { color: var(--code-value, #87431e); }
 .hljs-comment, .hljs-quote { color: var(--muted); font-style: italic; }
 .hljs-title, .hljs-built_in, .hljs-property { color: var(--code-name, #265994); }

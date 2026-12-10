@@ -552,6 +552,27 @@ workflows: try {
     await compose.press('End');
     await compose.press('Shift+Enter');
     assert.equal(await source.inputValue(),'1. First\n2. ');
+    await writeEditor(compose,'- Parent\n  3. Child\n     - Grandchild');
+    await compose.press('End');
+    await compose.press('Shift+Enter');
+    assert.equal(await source.inputValue(),'- Parent\n  3. Child\n     - Grandchild\n     - ');
+    let finishNested;
+    const pendingNested=new Promise(resolve=>finishNested=resolve);
+    await owner.route('**/messages/send',async route=>{
+        await pendingNested;
+        await route.continue();
+    },{times:1});
+    await writeEditor(compose,'Nested lists\n\n- Parent\n\n  3. Child\n     - Grandchild\n- Sibling');
+    await openRole(owner,'Send message').click();
+    const nested='ul > li > ol[start="3"] > li > ul > li';
+    try {
+        await owner.locator('#timeline [data-pending-message] '+nested).getByText('Grandchild',{exact:true}).waitFor(timeout);
+    } finally {
+        finishNested();
+    }
+    const nestedLists=await message(owner,'Nested lists');
+    assert.equal(await nestedLists.locator(nested).textContent(),'Grandchild');
+    assert.equal(await nestedLists.locator('.message-body > ul > li').count(),2);
     await writeEditor(compose,'Composer formats\n\n- **Bold item**\n- Second item\n\n3. Third item\n4. Fourth item\n\n```json\n{"ready":true}\n```');
     assert.ok(!(await compose.textContent()).includes('```'));
     await compose.locator('.hljs-attr').getByText('"ready"',{exact:true}).waitFor(timeout);

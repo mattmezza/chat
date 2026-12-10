@@ -163,25 +163,43 @@ static const char *quote_line(const char *line, const char *end)
     return p;
 }
 
-static const char *list_item(const char *line, const char *end, Id *number)
+typedef struct {
+    const char *text;
+    Id number;
+    size_t indent, content_indent;
+} ListItem;
+
+static size_t advance_indent(size_t column, char space)
+{
+    return column + (space == '\t' ? 4 - column % 4 : 1);
+}
+
+static ListItem list_item(const char *line, const char *end)
 {
     const char *p = line;
-    while (p < end && *p == ' ' && p - line < 3) p++;
-    if (p == end) return NULL;
+    ListItem item = {.number = -1};
+    while (p < end && (*p == ' ' || *p == '\t'))
+        item.indent = advance_indent(item.indent, *p++);
+    if (p == end) return item;
+    const char *marker = p;
     if (strchr("-+*", *p)) {
-        *number = -1;
         p++;
     } else {
         const char *digits = p;
-        *number = 0;
+        item.number = 0;
         while (p < end && p - digits < 9 && isdigit((unsigned char)*p))
-            *number = *number * 10 + *p++ - '0';
-        if (p == digits || p == end || !strchr(".)", *p)) return NULL;
+            item.number = item.number * 10 + *p++ - '0';
+        if (p == digits || p == end || !strchr(".)", *p)) return item;
         p++;
     }
-    if (p == end || !strchr(" \t", *p)) return NULL;
-    while (p < end && strchr(" \t", *p)) p++;
-    return p < end ? p : NULL;
+    if (p == end || !strchr(" \t", *p)) return item;
+    size_t marker_end = item.indent + (size_t)(p - marker);
+    item.content_indent = marker_end;
+    while (p < end && (*p == ' ' || *p == '\t'))
+        item.content_indent = advance_indent(item.content_indent, *p++);
+    if (item.content_indent - marker_end > 4) item.content_indent = marker_end + 1;
+    if (p < end) item.text = p;
+    return item;
 }
 
 bool markup_fence(const char *line, const char *end, size_t *language)
@@ -218,6 +236,47 @@ static const char *code_block(Buffer *b, const char *line, const char *end, cons
     return NULL;
 }
 
+static const char *next_list_item(const char *line, ListItem *item)
+{
+    const char *end = line_end(line);
+    while (*end && strspn(line, " \t\r") == (size_t)(end - line)) {
+        line = end + 1;
+        end = line_end(line);
+    }
+    *item = list_item(line, end);
+    return line;
+}
+
+static bool list_at(ListItem item, size_t indent)
+{
+    return item.text && item.indent >= indent && item.indent <= indent + 3;
+}
+
+static const char *list_markup(Buffer *b, const char *line, const Context *c, bool prefer,
+                              unsigned *mentions, ListItem item, size_t indent, unsigned depth)
+{
+    const bool ordered = item.number >= 0;
+    if (ordered) bare_html_format(b, "<ol start=\"%lld\">", (long long)item.number);
+    else bare_html_format(b, "<ul>");
+    for (;;) {
+        const char *end = line_end(line);
+        bare_html_format(b, "<li>");
+        inline_markup(b, item.text, end, c, prefer, 0, mentions);
+        const size_t content_indent = item.content_indent;
+        line = *end ? end + 1 : end;
+        const char *next = next_list_item(line, &item);
+        while (depth < 32 && list_at(item, content_indent)) {
+            line = list_markup(b, next, c, prefer, mentions, item, content_indent, depth + 1);
+            next = next_list_item(line, &item);
+        }
+        bare_html_format(b, "</li>");
+        if (!list_at(item, indent) || (item.number >= 0) != ordered) break;
+        line = next;
+    }
+    bare_html_format(b, ordered ? "</ol>" : "</ul>");
+    return line;
+}
+
 void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
 {
     const char *line = text, *unclosed = NULL;
@@ -241,21 +300,9 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
             bare_html_format(b, "</blockquote>");
             continue;
         }
-        Id number;
-        const char *item = list_item(line, end, &number);
-        if (item) {
-            bool ordered = number >= 0;
-            if (ordered) bare_html_format(b, "<ol start=\"%lld\">", (long long)number);
-            else bare_html_format(b, "<ul>");
-            do {
-                bare_html_format(b, "<li>");
-                inline_markup(b, item, end, c, prefer, 0, &mentions);
-                bare_html_format(b, "</li>");
-                line = *end ? end + 1 : end;
-                end = line_end(line);
-                item = list_item(line, end, &number);
-            } while (item && (number >= 0) == ordered);
-            bare_html_format(b, ordered ? "</ol>" : "</ul>");
+        ListItem item = list_item(line, end);
+        if (item.text && item.indent <= 3) {
+            line = list_markup(b, line, c, prefer, &mentions, item, 0, 1);
         } else {
             inline_markup(b, line, end, c, prefer, 0, &mentions);
             if (*end) bare_html_format(b, "\n");
