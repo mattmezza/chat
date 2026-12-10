@@ -1,6 +1,6 @@
 # supersimple.chat website
 
-This directory builds the public website and operator documentation into static files. Markdown lives in `content/`. `site.mjs` defines the marketing pages and shared layout. CSS, browser code, and media live in `static/`. The build also copies the repository’s installer to `/install.sh`.
+This directory builds the public website and operator documentation into static files. Operator guides live in `../docs/guides/` and legal pages live in `content/legal/`. `site.mjs` defines the marketing pages and shared layout. CSS, browser code, and media live in `static/`. The build also copies the repository’s installer to `/install.sh`.
 
 Use Node.js 22.12 or later. From the repository root:
 

@@ -12,6 +12,11 @@ const origin = "https://supersimple.chat";
 for (const [file, page] of html) {
   assert.equal((page.match(/<h1(?:\s|>)/g) ?? []).length, 1, file);
   assert.match(page, /<meta name="description" content="[^"]+"/, file);
+  for (const container of ["div", "details"]) {
+    const name = container === "div" ? "header-actions" : "mobile-menu";
+    const navigation = page.match(new RegExp(`<${container} class="${name}">.*?</${container}>`, "s"))?.[0];
+    assert.ok(navigation?.includes('href="https://app.supersimple.chat"'), `Missing app link in ${name} on ${file}`);
+  }
   if (file !== "404.html") {
     const path = "/" + file.slice(0, -"index.html".length);
     assert.ok(page.includes(`<link rel="canonical" href="${origin}${path}">`), file);

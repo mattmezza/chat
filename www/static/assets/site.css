@@ -159,7 +159,8 @@ button {
 }
 .header-actions {
   justify-content: flex-end;
-  gap: 19px;
+  gap: 13px;
+  white-space: nowrap;
 }
 .nav-github,
 .text-link {

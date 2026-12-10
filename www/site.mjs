@@ -1,4 +1,5 @@
 export const origin = "https://supersimple.chat";
+export const app = "https://app.supersimple.chat";
 export const repo = "https://github.com/mattmezza/supersimple.chat";
 export const version = "v0.7.8";
 export const install = "curl -fsSL https://supersimple.chat/install.sh | sudo sh";
@@ -98,7 +99,7 @@ export function home({ peakRam }) {
       <p class="eyebrow">Open-source team messaging</p>
       <h1>Team chat you can <em>keep.</em></h1>
       <p>Channels, threads, and DMs in one small program. Bring your Slack history and put it on a server you choose.</p>
-      <div class="actions">${link("Install for free", "/docs/install/", "button accent")} ${link("See hosting options", "/pricing/", "button outline", "")}</div>
+      <div class="actions">${link("Install for free", "/docs/install/", "button accent")} ${link("Open app", app, "button outline", "corner")} ${link("See hosting options", "/pricing/", "button outline", "")}</div>
       <div class="hero-note">${europe()}<span class="note-divider" aria-hidden="true"></span><span>MIT licensed</span></div>
     </div>
     <figure class="hero-art">
@@ -190,6 +191,8 @@ export function shell({ title, summary, url, html, assets, type = "website", noi
   ];
   const nav = menu.map(([label, href, active]) => `<a href="${href}"${active && active === section ? ' aria-current="page"' : ""}>${label}</a>`).join("");
   const github = link("GitHub", repo, "nav-github", "corner");
+  const openApp = link("Open app", app, "button dark small", "");
+  const installApp = link("Install", "/docs/install/", "button outline small", "");
   const canonical = origin + url;
   const image = origin + assets[preview];
   const imageAlt = preview === "benchmark-social" ? "Super Simple Chat benchmark results" : "Super Simple Chat team messaging on desktop and mobile";
@@ -232,14 +235,14 @@ ${schema ? `<script type="application/ld+json">${JSON.stringify(schema).replaceA
 <header class="site-header"><div class="wrap header-inner">
 ${brand()}
 <nav class="desktop-nav" aria-label="Main">${nav}</nav>
-<div class="header-actions">${github}${link("Install", "/docs/install/", "button dark small")}</div>
-<details class="mobile-menu"><summary aria-label="Open navigation">${icon("menu")}</summary><nav aria-label="Main">${nav}${link("Install", "/docs/install/", "button dark small")}${github}</nav></details>
+<div class="header-actions">${github}${installApp}${openApp}</div>
+<details class="mobile-menu"><summary aria-label="Open navigation">${icon("menu")}</summary><nav aria-label="Main">${nav}${installApp}${openApp}${github}</nav></details>
 </div></header>
 <main id="main">${html}</main>
 <footer class="site-footer"><div class="wrap">
 <div class="footer-grid">
 <div>${brand()}<p>${europe()}</p></div>
-<nav aria-label="Product"><strong>Product</strong><a href="/docs/install/">Install</a><a href="/docs/">Documentation</a><a href="/pricing/">Pricing</a><a href="/benchmarks/">Benchmarks</a><a href="${repo}">Source code</a></nav>
+<nav aria-label="Product"><strong>Product</strong><a href="${app}">Open app</a><a href="/docs/install/">Install</a><a href="/docs/">Documentation</a><a href="/pricing/">Pricing</a><a href="/benchmarks/">Benchmarks</a><a href="${repo}">Source code</a></nav>
 <nav aria-label="Company"><strong>Company</strong><a href="/about/">About</a><a href="/legal/privacy/">Privacy</a><a href="/legal/datenschutz/" lang="de">Datenschutz</a><a href="/legal/terms/">Terms</a><a href="/legal/dpa/">Data processing agreement</a></nav>
 <div class="footer-contact"><strong>Contact</strong><a href="mailto:${mailbox}">${mailbox}</a><a href="${studio}">${operator}</a></div>
 </div>

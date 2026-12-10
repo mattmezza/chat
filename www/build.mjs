@@ -132,7 +132,7 @@ await emit("/benchmarks/", { title: benchmarkTitle, summary: benchmarkSummary, h
 await emit("/404.html", { title: "Page not found", summary: "This page could not be found.", html: notFound(), noindex: true });
 
 for (const [slug, title, summary] of docs) {
-  const source = (await readFile(join(base, "content/docs", `${slug || "index"}.md`), "utf8")).replaceAll("{{version}}", version);
+  const source = (await readFile(join(base, "../docs/guides", `${slug || "index"}.md`), "utf8")).replaceAll("{{version}}", version);
   texts.push([title, summary, subpath("docs", slug), source]);
   const { parsed, headings } = markdown(source);
   const nav = navigation(docs, "docs", slug);
