@@ -575,7 +575,8 @@ bare_response *channel_action(bare_request *r)
         Json *out = json_object_new_object();
         add(out, "members",
             rows(c.db,
-                 "SELECT u.id,u.name,u.display_name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,u.profile_key,u.role,u.seen,u.workspace_id profile_ws,cm.manager FROM channel_members cm JOIN "
+                 "SELECT u.id,u.name,u.display_name,u.initials,u.color,u.presence,u.avatar_version,u.job_title,u.profile_key,u.role,u.seen,"
+                 "u.status_emoji,u.status_text,u.status_until,u.workspace_id profile_ws,cm.manager FROM channel_members cm JOIN "
                  "workspace_people u ON u.id=cm.user_id AND u.workspace_id=? WHERE cm.channel_id=? ORDER BY "
                  "cm.manager DESC,cm.user_id LIMIT 6",
                  "ii", c.workspace, c.channel));

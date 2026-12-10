@@ -158,15 +158,15 @@ async function message(page,value) {
     await row.waitFor(timeout);
     return row;
 }
-async function start(page,mode='video') {
-    await page.locator('#call-button').click();
-    await page.getByLabel('Meeting type').selectOption(mode);
-    await page.locator('#dialog').getByRole('button',{name:'Start call',exact:true}).click();
+const headerCall=(page,name)=>page.locator('.channel-header').getByRole('button',{name,exact:true});
+async function start(page,mode='video',key) {
+    const button=headerCall(page,mode==='voice'?'Start audio call':'Start video call');
+    if (key) await button.press(key);
+    else await button.click();
     await page.locator('#meeting[open]').waitFor(timeout);
 }
 async function joinCall(page) {
-    await page.getByRole('button',{name:'Join call',exact:true}).first().waitFor(timeout);
-    await page.locator('#call-button').click();
+    await headerCall(page,'Join call').click();
     await page.locator('#meeting[open]').waitFor(timeout);
 }
 async function connected(page,count) {
@@ -218,8 +218,10 @@ workflows: try {
         await json(owner,`/w/${ws}/account/status`,{status:'Reviewing',emoji:'✍️'});
         await json(owner,`/w/${ws}/account/calls`,{call_mode:'video',call_status:'In a meeting',call_emoji:'🎧'});
         assert.ok(videocalls, 'Set SSC_TEST_VIDEOCALLS to the Videocalls executable');
-        const guestRoom=guest.locator('#call-button').getByText('Join call',{exact:true}).waitFor({timeout:4000});
-        await Promise.all([start(owner,'video'),guestRoom]);
+        const guestRoom=headerCall(guest,'Join call').waitFor({timeout:4000});
+        await Promise.all([start(owner,'video','Enter'),guestRoom]);
+        assert.equal(await headerCall(guest,'Join call').getAttribute('title'),'Join video call');
+        assert.equal(await headerCall(guest,'Start audio call').count(),0);
         const callPath=`/w/${ws}/c/${channel}/meeting/`;
         const room=(await json(owner,callPath+'start',{mode:'video'})).room;
         const info=await json(owner,callPath+'info?room='+room);
@@ -304,7 +306,7 @@ workflows: try {
         await owner.locator('#meeting-mini').getByRole('button',{name:/Return to call/}).waitFor(timeout);
         await owner.locator('#meeting').waitFor({state:'hidden',...timeout});
         await owner.waitForFunction(()=>document.querySelector('#meeting-mini video')?.videoWidth>0,null,timeout);
-        await owner.locator('#profile-toggle .profile-status-badge[title="In a meeting"]').waitFor(timeout);
+        await owner.locator('#profile-toggle .avatar-status-badge[title="In a meeting"]').waitFor(timeout);
         const preview=owner.locator('.meeting-mini-preview');
         const origin=await preview.boundingBox();
         await owner.mouse.move(origin.x+25,origin.y+20);
@@ -378,7 +380,7 @@ workflows: try {
         await member.locator('#meeting').waitFor({state:'hidden',timeout:15_000});
         await owner.locator(`#sidebar-groups [data-channel="${channel}"]`).click();
         await owner.locator('.call-history').getByText('Video call ended',{exact:true}).waitFor(timeout);
-        await owner.locator('#profile-toggle .profile-status-badge[title="Reviewing"]').waitFor(timeout);
+        await owner.locator('#profile-toggle .avatar-status-badge[title="Reviewing"]').waitFor(timeout);
         assert.equal(await owner.locator('.call-history [data-room="'+room+'"]').count(),0);
         const endedCall=owner.locator('.call-history').filter({hasText:'Video call ended'});
         await endedCall.hover();
@@ -405,7 +407,13 @@ workflows: try {
         await member.goto(base+`/?w=${ws}&c=${dm}`);
         await owner.getByRole('heading',{name:'Browser Member',level:1,exact:true}).waitFor(timeout);
         await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
-        await start(owner,'voice'); await joinCall(member);
+        await owner.setViewportSize({width:390,height:844});
+        const details=owner.getByRole('button',{name:'Close details',exact:true});
+        if (await details.isVisible()) await details.click();
+        await start(owner,'voice');
+        await owner.setViewportSize({width:1440,height:900});
+        assert.equal(await headerCall(member,'Join call').getAttribute('title'),'Join audio call');
+        await joinCall(member);
         await Promise.all([connected(owner,1),connected(member,1)]);
         await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
             .some(video=>video.srcObject?.getAudioTracks().some(track=>!track.muted)),null,timeout);
@@ -549,6 +557,42 @@ workflows: try {
     await owner.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
     assert.equal(await panelWidth(sidebar),beforeSide+38);
     assert.equal(await panelWidth(drawer),beforeDrawer+32);
+
+    const shortcut=owner.getByRole('button',{name:'Send messages with Enter',exact:true});
+    const shortcutState=pressed=>owner.locator(`.composer-hint[aria-pressed=${pressed}]:not([aria-busy])`);
+    await shortcutState(true).waitFor(timeout);
+    assert.equal((await shortcut.textContent()).trim(),'Shift + Enter for a new line');
+    const originalAdvanced=(await json(owner,`/w/${ws}/state`)).me;
+    await shortcut.press('Space');
+    await shortcutState(false).waitFor(timeout);
+    assert.ok(await shortcut.evaluate(button=>button===document.activeElement));
+    assert.match(await shortcut.textContent(),/Ctrl\s*\+\s*Enter to send/);
+    const changedAdvanced=(await json(owner,`/w/${ws}/state`)).me;
+    assert.equal(changedAdvanced.send_enter,0);
+    assert.equal(changedAdvanced.format_toolbar!==0,originalAdvanced.format_toolbar!==0);
+    assert.equal(changedAdvanced.timezone_warning!==0,originalAdvanced.timezone_warning!==0);
+    await owner.reload();
+    await shortcutState(false).waitFor(timeout);
+    const shortcutEditor=editor(owner);
+    const shortcutBody=owner.locator('#message-body');
+    await writeEditor(shortcutEditor,'Modifier shortcut begins here');
+    await shortcutEditor.press('Enter');
+    await owner.keyboard.insertText('and submits both lines');
+    assert.equal(await shortcutBody.inputValue(),'Modifier shortcut begins here\nand submits both lines');
+    await shortcutEditor.press('ControlOrMeta+Enter');
+    await message(owner,'Modifier shortcut begins here');
+    await shortcut.press('Enter');
+    await shortcutState(true).waitFor(timeout);
+    await writeEditor(shortcutEditor,'Pending composition');
+    await shortcutEditor.dispatchEvent('keydown',{key:'Enter',isComposing:true});
+    await shortcutEditor.dispatchEvent('keydown',{key:'Enter',keyCode:229});
+    assert.match(await shortcutBody.inputValue(),/^Pending composition\n*$/);
+    await writeEditor(shortcutEditor,'Enter shortcut begins here');
+    await shortcutEditor.press('Shift+Enter');
+    await owner.keyboard.insertText('and submits all lines');
+    assert.equal(await shortcutBody.inputValue(),'Enter shortcut begins here\nand submits all lines');
+    await shortcutEditor.press('Enter');
+    await message(owner,'Enter shortcut begins here');
 
     const sendRoute=`**/w/${ws}/c/${channel}/messages/send`;
     let breakSend, allowRetry;
@@ -755,6 +799,11 @@ workflows: try {
     releasePicker();
     await pickerResponse;
     await message(member,'Browser message');
+    await json(owner,`/w/${ws}/account/status`,{status:'Reviewing drafts',emoji:'📚'});
+    const statusBadge='.author-avatar .avatar-status-badge[title="Reviewing drafts"]';
+    await member.locator('#timeline .message').filter({hasText:'Browser message'}).locator(statusBadge).waitFor(timeout);
+    await owner.locator('#face-stack .avatar-status-badge[title="Reviewing drafts"]').waitFor(timeout);
+    assert.equal(await row.locator('.message-byline').getByText('📚',{exact:true}).count(),0);
     await row.hover();
     await row.getByRole('button',{name:'Reply in thread',exact:true}).click();
     const thread=owner.locator('#thread-form');
@@ -787,6 +836,11 @@ workflows: try {
     assert.equal(await replyField.locator('.markup-bold').textContent(),'thread formatting');
     await replyField.press('Enter');
     await owner.locator('#thread-timeline .message-body strong').getByText('thread formatting',{exact:true}).waitFor(timeout);
+    const replyBadge=owner.locator('#thread-timeline .message').filter({hasText:'thread formatting'}).locator(statusBadge);
+    await replyBadge.waitFor(timeout);
+    await json(owner,`/w/${ws}/account/status`,{status:'',emoji:''});
+    await owner.locator('#thread-timeline .message').filter({hasText:'thread formatting'}).locator('.avatar-status-badge')
+        .waitFor({state:'hidden',...timeout});
     assert.equal(await replyEditor.evaluate(el=>el.offsetHeight),initialHeight);
     await openRole(owner,'Close thread').click();
     await openRole(owner,'Toggle channel details').click();
@@ -1165,7 +1219,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal(await mobile.evaluate(()=>{
         const badge=document.querySelector('#channel-badge').getBoundingClientRect();
         const title=document.querySelector('#channel-title').getBoundingClientRect();
-        const call=document.querySelector('#call-button').getBoundingClientRect();
+        const call=document.querySelector('.channel-header .call-tools').getBoundingClientRect();
         return title.left>badge.right && title.right<call.left && Math.abs((badge.top+badge.bottom)-(title.top+title.bottom))<2;
     }),true);
     assert.equal(await mobile.locator('#channel-name').evaluate(el=>el.scrollWidth>el.clientWidth),true);
@@ -1177,7 +1231,17 @@ with sqlite3.connect(sys.argv[1]) as db:
         const avatar=document.querySelector('#channel-badge .avatar').getBoundingClientRect();
         return badge.x===avatar.x && badge.y===avatar.y && badge.width===avatar.width && badge.height===avatar.height;
     }),true);
-    await openRole(mobile,'Start call').waitFor(timeout);
+    for (const name of ['Start audio call','Start video call']) {
+        const {width,height}=await headerCall(mobile,name).boundingBox();
+        assert.ok(width>=44 && height>=44);
+    }
+    const expires=Math.floor(Date.now()/1000)+5;
+    await json(member,`/w/${ws}/account/status`,{status:'Reading on mobile',emoji:'📖',until:expires});
+    const dmStatus=mobile.locator('#channel-badge .avatar-status-badge[title="Reading on mobile"]');
+    await dmStatus.waitFor(timeout);
+    assert.equal(await dmStatus.textContent(),'📖');
+    await dmStatus.waitFor({state:'hidden',...timeout});
+    await json(member,`/w/${ws}/account/status`,{status:'',emoji:''});
     const mobileWorkspace=await json(owner,endpoint+'/workspace',{name:'Mobile preview'});
     await mobile.reload();
     await mobile.locator('#mobile-sidebar').click();
@@ -1434,6 +1498,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.ok(await editor(mobile).evaluate(el=>parseFloat(getComputedStyle(el).fontSize))>=16);
     assert.equal(await editor(mobile).getAttribute('autocorrect'),'on');
     assert.equal(await editor(mobile).getAttribute('enterkeyhint'),'enter');
+    assert.equal(await mobile.getByRole('button',{name:'Send messages with Enter'}).count(),0);
+    await openRole(mobile,'Send message').waitFor(timeout);
     assert.ok(await mobile.locator('#composer').evaluate(el=>innerHeight-el.getBoundingClientRect().bottom>=12));
     await writeEditor(editor(mobile),'First line');
     await editor(mobile).press('Enter');
@@ -1646,7 +1712,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.getByLabel('Clear after').selectOption('604800');
     await owner.getByLabel('Snooze notifications until my status clears').check();
     await openRole(owner,'Save status').click();
-    await owner.locator('#profile-toggle .profile-status-badge').getByText('🎧').waitFor(timeout);
+    await owner.locator('#profile-toggle .avatar-status-badge').getByText('🎧').waitFor(timeout);
     await owner.locator('#activity-button').click();
     await openRole(owner,'Resume notifications').waitFor(timeout);
     await openRole(owner,'Resume notifications').click();
@@ -1659,7 +1725,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await openRole(owner,'Snooze notifications').waitFor(timeout);
     await openRole(owner,'Profile menu').click();
     await openRole(owner,'Set status and availability').click();
-    await owner.locator('#profile-toggle .profile-status-badge').getByText('🎧').waitFor(timeout);
+    await owner.locator('#profile-toggle .avatar-status-badge').getByText('🎧').waitFor(timeout);
     await owner.locator('[data-preference-tab=advanced]').click();
     await owner.getByLabel('Show the formatting toolbar above message fields').uncheck();
     await openRole(owner,'Save preferences').click();
@@ -2071,6 +2137,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.getByLabel('Who can post').selectOption('selected');
     await openRole(owner,'Save changes').click();
     await member.getByText('Posting is restricted in this channel.',{exact:true}).first().waitFor(timeout);
+    assert.equal(await headerCall(member,'Start audio call').count(),0);
+    assert.equal(await headerCall(member,'Start video call').count(),0);
     await member.locator('#timeline').getByText('Renamed #browser-moderation to #browser-announcements.',{exact:true}).waitFor(timeout);
     await member.locator('#timeline').getByText('Changed the channel description to “Announcements for the workspace”.',{exact:true}).waitFor(timeout);
     await owner.getByRole('button',{name:'Manage members',exact:true}).click();

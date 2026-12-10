@@ -25,6 +25,16 @@ void view_avatar(Buffer *b, Json *person, const char *presence)
     if (presence)
         bare_html_format(b, "<span class=\"presence-indicator %s\" title=\"%s\" aria-label=\"%s\" role=\"img\"></span>",
             presence,presence,presence);
+    bool on_call=*str(person,"live_call_status");
+    const char *emoji=str(person,on_call ? "live_call_emoji" : "status_emoji");
+    const char *status=str(person,on_call ? "live_call_status" : "status_text");
+    Id expiry=on_call ? 0 : val(person,"status_until");
+    if (*emoji && (!expiry || expiry>(Id)time(NULL))) {
+        const char *label=*status ? status : emoji;
+        bare_html_format(b,"<span class=\"avatar-status-badge\" role=\"img\" title=\"%s\" aria-label=\"%s\"",label,label);
+        if (expiry) bare_html_format(b," data-status-until=\"%lld\"",expiry);
+        bare_html_format(b,">%s</span>",emoji);
+    }
     bare_html_format(b, "</span>");
 }
 
@@ -73,11 +83,6 @@ static void nav_row(Buffer *b, const char *ws, Json *channel)
         bare_html_format(b, " title=\"%s\"", str(channel,"alternate_name"));
     }
     bare_html_format(b, ">%s</span>", str(channel, "name"));
-    const char *emoji = str(channel, "status_emoji");
-    Id until = val(channel, "status_until");
-    if (dm && !group && *emoji && (!until || until > (Id)time(NULL))) {
-        bare_html_format(b, "<span class=\"side-status\" title=\"%s\">%s</span>", str(channel, "status_text"), emoji);
-    }
     if (unread > 99) bare_html_format(b, "<span class=\"count\">99+</span>");
     else if (unread) bare_html_format(b, "<span class=\"count\">%lld</span>", unread);
     bare_html_format(b, "</a>");
@@ -163,9 +168,6 @@ bare_response *view_sidebar(Context *c, Json *state)
     const char *emoji=str(me,on_call ? "live_call_emoji" : "status_emoji");
     Id expiry = on_call ? 0 : val(me, "status_until");
     bool active_status = !expiry || expiry > (Id)time(NULL);
-    if (active_status && *emoji) {
-        bare_html_format(&b, "<span class=\"profile-status-badge\" title=\"%s\">%s</span>", status, emoji);
-    }
     bare_html_format(&b, "</template><template data-slot=\"profile-label\"><div class=\"account-summary\">");
     view_avatar(&b,me,person_presence(me,"seen"));
     bare_html_format(&b,"<div><b>");

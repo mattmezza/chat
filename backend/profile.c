@@ -169,9 +169,11 @@ static bool update_settings(Context *c, const account_input *p, const char *tab)
                           "DO UPDATE SET version=version+1","i",workspace);
     }
     if (!strcmp(tab, "advanced"))
-        return run_sql(c->db, "UPDATE user_preferences SET send_enter=?,format_toolbar=?,timezone_warning=? "
+        return run_sql(c->db, "UPDATE user_preferences SET send_enter=coalesce(nullif(?,-1),send_enter),"
+            "format_toolbar=coalesce(nullif(?,-1),format_toolbar),timezone_warning=coalesce(nullif(?,-1),timezone_warning) "
             "WHERE user_id=? AND workspace_id=?",
-            "iiiii", (Id)p->send_enter, (Id)p->format_toolbar, (Id)p->timezone_warning, me,workspace);
+            "iiiii",p->has_send_enter?(Id)p->send_enter:(Id)-1,p->has_format_toolbar?(Id)p->format_toolbar:(Id)-1,
+            p->has_timezone_warning?(Id)p->timezone_warning:(Id)-1,me,workspace);
     if (!strcmp(tab, "region")) {
         const char *zone = request_string(c->req,p->timezone), *clock = request_string(c->req,p->clock);
         int offset;

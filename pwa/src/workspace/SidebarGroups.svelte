@@ -40,15 +40,12 @@
 </script>
 
 {#snippet link(channel, contact)}
-  {@const status = channel.kind === "dm" && !channel.group_dm && channel.status_emoji &&
-    (!channel.status_until || channel.status_until > now)}
   <a href={screenLocation(workspace.url_key, "chat", channel, {})} class="side-row"
     class:unread={Boolean(channel.unread)} class:on={channel.id === active}
     aria-current={channel.id === active ? "page" : undefined} data-channel={channel.id}>
     {#if contact}<span class="side-contact-space" aria-hidden="true"></span>
     {:else}<ConversationBadge {channel} {now} />{/if}
     <span class="side-label" title={contact ? channel.alternate_name || undefined : undefined}>{channel.name}</span>
-    {#if status}<span class="side-status" title={channel.status_text}>{channel.status_emoji}</span>{/if}
     {#if channel.unread}<span class="count">{unreadLabel(channel.unread)}</span>{/if}
   </a>
 {/snippet}

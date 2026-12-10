@@ -1,5 +1,4 @@
 import { bindMentions, configurePush, forgetMentions, mentionPayload, preparePush, restoreMentionPayload } from "../panels/account.js";
-import { callPreference } from "../media/device-preferences.js";
 import { resizePanels } from "./layout.js";
 import { liveUpdates } from "./live.js";
 import { readLocation, returnLocation, screenLocation } from "../navigation.js";
@@ -215,14 +214,14 @@ function applyPreferences(me = {}) {
   }
   for (const toggle of document.querySelectorAll("[data-do=toggle-format]"))
     toggle.setAttribute("aria-pressed", root.dataset.format);
-  update({ hideComposerHint: me.send_enter === 0 || touchKeyboard.matches });
+  update({ hideComposerHint: touchKeyboard.matches, sendWithEnter: me.send_enter !== 0 });
   if (["clock", "message_time"].some((key) => lastClock[key] !== me[key])) {
     lastClock = { clock: me.clock, message_time: me.message_time };
     messageTimes(document);
   }
 }
 let lastClock = {};
-touchKeyboard.addEventListener("change", () => update({ hideComposerHint: state.data?.me.send_enter === 0 || touchKeyboard.matches }));
+touchKeyboard.addEventListener("change", () => update({ hideComposerHint: touchKeyboard.matches }));
 
 function updateActivity(count = 0, snoozing = false) {
   update({ unread: count, snoozing });
@@ -262,6 +261,48 @@ function prepareTimeline(target) {
   highlightBlocks(target);
   scheduleEditExpiry(target);
 }
+
+// Timeline rows are static snapshots, including older pages held in the scroll window.
+function observeStatusExpiry() {
+  const selector = ".avatar-status-badge";
+  let timer, next = Infinity;
+  function check(badges) {
+    const now = Date.now();
+    let earliest = next;
+    for (const badge of badges) {
+      if (!badge.isConnected) continue;
+      const expires = Number(badge.dataset.statusUntil) * 1000;
+      const expired = expires > 0 && expires <= now;
+      if (badge.hidden !== expired) badge.hidden = expired;
+      if (expires > now) earliest = Math.min(earliest, expires);
+    }
+    if (earliest >= next) return;
+    clearTimeout(timer);
+    next = earliest;
+    timer = setTimeout(refresh, Math.min(next - now, 2147483647));
+  }
+  function refresh() {
+    clearTimeout(timer);
+    next = Infinity;
+    update({ now: Date.now() / 1000 });
+    check(document.querySelectorAll(`${selector}[data-status-until]`));
+  }
+  new MutationObserver(records => {
+    const badges = new Set();
+    for (const record of records) {
+      if (record.type === "attributes") badges.add(record.target);
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches(selector)) badges.add(node);
+        for (const badge of node.querySelectorAll(`${selector}[data-status-until]`)) badges.add(badge);
+      }
+    }
+    check(badges);
+  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-status-until"] });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  refresh();
+}
+observeStatusExpiry();
 
 function openDialog(content, options = {}) {
   if (!dialog.open) focused = document.activeElement;
@@ -393,7 +434,7 @@ function syncSidebar() {
   collapsed = new Set(sections.filter((key) => local.get(collapseKey(key)) === "1"));
   update({ data, workspace: workspace(), now, collapsed });
 
-  const badge = $(".profile-status-badge");
+  const badge = $("#profile-toggle .avatar-status-badge");
   const status = badge ? badge.textContent + badge.title : "";
   if (status !== observedStatus && !matchMedia("(prefers-reduced-motion: reduce)").matches &&
       document.documentElement.dataset.motion !== "true")
@@ -1708,9 +1749,9 @@ composer.addEventListener("input", () => {
   if (!state.editing) local.set(draftKey(), composer.value);
 });
 function composerKey(event, field) {
-  if (event.key !== "Enter" || event.isComposing || event.defaultPrevented || field.disabled) return;
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.defaultPrevented || field.disabled) return;
   const lineBreak = event.shiftKey || touchKeyboard.matches || state.data?.me?.send_enter === 0;
-  if (!(event.ctrlKey || event.metaKey)) {
+  if (event.shiftKey || !(event.ctrlKey || event.metaKey)) {
     if (markupLineBreak(field, lineBreak)) {
       event.preventDefault();
       return;
@@ -1969,6 +2010,24 @@ async function runMeeting(action, value) {
   const controller = await meeting;
   if (version === selectedGeneration) await controller[action](value);
 }
+
+const advancedWrites = new Set();
+async function toggleAdvanced(target, preference) {
+  const navigation = workspaceNavigation, key = `${state.workspace}:${preference}`;
+  if (advancedWrites.has(key)) return;
+  advancedWrites.add(key);
+  target.setAttribute("aria-busy", "true");
+  try {
+    const saved = await api(workspacePath() + "/account/advanced", { [preference]: state.data.me[preference] === 0 });
+    if (navigation !== workspaceNavigation) return;
+    const me = { ...state.data.me, [preference]: saved[preference] };
+    setAccount(me);
+    applyPreferences(me);
+  } finally {
+    target.removeAttribute("aria-busy");
+    advancedWrites.delete(key);
+  }
+}
 const panels = createPanels({
   $,
   api,
@@ -2220,15 +2279,8 @@ const operations = {
     return panels.preferences("profile");
   },
   "own-profile": () => panels.profile(state.data.me.id),
-  "toggle-format": async () => {
-    const current = state.data.me;
-    const me = await api(workspacePath() + "/account/advanced", {
-      format_toolbar: current.format_toolbar === 0,
-      send_enter: current.send_enter !== 0, timezone_warning: current.timezone_warning !== 0,
-    });
-    setAccount(me);
-    applyPreferences(me);
-  },
+  "toggle-format": (target) => toggleAdvanced(target, "format_toolbar"),
+  "toggle-send-enter": (target) => toggleAdvanced(target, "send_enter"),
   schedule: (target) => schedule(target.form.elements.body),
   "schedule-reply": (target) => schedule(target.form.elements.body),
   "edit-scheduled": editScheduled,
@@ -2298,22 +2350,16 @@ const operations = {
   } }),
   "record-voice": (target) => recordMessage("voice", target.form),
   "record-video": (target) => recordMessage("video", target.form),
-  call: () => {
+  "start-call": (target) => {
+    const channel = selected();
+    if (!canPost(channel)) return;
     if (!state.data.calls) return popup("Calls aren’t configured", mountNotice("calls-unavailable"));
-    if (selected().room) return runMeeting("join", selected().room);
-    const fields = mountPromptFields({ kind: "call", value: callPreference("mode", state.data.me.call_mode || "video") });
-    return modalForm(
-          "Start a call",
-          fields,
-          "Start call",
-          async (data) => {
-            dialog.close();
-            await runMeeting("start", data.get("mode")).catch(showError);
-            return false;
-          },
-        );
+    return channel.room ? runMeeting("join", channel.room) : runMeeting("start", target.dataset.mode);
   },
-  "join-call": () => selected().room && runMeeting("join", selected().room),
+  "join-call": () => {
+    const channel = selected();
+    if (channel?.joined && !channel.archived && channel.room) return runMeeting("join", channel.room);
+  },
   "join-history-call": (target) => runMeeting("join", target.dataset.room),
   "open-call-thread": (target) => {
     const thread = +target.dataset.thread;

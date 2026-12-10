@@ -1,12 +1,13 @@
 <script>
   import Avatar from "./Avatar.svelte";
+  import CallIcon from "./CallIcon.svelte";
   import ComposerActions from "./ComposerActions.svelte";
   import ComposerFormat from "./ComposerFormat.svelte";
   import ConversationBadge from "./ConversationBadge.svelte";
   import Loading from "./Loading.svelte";
   import SidebarGroups from "./SidebarGroups.svelte";
   import WorkspaceIcon from "./WorkspaceIcon.svelte";
-  import { canPost, displayName, presence, unreadLabel } from "./presentation.js";
+  import { avatarStatus, canPost, displayName, presence, unreadLabel } from "./presentation.js";
 
   let { ui } = $props();
   let profileOpen = $state(false);
@@ -21,12 +22,7 @@
   const details = $derived($ui.details);
   const dm = $derived(channel?.kind === "dm");
   const canWrite = $derived(!channel || canPost(channel));
-  const status = $derived.by(() => {
-    if (!me || (!me.live_call_status && me.status_until > 0 && me.status_until <= $ui.now)) return {};
-    return me.live_call_status
-      ? { text: me.live_call_status, emoji: me.live_call_emoji }
-      : { text: me.status_text, emoji: me.status_emoji };
-  });
+  const status = $derived(avatarStatus(me, $ui.now));
   const alternate = $derived(me?.display_name && me.display_name !== me.name
     ? me.show_display ? me.name : me.display_name.startsWith("@") ? me.display_name : "@" + me.display_name : "");
   const unreadOther = $derived(($ui.data?.unread_by_workspace || []).reduce((sum, row) =>
@@ -35,7 +31,10 @@
   const snoozing = $derived($ui.snoozing);
   const activityLabel = $derived("Activity" + ($ui.unread ? ", " + unreadLabel($ui.unread) + " unread" : "") +
     (snoozing ? ", notifications snoozed" : ""));
-  const callLabel = $derived(channel?.room ? "Join call" : "Start call");
+  const canJoinCall = $derived(channel?.joined && !channel.archived && channel.room);
+  const canStartCall = $derived(canPost(channel));
+  const appleKeyboard = /^(mac|ip)/i.test(navigator.userAgentData?.platform || navigator.platform);
+  const sendWithEnter = $derived($ui.sendWithEnter !== false);
 
   function closeMenus({ target }) {
     if (!(target instanceof Element)) return;
@@ -65,12 +64,12 @@
         <button id="activity-button" class="icon-button activity-trigger" type="button" data-do="activity" title={snoozing ? "Activity · Notifications snoozed" : "Activity"} aria-label={activityLabel} class:snoozed={snoozing}><i class="icon i-bell" aria-hidden="true"></i><span data-activity-count hidden={!$ui.unread}>{unreadLabel($ui.unread || 0)}</span></button>
         <div class="profile-wrap">
             <button class="top-profile" type="button" aria-label="Profile menu" onclick={() => profileOpen = !profileOpen} aria-expanded={profileOpen} id="profile-toggle">
-                {#if me}<Avatar person={me} presence={presence(me, "seen", $ui.now)} />{:else}<span class="avatar lavender">·</span>{/if}
-                {#if status.emoji}<span class="profile-status-badge" title={status.text}>{status.emoji}</span>{/if}</button>
+                {#if me}<Avatar person={me} presence={presence(me, "seen", $ui.now)} now={$ui.now} />{:else}<span class="avatar lavender">·</span>{/if}
+            </button>
             <div class="pop-menu align-right account-menu" aria-label="Account actions" hidden={!profileOpen}>
                 <div id="profile-label">
                     {#if me}
-                        <div class="account-summary"><Avatar person={me} presence={presence(me, "seen", $ui.now)} />
+                        <div class="account-summary"><Avatar person={me} presence={presence(me, "seen", $ui.now)} now={$ui.now} />
                             <div><b>{displayName(me, me.show_display)}{#if alternate} <span class="alternate-name">({alternate})</span>{/if}</b><small>{me.email}</small></div>
                         </div>
                         {#if status.emoji || status.text || snoozing}
@@ -155,8 +154,18 @@
                         {#if details?.member_count}<button type="button" class="face-count" data-do="details" title="Channel members"
                             aria-label="Channel members">{details.member_count}</button>{/if}
                     </div>
-                    <span class="header-divider"></span>
-                    <button class="call-button" type="button" data-do="call" id="call-button" hidden={!canWrite && !(channel?.joined && !channel.archived && channel.room)} aria-label={callLabel}><i class="icon i-video" aria-hidden="true"></i><span>{callLabel}</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
+                    {#if canJoinCall || canStartCall}
+                        <span class="header-divider"></span>
+                        <div class="call-tools">
+                            {#if canJoinCall}
+                                <button class="call-button join-call-button" type="button" data-do="join-call" aria-label="Join call"
+                                  title={channel.room_mode === "voice" ? "Join audio call" : "Join video call"}><CallIcon mode={channel.room_mode} /><span>Join call</span></button>
+                            {:else}
+                                <button class="call-button" type="button" data-do="start-call" data-mode="voice" aria-label="Start audio call" title="Start audio call"><CallIcon mode="voice" /></button>
+                                <button class="call-button" type="button" data-do="start-call" data-mode="video" aria-label="Start video call" title="Start video call"><CallIcon mode="video" /></button>
+                            {/if}
+                        </div>
+                    {/if}
                     <button class="icon-button details-button" class:selected={$ui.drawerOpen} aria-expanded={$ui.drawerOpen} data-do="details" aria-label="Toggle channel details" title="Channel details"><i class="icon i-panel-right" aria-hidden="true"></i></button>
                 </div>
                 {#if compose}
@@ -220,7 +229,12 @@
                     <div class="composer-input"><textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea></div>
                     <ComposerActions />
                 </form>
-                <p class="composer-hint" hidden={$ui.hideComposerHint}><kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</p>
+                <button class="composer-hint" type="button" data-do="toggle-send-enter" hidden={$ui.hideComposerHint}
+                  aria-label="Send messages with Enter" aria-pressed={sendWithEnter}
+                  title={sendWithEnter ? `Use ${appleKeyboard ? "Command" : "Ctrl"}+Enter to send` : "Use Enter to send"}>
+                    {#if sendWithEnter}<kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line
+                    {:else}<kbd>{appleKeyboard ? "⌘" : "Ctrl"}</kbd> + <kbd>Enter</kbd> to send{/if}
+                </button>
             </div>
         </section>
         <section class="panel-page" id="panel-page" hidden={!$ui.panel}></section>

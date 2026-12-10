@@ -31,6 +31,4 @@
 {:else if kind === "link"}
   <label>Link text<input name="label" {value} data-focus></label>
   <label>URL<input type="url" name="url" required placeholder="https://"></label>
-{:else if kind === "call"}
-  <label>Meeting type<select name="mode" {value}><option value="video">Video call</option><option value="voice">Voice call</option></select></label>
 {/if}

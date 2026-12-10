@@ -1,6 +1,7 @@
 <script>
   import Actions from './Actions.svelte';
   import Attachments from './Attachments.svelte';
+  import Avatar from '../workspace/Avatar.svelte';
 
   let { message: m, page, preview = false } = $props();
   const call = $derived(m.system_event === 'call_started');
@@ -11,21 +12,12 @@
   const contact = $derived(!system && m.user_id && m.workspace_member);
   const active = $derived(call && m.call_room && m.call_ready && !m.call_ended && m.pinnable);
   const voice = $derived(m.call_mode === 'voice' || m.body === 'Voice call started');
-  const colours = ['lavender', 'pink', 'violet', 'teal', 'peach', 'blue', 'green'];
   function duration(seconds) {
     if (seconds < 60) return 'Less than a minute';
     const minutes = Math.floor(seconds / 60);
     return minutes < 60 ? minutes + ' min' : Math.floor(minutes / 60) + ' hr ' + minutes % 60 + ' min';
   }
 </script>
-
-{#snippet avatar()}
-  <span class="avatar-wrap"><span class={'avatar ' + (colours.includes(m.color) ? m.color : 'lavender')} title={m.name}>
-    {#if m.avatar_version && m.avatar_user}
-      <img src={(m.profile_ws ? '/w/' + m.profile_ws : '') + '/avatars/' + m.avatar_user + '?v=' + m.avatar_version} alt="" loading="lazy">
-    {:else}{m.initials || '?'}{/if}
-  </span></span>
-{/snippet}
 
 <article class="message" class:group={!call} class:system-message={system} class:call-history={call}
     data-unread-activity={!preview && page.auto_read && m.unread_activity || undefined}
@@ -36,9 +28,9 @@
   {#if system}
     <span class="system-message-icon" aria-hidden="true"><i class={'icon i-' + (call ? (voice ? 'mic' : 'video') : conversion ? 'lock' : m.deleted_at ? 'trash' : 'circle-dot')}></i></span>
   {:else if contact}
-    <button type="button" class="author-avatar" data-do="mention-profile" aria-haspopup="dialog" data-user={m.user_id} aria-label={'View profile for ' + m.name}>{@render avatar()}</button>
+    <button type="button" class="author-avatar" data-do="mention-profile" aria-haspopup="dialog" data-user={m.user_id} aria-label={'View profile for ' + m.name}><Avatar person={m} /></button>
   {:else}
-    {@render avatar()}
+    <Avatar person={m} />
   {/if}
   <div class="message-content">
     <div class="message-byline">
@@ -50,9 +42,6 @@
       {#if !call && !m.deleted_at}
         {#if m.bot}<small class="author-bot">Bot</small>{/if}
         {#if m.imported}<small class="author-bot" title="Imported from a Slack archive">Imported</small>{/if}
-        {#if m.status_emoji && (!m.status_until || m.status_until > Date.now() / 1000)}
-          <span class="author-status" title={m.status_text}>{m.status_emoji}</span>
-        {/if}
         {#if m.edited}<small>(edited)</small>{/if}
       {/if}
       {#if m.pinned}<small class="pinned-label"><i class="icon i-pin" aria-hidden="true"></i> Pinned</small>{/if}

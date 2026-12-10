@@ -1,6 +1,5 @@
 <script>
   import { onMount, untrack } from "svelte";
-  import { callPreference, rememberCallPreference } from "../media/device-preferences.js";
   import Avatar from "../workspace/Avatar.svelte";
   import { bindMentions, configurePush, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "./account.js";
   import { modified, presence } from "./presentation.js";
@@ -61,10 +60,7 @@
     if (busy) return;
     busy = true;
     try {
-      const mode = action === "calls" && payload.call_mode;
-      if (mode) delete payload.call_mode;
       const next = await onSave(action, payload);
-      if (mode) rememberCallPreference("mode", mode);
       if (next) { account = next; photo = next; }
       if (action === "status") expiry = next?.status_until > Date.now() / 1000 ? "custom" : "0";
     } catch (error) { toast(error.message); }
@@ -245,7 +241,6 @@
             <label class="preference-check"><input name="auto_timezone" type="checkbox" checked={!account.timezone_manual}><span>Detect time zone automatically</span></label>
             {@render choices("clock","Time format",account.clock,[["locale","Browser default"],["12","12-hour"],["24","24-hour"]])}
           {:else if tab === "calls"}
-            {@render choices("call_mode","Default call type on this device",callPreference("mode",account.call_mode || "video"),[["video","Video"],["voice","Voice"]])}
             {@render field("Status during calls","call_status",account.call_status,120,{placeholder:"In a call"})}
             {@render field("Emoji during calls","call_emoji",account.call_emoji,32,{placeholder:"📞"})}
             <p class="form-caption">Your regular status returns when you leave the call.</p>

@@ -344,11 +344,11 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             /* ponytail: unread stops at 100 because the sidebar shows 99+; keep per-user counters if exact counts matter. */
             "CASE WHEN ?1=0 THEN (SELECT count(*) FROM (SELECT 1 FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
             "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?2 LIMIT 100)) ELSE 0 END unread,"
-            "c.last_message_id latest,"
-            "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL AND rr.ready=1) room "
+            "c.last_message_id latest,rr.id room,rr.mode room_mode "
             "FROM (SELECT *," CHAT_GROUP_DM("channels") " group_dm FROM channels) c "
             "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?2 "
             "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?2 "
+            "LEFT JOIN rooms rr ON rr.channel_id=c.id AND rr.ended IS NULL AND rr.ready=1 "
             "LEFT JOIN channel_members other ON c.kind='dm' AND other.channel_id=c.id AND "
             "other.user_id=(SELECT min(user_id) FROM channel_members WHERE channel_id=c.id AND user_id<>?2) "
             "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN workspace_profiles up ON up.workspace_id=c.workspace_id AND up.user_id=u.id "
@@ -914,9 +914,6 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     bare_html_format(b, contact ? "</button><time data-time=\"%lld\"></time>" : "</b><time data-time=\"%lld\"></time>", val(m, "created"));
     if (flag(m,"bot")) bare_html_format(b, "<small class=\"author-bot\">Bot</small>");
     if (flag(m,"imported")) bare_html_format(b, "<small class=\"author-bot\" title=\"Imported from a Slack archive\">Imported</small>");
-    if (*str(m,"status_emoji") && (!val(m,"status_until") || val(m,"status_until")>time(NULL))) {
-        bare_html_format(b, "<span class=\"author-status\" title=\"%s\">%s</span>", str(m,"status_text"), str(m,"status_emoji"));
-    }
     if (val(m, "edited"))
         bare_html_format(b, "<small>(edited)</small>");
     if (flag(m,"pinned"))
