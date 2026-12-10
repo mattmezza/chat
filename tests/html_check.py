@@ -13,6 +13,7 @@ import sys
 REVIEWED_RAW = {
     "chat.c": {"timeline_html"},
     "db.c": {"html_raw"},
+    "delivery.c": {"smtp_rendered_mail"},  # Inserts the escaped HTML from bare_mail_render.
     "jobs.c": {"scheduled_card"},
     "panel_views.c": {"view_page", "field", "view_dialog"},
 }

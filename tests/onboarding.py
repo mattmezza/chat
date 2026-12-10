@@ -238,6 +238,12 @@ def take_mail(smtp, address, subject):
     html = message.get_body(preferencelist=("html",)).get_content()
     plain = message.get_body(preferencelist=("plain",)).get_content()
     assert "Super Simple Chat" in html and "Super Simple Chat" in plain
+    assert any(part["Content-ID"]=="<product@supersimple.chat>" for part in message.walk())
+    assert 'src="cid:product@supersimple.chat"' in html
+    if subject.startswith("Reset "):
+        assert "<small>Workspace</small>" not in html
+    else:
+        assert "<small>Workspace</small>" in html
     app_url = re.search(r"Open Super Simple Chat\r?\n(http://127\.0\.0\.1:[0-9]+/)\r?\n",plain)[1]
     assert f'href="{app_url}"' in html and ">Open Super Simple Chat</a>" in html
     return plain

@@ -131,10 +131,11 @@ static const char *accent(const char *color)
     return "#2044b0";
 }
 
-static bool send_account_mail(const app_state *app, const char *to, const char *workspace, const char *color,
+static bool send_account_mail(const app_state *app, const char *to, Json *brand,
                               const char *inviter, const char *kind, const char *token)
 {
     bool reset = !strcmp(kind,"reset"), invited = !strcmp(kind,"invite");
+    const char *workspace=reset ? "Super Simple Chat" : str(brand,"name");
     char url[430];
     snprintf(url,sizeof(url),"%s/login?%s=%s", app->origin, !strcmp(kind,"join") ? "verify" : kind, token);
     const bare_mail_template template = {
@@ -142,20 +143,13 @@ static bool send_account_mail(const app_state *app, const char *to, const char *
             invited ? BARE_STR("{{inviter}} invited you to {{workspace}}") : BARE_STR("Confirm your email for {{workspace}}"),
         .text=BARE_STR("{{heading}}\n\n{{why}}\n\n{{action}}\n{{url}}\n\n{{expiry}}\n{{ignore}}\n\n"
             "Open Super Simple Chat\n{{origin}}/\n\nThis email was sent to {{email}} by Super Simple Chat.\n"),
-        .html=BARE_STR("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{{heading}}</title></head>"
-            "<body style=\"margin:0;background:#f0f3f9;color:#1b2b47;font:16px/1.6 Arial,sans-serif\">"
-            "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\"><tr><td align=\"center\" style=\"padding:32px 12px\">"
-            "<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" style=\"max-width:560px;background:#fff;"
-            "border:1px solid #dfe6f3;border-radius:20px\"><tr><td style=\"border-radius:19px 19px 0 0;background:{{accent}};"
-            "color:#fff;padding:22px 28px;font-size:17px;font-weight:bold\">{{workspace}}</td></tr>"
-            "<tr><td style=\"padding:24px 28px 30px\"><h1 style=\"font-size:27px;line-height:1.2;margin:0 0 16px\">{{heading}}</h1>"
+        .html=BARE_STR("<h1 style=\"font-size:27px;line-height:1.2;margin:0 0 16px\">{{heading}}</h1>"
             "<p>{{why}}</p><table role=\"presentation\" cellspacing=\"0\"><tr><td bgcolor=\"{{accent}}\" "
             "style=\"border-radius:9px\"><a href=\"{{url}}\" style=\"display:inline-block;color:white;padding:11px 20px;"
             "text-decoration:none;font-weight:bold\">{{action}}</a></td></tr></table><p>{{expiry}} {{ignore}}</p>"
             "<p style=\"font-size:13px;border-top:1px solid #dfe6f3;padding-top:16px;color:#51627a\">"
             "<a href=\"{{origin}}/\" style=\"color:{{accent}};font-weight:bold\">Open Super Simple Chat</a><br>"
-            "This email was sent to {{email}} by Super Simple Chat.</p></td></tr></table></td></tr></table></body></html>")
+            "This email was sent to {{email}} by Super Simple Chat.</p>")
     };
     char explanation[400];
     if (invited) snprintf(explanation, sizeof(explanation), "%s invited you to join %s on Super Simple Chat.", inviter, workspace);
@@ -164,7 +158,7 @@ static bool send_account_mail(const app_state *app, const char *to, const char *
     const bare_template_field fields[] = {
         {.name="heading",.value=bytes(reset?"Set a new password":invited?"You’re invited":"Confirm your email")},
         {.name="workspace",.value=bytes(workspace)}, {.name="inviter",.value=bytes(inviter)},
-        {.name="accent",.value=bytes(accent(color))}, {.name="url",.value=bytes(url)}, {.name="why",.value=bytes(explanation)},
+        {.name="accent",.value=bytes(accent(str(brand,"color")))}, {.name="url",.value=bytes(url)}, {.name="why",.value=bytes(explanation)},
         {.name="action",.value=bytes(reset?"Reset password":invited?"Accept invitation":"Continue to signup")},
         {.name="expiry",.value=bytes(reset?"The link expires in 30 minutes.":invited?"The invitation expires in seven days.":
             "The link expires in 60 minutes.")},
@@ -172,11 +166,7 @@ static bool send_account_mail(const app_state *app, const char *to, const char *
             "If you didn’t request this email, you can ignore it.")},
         {.name="email",.value=bytes(to)}, {.name="origin",.value=bytes(app->origin)}
     };
-    bare_mail_content content = {0};
-    if (bare_mail_render(&template,fields,sizeof(fields)/sizeof(*fields),&content) != BARE_OK) return false;
-    bool sent = smtp_mail_send(to,&content);
-    bare_mail_content_destroy(&content);
-    return sent;
+    return smtp_workspace_mail(app,to,brand,&template,fields,sizeof(fields)/sizeof(*fields));
 }
 
 bool invitation_mail_deliver(const app_state *app, const bare_job *job)
@@ -186,7 +176,7 @@ bool invitation_mail_deliver(const app_state *app, const bare_job *job)
     sqlite3 *db=db_begin(app,true,&tx);
     if (!db) return false;
     if (!mail_job_active(db,job)) return db_end(tx,false);
-    Json *details=rows(db,"SELECT i.email,i.mail_inviter,w.name,w.color,i.role,i.channel_id FROM invitations i "
+    Json *details=rows(db,"SELECT i.email,i.mail_inviter," MAIL_WORKSPACE_FIELDS ",i.role,i.channel_id FROM invitations i "
         "JOIN workspaces w ON w.id=i.workspace_id WHERE i.invite_id=? AND i.mail_status='queued' "
         "AND i.accepted IS NULL AND i.expires>unixepoch()","s",id);
     Json *row=json_object_array_get_idx(details,0);
@@ -206,7 +196,7 @@ bool invitation_mail_deliver(const app_state *app, const bare_job *job)
          * together when the invitation is accepted, replaced, revoked or expires. */
         sha(token,digest);
         delivered=db_end(tx,run_sql(db,"INSERT INTO invitation_mail_links(digest,invite_id) VALUES(?,?)","ss",digest,id)) &&
-            send_account_mail(app,recipient,str(row,"name"),str(row,"color"),str(row,"mail_inviter"),"invite",token) &&
+            send_account_mail(app,recipient,row,str(row,"mail_inviter"),"invite",token) &&
             (db=db_begin(app,true,&tx)) && db_end(tx,mail_job_active(db,job) &&
                 run_sql(db,"UPDATE invitations SET mail_status='sent' WHERE invite_id=? AND mail_status='queued'","s",id));
     }
@@ -258,7 +248,7 @@ bool account_mail_deliver(const app_state *app, const bare_job *job)
     sqlite3 *db = db_begin(app,true,&tx);
     if (!db) return false;
     if (!mail_job_active(db,job)) return db_end(tx,false);
-    Json *request = rows(db,"SELECT r.kind,r.email,r.workspace_id,r.signup_link_id,w.name,w.color FROM account_mail_requests r "
+    Json *request = rows(db,"SELECT r.kind,r.email,r.workspace_id,r.signup_link_id," MAIL_WORKSPACE_FIELDS " FROM account_mail_requests r "
         "LEFT JOIN workspaces w ON w.id=r.workspace_id LEFT JOIN signup_links l ON l.id=r.signup_link_id "
         "WHERE r.id=? AND r.created>=unixepoch()-900 AND (r.kind='reset' OR (l.workspace_id=r.workspace_id AND l.revoked=0))", "s",id);
     Json *entry = json_object_array_get_idx(request,0);
@@ -283,7 +273,7 @@ bool account_mail_deliver(const app_state *app, const bare_job *job)
         ready=db_end(tx,run_sql(db,"INSERT INTO account_tokens(token,kind,email,workspace_id,expires,signup_link_id) "
             "VALUES(?,?,?,nullif(?,0),unixepoch()+?,nullif(?,0))","sssiii",digest,kind,email,workspace,
             reset ? 1800LL : 3600LL,val(entry,"signup_link_id"))) &&
-            send_account_mail(app,email,reset ? "Super Simple Chat" : str(entry,"name"),str(entry,"color"),"",kind,token) &&
+            send_account_mail(app,email,reset ? NULL : entry,"",kind,token) &&
             (db=db_begin(app,true,&tx)) && db_end(tx,mail_job_active(db,job) &&
                 run_sql(db,"DELETE FROM account_mail_requests WHERE id=?","s",id));
     }

@@ -146,18 +146,7 @@ void view_workspace_icon(Buffer *b, Id workspace, Id version, const char *name)
         bare_html_format(b,"<img src=\"/w/%lld/icon?v=%lld\" alt=\"\" width=\"48\" height=\"48\">",workspace,version);
     else {
         char initials[9]={0};
-        size_t used=0;
-        const char *word=name;
-        for (size_t i=0;i<2;++i) {
-            word+=strspn(word," \t");
-            if (!*word) break;
-            size_t length=1;
-            while (((unsigned char)word[length] & 0xc0)==0x80 && length<4) ++length;
-            memcpy(initials+used,word,length);
-            if (initials[used]>='a' && initials[used]<='z') initials[used]-='a'-'A';
-            used+=length;
-            word+=strcspn(word," \t");
-        }
+        workspace_initials(name,initials);
         bare_html_text(b,*initials?initials:"·");
     }
     bare_html_format(b,"</span>");

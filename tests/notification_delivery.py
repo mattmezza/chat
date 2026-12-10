@@ -1,5 +1,5 @@
 """Verify bare's digest job over verified TLS and the Web Push setup surface."""
-from base64 import urlsafe_b64encode
+from base64 import b64decode, urlsafe_b64encode
 from email import policy
 from email.parser import BytesParser
 import os
@@ -96,6 +96,10 @@ def run(temp):
             root = owner.call("/state")
             ws = root["workspaces"][0]["id"]
             assert root["upload_max"] == 1024
+            name="Design & Research"
+            owner.settings(ws,"appearance",{"name":name,"color":"ocean"})
+            logo=b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6XBrXcAAAAASUVORK5CYII=")
+            owner.call(f"/w/{ws}/icon",logo,mime="image/png")
             channel = owner.call(f"/w/{ws}/state")["channels"][0]["id"]
             route = f"/w/{ws}/c/{channel}"
             owner.call(route+"/media?name=ok.bin",b"x"*1024,mime="application/octet-stream",code=201)
@@ -131,10 +135,15 @@ def run(temp):
             mail = BytesParser(policy=policy.default).parsebytes(smtp.captured.get(timeout=50))
             assert time.time() >= until
             assert mail["To"] == rejected["To"] == "member@example.test"
-            assert mail["Subject"] == "Your Super Simple Chat activity digest"
+            assert mail["Subject"] == name+" activity digest"
             assert mail.get_content_type() == "multipart/alternative"
             plain = mail.get_body(preferencelist=("plain",)).get_content()
             html = mail.get_body(preferencelist=("html",)).get_content()
+            assert name in plain and "Design &amp; Research" in html
+            images={part["Content-ID"]:part.get_payload(decode=True) for part in mail.walk() if part.get_content_maintype()=="image"}
+            assert images["<workspace@supersimple.chat>"] == logo
+            assert images["<product@supersimple.chat>"] == (Path(__file__).resolve().parents[1]/"pwa/public/icon-192.png").read_bytes()
+            assert 'src="cid:workspace@supersimple.chat"' in html and 'src="cid:product@supersimple.chat"' in html
             activity = base+f"/app/{root['workspaces'][0]['url_key']}/activity"
             assert "Hi Tess" in plain and "Open Super Simple Chat" in plain and activity in plain
             assert f'href="{activity}"' in html and ">Open Super Simple Chat</a>" in html

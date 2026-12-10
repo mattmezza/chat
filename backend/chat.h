@@ -136,7 +136,10 @@ void dispatch_push(const app_state *, Id now);
 void queue_due_digests(const app_state *, Id now);
 bool digest_mail_deliver(const app_state *, const bare_job *);
 bool smtp_mail_configured(void);
-bool smtp_mail_send(const char *recipient, const bare_mail_content *);
+void workspace_initials(const char *name, char initials[9]);
+#define MAIL_WORKSPACE_FIELDS "w.name,w.color,w.icon_key,w.icon_storage,w.icon_mime,w.icon_bytes"
+bool smtp_workspace_mail(const app_state *, const char *recipient, Json *workspace, const bare_mail_template *,
+                         const bare_template_field *, size_t);
 bool mail_job_active(sqlite3 *, const bare_job *);
 bare_response *push_settings(bare_request *);
 void chat_schedule(void *, const bare_worker_control *);

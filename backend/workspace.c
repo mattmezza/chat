@@ -7,6 +7,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+void workspace_initials(const char *name, char initials[9])
+{
+    size_t used=0;
+    const char *word=name;
+    for (size_t i=0;i<2;++i) {
+        word+=strspn(word," \t");
+        if (!*word) break;
+        size_t length=1;
+        while (((unsigned char)word[length] & 0xc0)==0x80 && length<4) ++length;
+        memcpy(initials+used,word,length);
+        if (initials[used]>='a' && initials[used]<='z') initials[used]-='a'-'A';
+        used+=length;
+        word+=strcspn(word," \t");
+    }
+    initials[used]='\0';
+}
+
 static const char channel_name_error[] =
     "Start the channel name with a lowercase letter or number. Use up to 80 lowercase letters, numbers, hyphens, or underscores.";
 
