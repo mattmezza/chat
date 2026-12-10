@@ -94,7 +94,7 @@ let modalOptions = {};
 let detailRequest, channelDetails;
 let dmSession;
 let collapsed = new Set();
-let scheduleVersion, scheduleRequest;
+let scheduleVersion;
 let updateTarget, updateCursor, pendingUpdate, applyingUpdate = false, catchingUp = false;
 const live = liveUpdates(queueUpdate, checkUpdates, updateTyping);
 
@@ -820,7 +820,6 @@ function resetConversation(id) {
   timeline.replaceChildren();
   timeline.style.removeProperty("padding-top");
   timeline.style.removeProperty("padding-bottom");
-  scheduleRequest?.abort();
   clearScheduled($("#conversation-scheduled"));
   scheduleVersion = undefined;
   clearContext(true);
@@ -995,7 +994,6 @@ async function selectChannel(
   await Promise.all([
     loadTimeline({ scroll: true, jump: jump ? thread || jump : 0, latest: !jump }),
     loadDetails(),
-    loadScheduled(),
   ]);
 }
 async function loadWorkspace(id) {
@@ -1009,12 +1007,12 @@ async function loadWorkspace(id) {
   }
   return data;
 }
-async function switchWorkspace(id, target = 0, push = true) {
+async function switchWorkspace(id, target = 0, push = true, initial = {}) {
   const navigation = ++workspaceNavigation;
   const done = pageProgress("Opening workspace…");
   let dataset;
   try {
-    dataset = await loadWorkspace(id);
+    dataset = initial.data ?? await loadWorkspace(id);
   } finally {
     done();
   }
@@ -1030,7 +1028,7 @@ async function switchWorkspace(id, target = 0, push = true) {
   }
   const channel = dataset.channels.find((row) => row.id === target) || dataset.channels[0];
   syncSidebar();
-  if (channel) await selectChannel(channel.id, { push, force: true });
+  if (channel) await selectChannel(channel.id, { push, force: true, jump: initial.jump, thread: initial.thread });
   else {
     state.channel = 0;
     drawerOpen(false);
@@ -1343,7 +1341,7 @@ async function openThread(id, jump = 0) {
     if (edge) paginate(edge).catch(showError);
   }, { passive: true });
   renderPending(id);
-  await Promise.all([loadTimeline({ section: id, jump }), loadScheduled()]);
+  await Promise.all([loadTimeline({ section: id, jump }), loadScheduled({ threadOnly: true })]);
 }
 function closeDrawer() {
   const thread = state.thread;
@@ -1977,37 +1975,47 @@ async function jumpToActivity(data) {
 }
 
 const scheduledContents = new WeakMap();
+const scheduledRequests = new WeakMap();
+const emptyScheduleVersion = "0000000000000000";
 function clearScheduled(slot) {
   if (!slot) return;
+  scheduledRequests.get(slot)?.abort();
+  scheduledRequests.delete(slot);
   scheduledContents.get(slot)?.();
   scheduledContents.delete(slot);
   slot.hidden = true;
 }
 
-async function loadScheduled() {
+async function loadScheduled({ force = false, threadOnly = false } = {}) {
   if (!state.channel || !conversationVisible() || !navigator.onLine) return;
-  scheduleRequest?.abort();
-  const request = new AbortController();
-  scheduleRequest = request;
+  if (!force && scheduleVersion === undefined) return;
   const route = path() + "/scheduled?data=1";
-  const scopes = [[0, $("#conversation-scheduled")]];
+  const scopes = threadOnly ? [] : [[0, $("#conversation-scheduled")]];
   if (state.thread) scopes.push([state.thread, $("#thread-scheduled")]);
-  try {
-    await Promise.all(scopes.filter(([, slot]) => slot).map(async ([thread, slot]) => {
+  if (!force && scheduleVersion === emptyScheduleVersion) {
+    for (const [, slot] of scopes) clearScheduled(slot);
+    return;
+  }
+  await Promise.all(scopes.filter(([, slot]) => slot).map(async ([thread, slot]) => {
+    scheduledRequests.get(slot)?.abort();
+    const request = new AbortController();
+    scheduledRequests.set(slot, request);
+    try {
       const content = await api(route + "&thread=" + thread, undefined, { signal: request.signal });
       if (request.signal.aborted || !slot.isConnected) return;
+      scheduledRequests.delete(slot);
       clearScheduled(slot);
       if (content.length) {
         slot.hidden = false;
         scheduledContents.set(slot, panels.scheduledContent(slot, content));
         highlightBlocks(slot);
       }
-    }));
-  } catch {
-    if (!request.signal.aborted) scheduleVersion = undefined;
-  } finally {
-    if (scheduleRequest === request) scheduleRequest = undefined;
-  }
+    } catch {
+      if (!request.signal.aborted) scheduleVersion = undefined;
+    } finally {
+      if (scheduledRequests.get(slot) === request) scheduledRequests.delete(slot);
+    }
+  }));
 }
 
 const resources = $("#channel-resources");
@@ -2100,7 +2108,7 @@ function schedule(field) {
         local.remove(draftKey());
         clearContext();
       }
-      if (path() === route) await loadScheduled();
+      if (path() === route) await loadScheduled({ force: true, threadOnly: !!thread });
       await composerScopes.get(field.form)?.refresh?.();
     }
     await finishDM(draft, target.channel);
@@ -2110,7 +2118,7 @@ function schedule(field) {
 
 async function refreshScheduledView() {
   if (state.view === "scheduled") await panels.scheduled({ history: false });
-  else await loadScheduled();
+  else await loadScheduled({ force: true });
 }
 
 async function editScheduled(target) {
@@ -2598,27 +2606,36 @@ scroller.addEventListener("scroll", () => {
   scrollRefresh = setTimeout(() => refreshTimelines().catch(() => {}), 180);
 }, { passive: true });
 async function boot() {
-  const root = await api("/state");
-  state.data = root;
-  const openAt = readLocation(startLocation, root.workspaces);
+  const hint = Number($("meta[name=workspace-id]")?.content);
+  const initialData = hint ? await loadWorkspace(hint).catch(reason => {
+    if (reason.status !== 403) throw reason;
+    return null;
+  }) : null;
+  const initialState = initialData ?? await api("/state");
+  state.data = initialState;
+  const openAt = readLocation(startLocation, initialState.workspaces);
+  const view = openAt.get("view"), channel = Number(openAt.get("c"));
+  const jump = Number(openAt.get("m")) || 0, thread = Number(openAt.get("t")) || 0;
   const ws =
-    root.workspaces.find((w) => w.id === Number(openAt.get("w"))) ||
-    root.workspaces[0];
-  if (ws) await switchWorkspace(ws.id, Number(openAt.get("c")), null);
+    initialState.workspaces.find((w) => w.id === Number(openAt.get("w"))) ||
+    initialState.workspaces[0];
+  if (ws) await switchWorkspace(ws.id, channel, null, {
+    data: ws.id === hint ? initialData : null,
+    jump: view ? 0 : jump,
+    thread: view ? 0 : thread,
+  });
   else {
     await syncSidebar();
     showEmptyWorkspace("no-workspaces");
   }
   const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if (detected && detected !== root.me.detected_timezone) {
+  if (detected && detected !== initialState.me.detected_timezone) {
     const base = state.workspace ? workspacePath() : "";
     const me = await api(base + "/account/detect-zone", { timezone: detected }).catch(() => null);
     if (me) setAccount(me);
   }
-  const initialChannel = +openAt.get("c");
-  if ((!initialChannel || initialChannel === state.channel) &&
-      !openAt.has("view") && !openAt.has("m") && !openAt.has("t")) {
-    if (state.view === "chat") setUrl(false);
+  if ((!channel || channel === state.channel) && !view) {
+    if (state.view === "chat") setUrl(false, { m: jump, t: thread });
   } else await openLocation(openAt);
   initialized = true;
   recoverOutbox();

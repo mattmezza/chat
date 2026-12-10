@@ -196,7 +196,7 @@ static bool workspace_route_exists(const char *screen, const char *selection)
 }
 
 static int workspace_page_status(bare_request *r, const Actor *actor, const char *key,
-                                 const char *screen, const char *selection)
+                                 const char *screen, const char *selection, Id *workspace)
 {
     Context c = {.req = r, .actor = actor, .db = request_db(r, false)};
     if (!c.db) return 503;
@@ -226,6 +226,7 @@ static int workspace_page_status(bare_request *r, const Actor *actor, const char
     } else if (status == 200 && (!strcmp(screen, "settings") || !strcmp(screen, "analytics")) && !admin(&c)) {
         status = 403;
     }
+    if (status == 200) *workspace = c.workspace;
     context_close(&c);
     return status;
 }
@@ -291,12 +292,22 @@ bare_response *home(bare_request *r)
     }
     const Actor *a = bare_request_actor(r);
 #ifdef APP_HTML
+    Id workspace = 0;
     if (*key) {
-        int status = workspace_page_status(r, a, key, screen, selection);
+        int status = workspace_page_status(r, a, key, screen, selection, &workspace);
         if (status != 200) return problem(r, status, status == 403 ? "This page requires permission." : "Page unavailable.");
+    } else {
+        sqlite3 *db = request_db(r, false);
+        if (db)
+            workspace = number(db, "SELECT workspace_id FROM members WHERE user_id=?1 "
+                "ORDER BY (workspace_id=?2) DESC, workspace_id LIMIT 1", "ii", a->id, integer(query(r,"w")));
+        request_close(r);
     }
+    char workspace_id[24];
+    snprintf(workspace_id, sizeof(workspace_id), "%lld", workspace);
     bare_html_field fields[] = {
         {.name = "csrf", .value = {a->csrf, 64}},
+        {.name = "workspace_id", .value = {workspace_id, strlen(workspace_id)}},
         {.name="asset_build",.value={app_asset_build,strlen(app_asset_build)}},
         {.name="version",.value=BARE_STR(CHAT_VERSION)},
         social_preview(r),
