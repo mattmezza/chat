@@ -109,7 +109,7 @@ void render_link_cards(Buffer *b,Json *cards)
 bare_response *link_icon(bare_request *r)
 {
     const Actor *actor=bare_request_actor(r);
-    sqlite3 *db=chat_db(bare_request_app_context(r));
+    sqlite3 *db=request_db(r,false);
     if (!db) return problem(r,503,"Link icon unavailable.");
     /* Icons are visible wherever the viewer can see a referencing message or bookmark. */
     sqlite3_stmt *s=sql(db,"SELECT icon,icon_type FROM link_cards WHERE id=?1 AND icon IS NOT NULL AND "
@@ -125,7 +125,7 @@ bare_response *link_icon(bare_request *r)
         ? bare_reply(r,200,col(s,1),(bare_str){sqlite3_column_blob(s,0),(size_t)sqlite3_column_bytes(s,0)})
         : problem(r,404,"Link icon unavailable.");
     sqlite3_finalize(s);
-    chat_close(db);
+    request_close(r);
     return response;
 }
 
@@ -275,8 +275,11 @@ static const char *image_type(const Download *d)
     return "";
 }
 
-static void fetch_metadata(sqlite3 *db,Id id,const char *url)
+/* Fetches with no transaction open, then stores the result in one write. */
+static void fetch_metadata(const app_state *app,Id id,const char *url)
 {
+    bare_tx *tx;
+    sqlite3 *db;
     char *page=malloc(196609);
     char *icon=malloc(65537);
     CURLU *parts=curl_url();
@@ -307,7 +310,7 @@ static void fetch_metadata(sqlite3 *db,Id id,const char *url)
         const char *name=strrchr(url,'/');
         snprintf(site.title,sizeof(site.title),"%s",name && name[1]?name+1:"Image");
     }
-    if (run_sql(db,"BEGIN IMMEDIATE","")) {
+    if ((db=db_begin(app,true,&tx))) {
         sqlite3_stmt *s=sql(db,"UPDATE link_cards SET title=?,description=?,icon_type=?,icon=?4,due=NULL,updated=unixepoch() "
             "WHERE id=?5","ssssi",site.title,site.description,mime,"",id);
         bool saved=s && (*mime ? sqlite3_bind_blob(s,4,icon,(int)image.len,SQLITE_TRANSIENT) : sqlite3_bind_null(s,4))==SQLITE_OK &&
@@ -316,10 +319,11 @@ static void fetch_metadata(sqlite3 *db,Id id,const char *url)
         saved=saved && run_sql(db,"UPDATE channels SET revision=revision+1 WHERE id IN "
             "(SELECT channel_id FROM channel_bookmarks WHERE link_id=?1 UNION "
             "SELECT m.channel_id FROM message_links l JOIN messages m ON m.id=l.message_id WHERE l.link_id=?1)","i",id);
-        if (!saved || !run_sql(db,"COMMIT","")) run_sql(db,"ROLLBACK","");
+        db_end(tx,saved);
     }
 done:
-    run_sql(db,"UPDATE link_cards SET due=NULL,updated=unixepoch() WHERE id=? AND due IS NOT NULL","i",id);
+    if ((db=db_begin(app,true,&tx)))
+        db_end(tx,run_sql(db,"UPDATE link_cards SET due=NULL,updated=unixepoch() WHERE id=? AND due IS NOT NULL","i",id));
     curl_url_cleanup(parts);
     free(icon);
     free(page);
@@ -329,18 +333,19 @@ done:
 void link_task(void *state, const bare_worker_control *control)
 {
     (void)control;
-    sqlite3 *db=chat_db(state);
+    bare_tx *tx;
+    sqlite3 *db=db_begin(state,true,&tx);
     if (!db) return;
     Id id=number(db,"SELECT id FROM link_cards p WHERE due<=unixepoch() AND "
         "(EXISTS(SELECT 1 FROM message_links WHERE link_id=p.id) OR "
         "EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=p.id)) ORDER BY due,id LIMIT 1","");
+    char *url=NULL;
     if (id && run_sql(db,"UPDATE link_cards SET due=unixepoch()+90 WHERE id=? AND due<=unixepoch()","i",id)
         && sqlite3_changes(db)==1) {
         sqlite3_stmt *s=sql(db,"SELECT url FROM link_cards WHERE id=?","i",id);
-        char *url=s && sqlite3_step(s)==SQLITE_ROW ? strdup(col(s,0)) : NULL;
+        url=s && sqlite3_step(s)==SQLITE_ROW ? strdup(col(s,0)) : NULL;
         sqlite3_finalize(s);
-        if (url) fetch_metadata(db,id,url);
-        free(url);
     }
-    chat_close(db);
+    if (db_end(tx,url!=NULL)) fetch_metadata(state,id,url);
+    free(url);
 }

@@ -311,7 +311,7 @@ bare_response *view_recent_chats(bare_request *r)
     }
     if (b.len) bare_html_format(&b, "</ul>");
     else bare_html_format(&b, "<p class=\"recent-status\">Other conversations you open will appear here.</p>");
-    chat_close(c.db);
+    context_close(&c);
     json_object_put(requested);
     return html(r, &b, 200);
 }

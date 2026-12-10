@@ -73,10 +73,13 @@ static Id digest_slot(const char *zone, Id now, int minute, char date[16], bool 
     return due>now ? due : now+60;
 }
 
-static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
+/* Claims commit first; each target then reads, sends and records its outcome in separate transactions. */
+static void dispatch_digest(const app_state *app, Id now)
 {
     if (!env("CHAT_SMTP_URL") || !env("CHAT_MAIL_FROM")) return;
-    if (!run_sql(db,"BEGIN IMMEDIATE","")) return;
+    bare_tx *tx;
+    sqlite3 *db=db_begin(app,true,&tx);
+    if (!db) return;
     Json *targets=rows(db,"SELECT workspace_id,user_id,failures FROM digest_due WHERE due<=? "
         "ORDER BY due,workspace_id,user_id LIMIT 4","i",now);
     for (size_t i=0;i<json_object_array_length(targets);i++) {
@@ -84,10 +87,11 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
         run_sql(db,"UPDATE digest_due SET due=? WHERE workspace_id=? AND user_id=?","iii",
             now+120,val(row,"workspace_id"),val(row,"user_id"));
     }
-    if (!run_sql(db,"COMMIT","")) { json_object_put(targets); return; }
+    if (!db_end(tx,true)) { json_object_put(targets); return; }
     for (size_t i=0;i<json_object_array_length(targets);i++) {
         Json *row=json_object_array_get_idx(targets,i);
         Id user=val(row,"user_id"), scope=val(row,"workspace_id"), failures=val(row,"failures");
+        if (!(db=db_begin(app,false,&tx))) break;
         Json *p=account_profile(db,user,scope);
         Json *unread=activity_rows(db,user,scope,0,0,true,101);
         Id count=0;
@@ -100,7 +104,22 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
             count++;
         }
         json_object_put(unread);
-        if (!p || (item(p,"email_digest") && !flag(p,"email_digest")) || !strcmp(str(p,"notify"),"nothing")) {
+        bool skip=!p || (item(p,"email_digest") && !flag(p,"email_digest")) || !strcmp(str(p,"notify"),"nothing");
+        const char *clock=str(p,"digest_time"), *zone=str(p,"digest_timezone");
+        int minute=strlen(clock)==5 ? 60*atoi(clock)+atoi(clock+3) : 540;
+        char today[16]="";
+        bool elapsed=false;
+        Id next=skip || !count ? 0 : digest_slot(zone,now,minute,today,&elapsed);
+        Id paused=val(p,"snoozed_until");
+        bool due=next && elapsed && paused<=now && !number(db,
+            "SELECT 1 FROM user_preferences WHERE workspace_id=? AND user_id=? AND digest_day=?","iis",scope,user,today);
+        db_end(tx,false);
+        bool sent=due && digest_render_send(app,p,count,workspace);
+        if (!(db=db_begin(app,true,&tx))) {
+            json_object_put(p);
+            break;
+        }
+        if (skip) {
             run_sql(db,"DELETE FROM digest_due WHERE workspace_id=? AND user_id=? AND due=?","iii",scope,user,now+120);
         } else if (!count) {
             run_sql(db,"DELETE FROM digest_due WHERE workspace_id=?1 AND user_id=?2 AND due=?3 AND NOT EXISTS("
@@ -110,15 +129,7 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
             run_sql(db,"UPDATE digest_due SET due=? WHERE workspace_id=? AND user_id=? AND due=?","iiii",
                 now+3600,scope,user,now+120);
         } else {
-            const char *clock=str(p,"digest_time"), *zone=str(p,"digest_timezone");
-            int minute=strlen(clock)==5 ? 60*atoi(clock)+atoi(clock+3) : 540;
-            char today[16]="";
-            bool elapsed=false;
-            Id next=digest_slot(zone,now,minute,today,&elapsed);
-            Id paused=val(p,"snoozed_until");
-            bool due=elapsed && paused<=now && !number(db,
-                "SELECT 1 FROM user_preferences WHERE workspace_id=? AND user_id=? AND digest_day=?","iis",scope,user,today);
-            if (due && digest_render_send(app,p,count,workspace)) {
+            if (sent) {
                 run_sql(db,"INSERT INTO user_preferences(workspace_id,user_id,digest_day) VALUES(?,?,?) "
                     "ON CONFLICT(workspace_id,user_id) DO UPDATE SET digest_day=excluded.digest_day","iis",scope,user,today);
                 failures=0;
@@ -133,14 +144,17 @@ static void dispatch_digest(const app_state *app, sqlite3 *db, Id now)
             run_sql(db,"UPDATE digest_due SET due=?,failures=? WHERE workspace_id=? AND user_id=? AND due=?",
                 "iiiii",next,failures,scope,user,now+120);
         }
+        db_end(tx,true);
         json_object_put(p);
     }
     json_object_put(targets);
 }
 
-static void dispatch_push(sqlite3 *db, Id now)
+static void dispatch_push(const app_state *app, Id now)
 {
-    if (!push_configured() || !run_sql(db,"BEGIN IMMEDIATE","")) return;
+    bare_tx *tx;
+    sqlite3 *db=push_configured() ? db_begin(app,true,&tx) : NULL;
+    if (!db) return;
     Json *targets=rows(db,"SELECT s.* FROM push_subscriptions s JOIN users recipient_user ON recipient_user.id=s.user_id "
         "WHERE s.next_attempt<=?1 "
         "AND EXISTS(SELECT 1 FROM activity a JOIN messages m ON m.id=a.message_id JOIN channels c ON c.id=m.channel_id "
@@ -151,17 +165,19 @@ static void dispatch_push(sqlite3 *db, Id now)
     for (size_t i=0;i<json_object_array_length(targets);i++)
         run_sql(db,"UPDATE push_subscriptions SET next_attempt=? WHERE id=?","ii",now+120,
             val(json_object_array_get_idx(targets,i),"id"));
-    if (!run_sql(db,"COMMIT","")) { json_object_put(targets); return; }
+    if (!db_end(tx,true)) { json_object_put(targets); return; }
     for (size_t i=0;i<json_object_array_length(targets);i++) {
         Json *target=json_object_array_get_idx(targets,i);
         Id id=val(target,"id"), user=val(target,"user_id"), cursor=val(target,"last_activity");
+        if (!(db=db_begin(app,false,&tx))) break;
         Json *list=push_activity_rows(db,user,cursor,now);
         Id count=(Id)json_object_array_length(list), highest=cursor;
         Json *recent=json_object_array_get_idx(list,0);
+        Json *payload=NULL;
         int status=204;
         if (count) {
             highest=val(recent,"id");
-            Json *payload=json_object_new_object();
+            payload=json_object_new_object();
             char summary[120];
             if (count==1) snprintf(summary,sizeof(summary),"You have new activity in Super Simple Chat");
             else snprintf(summary,sizeof(summary),"You have %lld%s new updates",count,count==101?"+":"");
@@ -169,17 +185,18 @@ static void dispatch_push(sqlite3 *db, Id now)
             add_text(payload,"workspace",str(recent,"workspace_key"));
             add_text(payload,"body",count==1 && flag(recent,"show_preview") && *str(recent,"preview") ? str(recent,"preview") : summary);
             add_int(payload,"count",activity_count(db,user));
-            const char *text=json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN);
-            if (strlen(text)>1400) {
-                add_text(payload,"body",summary);
-                text=json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN);
-            }
-            status=push_send(str(target,"endpoint"),str(target,"p256dh"),str(target,"auth"),text);
-            json_object_put(payload);
+            if (strlen(json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN))>1400) add_text(payload,"body",summary);
         } else {
             highest=number(db,"SELECT coalesce(max(id),?) FROM activity WHERE user_id=?","ii",cursor,user);
         }
+        db_end(tx,false);
+        if (payload) {
+            status=push_send(str(target,"endpoint"),str(target,"p256dh"),str(target,"auth"),
+                json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN));
+            json_object_put(payload);
+        }
         json_object_put(list);
+        if (!(db=db_begin(app,true,&tx))) break;
         if (status==404 || status==410) {
             run_sql(db,"DELETE FROM push_subscriptions WHERE id=? AND user_id=? AND next_attempt=?",
                 "iii",id,user,now+120);
@@ -193,17 +210,15 @@ static void dispatch_push(sqlite3 *db, Id now)
                 "iiiii",now+backoff,failures,id,user,now+120);
             fprintf(stderr,"Super Simple Chat push delivery failed for subscription %lld (HTTP %d)\n",id,status);
         }
+        db_end(tx,true);
     }
     json_object_put(targets);
 }
 
 bool dispatch_notifications(const app_state *app)
 {
-    sqlite3 *db=chat_db(app);
-    if (!db) return false;
     Id now=time(NULL);
-    dispatch_push(db,now);
-    dispatch_digest(app,db,now);
-    chat_close(db);
+    dispatch_push(app,now);
+    dispatch_digest(app,now);
     return true;
 }

@@ -146,27 +146,31 @@ static bool send_account_mail(const app_state *app, const char *to, const char *
 
 bool invitation_mail_deliver(const app_state *app, const char *id)
 {
-    sqlite3 *db=chat_db(app);
+    bare_tx *tx;
+    sqlite3 *db=db_begin(app,true,&tx);
     if (!db) return false;
     Json *details=rows(db,"SELECT i.email,i.mail_inviter,w.name,w.color FROM invitations i "
         "JOIN workspaces w ON w.id=i.workspace_id WHERE i.invite_id=? AND i.mail_status='queued' "
         "AND i.accepted IS NULL AND i.expires>unixepoch() AND (i.role<>'guest' OR i.channel_id IS NOT NULL)","s",id);
     Json *row=json_object_array_get_idx(details,0);
-    bool delivered=!row;
+    bool delivered=!row, linked=false;
     char token[65], digest[65];
     if (row && random_hex(token,32)) {
         /* A relay retry can mint another delivery link. All links are invalidated
          * together when the invitation is accepted, replaced, revoked or expires. */
         sha(token,digest);
-        bool live=run_sql(db,"INSERT INTO invitation_mail_links(digest,invite_id) SELECT ?,invite_id FROM invitations "
+        delivered=run_sql(db,"INSERT INTO invitation_mail_links(digest,invite_id) SELECT ?,invite_id FROM invitations "
             "WHERE invite_id=? AND mail_status='queued' AND accepted IS NULL AND expires>unixepoch()","ss",digest,id);
-        delivered=live && (sqlite3_changes(db)==0 || (send_account_mail(app,str(row,"email"),
-            str(row,"name"),str(row,"color"),str(row,"mail_inviter"),"invite",token) &&
-            run_sql(db,"UPDATE invitations SET mail_status='sent' WHERE invite_id=? AND mail_status='queued'","s",id)));
-        OPENSSL_cleanse(token,sizeof(token));
-    }
+        linked=delivered && sqlite3_changes(db)>0;
+        delivered=db_end(tx,delivered);
+    } else db_end(tx,false);
+    /* The link commits before the mail goes out, and the status is recorded after it. */
+    if (delivered && linked)
+        delivered=send_account_mail(app,str(row,"email"),str(row,"name"),str(row,"color"),str(row,"mail_inviter"),"invite",token) &&
+            (db=db_begin(app,true,&tx)) &&
+            db_end(tx,run_sql(db,"UPDATE invitations SET mail_status='sent' WHERE invite_id=? AND mail_status='queued'","s",id));
+    OPENSSL_cleanse(token,sizeof(token));
     json_object_put(details);
-    chat_close(db);
     return delivered;
 }
 
@@ -175,7 +179,7 @@ bool account_mail_enqueue(const app_state *app, bare_request *r, const char *kin
     char id[33];
     if (!random_hex(id,16)) return false;
     bare_tx *tx = NULL;
-    bare_status status = bare_tx_begin_write(app->db,r,&tx);
+    bare_status status = bare_request_tx(r,app->db,true,&tx);
     if (status != BARE_OK) return false;
     const bare_value fields[] = {bare_text(bytes(id)),bare_text(bytes(kind)),bare_text(bytes(email)),bare_i64(workspace)};
     status = bare_tx_exec(tx,"INSERT INTO account_mail_requests(id,kind,email,workspace_id) VALUES(?,?,?,nullif(?,0))",
@@ -184,16 +188,16 @@ bool account_mail_enqueue(const app_state *app, bare_request *r, const char *kin
         const bare_job_input job = {.kind=BARE_STR("account_mail"),.payload=bytes(id),.locale=BARE_STR("en"),.max_attempts=3};
         status = bare_job_enqueue(tx,&job);
     }
-    if (status == BARE_OK) return bare_tx_commit(tx) == BARE_OK;
-    bare_tx_rollback(tx);
+    if (status == BARE_OK) return request_commit(r);
+    request_close(r);
     return false;
 }
 
 bool account_mail_deliver(const app_state *app, const char *id)
 {
-    sqlite3 *db = chat_db(app);
+    bare_tx *tx;
+    sqlite3 *db = db_begin(app,true,&tx);
     if (!db) return false;
-    if (!run_sql(db,"BEGIN IMMEDIATE","")) { chat_close(db); return false; }
     Json *request = rows(db,"SELECT r.kind,r.email,r.workspace_id,w.name,w.color FROM account_mail_requests r "
         "LEFT JOIN workspaces w ON w.id=r.workspace_id WHERE r.id=? AND r.created>=unixepoch()-900", "s",id);
     Json *entry = json_object_array_get_idx(request,0);
@@ -214,12 +218,12 @@ bool account_mail_deliver(const app_state *app, const char *id)
                 "VALUES(?,?,?,nullif(?,0),unixepoch()+?)","sssii",digest,kind,email,workspace,reset ? 1800LL : 3600LL);
         }
     }
-    ready = ready && run_sql(db,"COMMIT","");
+    ready = db_end(tx,ready);
     if (ready && eligible)
         ready = send_account_mail(app,email,reset ? "Super Simple Chat" : str(entry,"name"),str(entry,"color"),"",kind,token);
-    if (ready) ready = run_sql(db,"DELETE FROM account_mail_requests WHERE id=?","s",id);
+    if (ready) ready = (db = db_begin(app,true,&tx)) &&
+        db_end(tx,run_sql(db,"DELETE FROM account_mail_requests WHERE id=?","s",id));
     else if (eligible) fprintf(stderr,"Account email delivery deferred. Check relay configuration.\n");
     json_object_put(request);
-    chat_close(db);
     return ready;
 }

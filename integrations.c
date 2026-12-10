@@ -11,13 +11,10 @@
  * doubles from 2 s and caps at 1024 s, so the 13th attempt comes about 68 minutes after the first. */
 enum { WEBHOOK_ATTEMPTS = 13 };
 
-/* ponytail: the message insert runs on a raw chat_db connection, so this writes the rows that
- * bare_webhook_enqueue would (delivery row plus a job carrying its ID) in that transaction. Once the
- * callers hold a bare_tx, call bare_webhook_enqueue(tx, ...) for each row instead. */
-bool message_delivery(sqlite3 *db, Id ws, Id id)
+bool message_delivery(bare_tx *tx, Id ws, Id id)
 {
     Json *events = rows(
-        db,
+        bare_tx_sqlite(tx),
         "SELECT 'integration:'||i.id subscription,"
         "CASE i.protocol WHEN 'slack' THEN 'slack.event_callback' ELSE 'message.created' END topic,"
         "CASE i.protocol WHEN 'slack' THEN json_object('type','event_callback',"
@@ -39,17 +36,14 @@ bool message_delivery(sqlite3 *db, Id ws, Id id)
         "ii", ws, id);
     char reference[32];
     snprintf(reference, sizeof(reference), "message:%lld", id);
-    bool queued = events != NULL;
+    bool queued = tx && events;
     for (size_t i = 0; queued && i < json_object_array_length(events); i++) {
         Json *event = json_object_array_get_idx(events, i);
-        char key[BARE_SECRET_BUFFER];
-        /* bare refuses a larger body; only text made of escaped control characters could reach it. */
-        queued = strlen(str(event, "body")) <= BARE_WEBHOOK_MAX_BODY && bare_secret_generate(key) == BARE_OK &&
-            run_sql(db, "INSERT INTO bare_webhook_deliveries(id,subscription,topic,body,reference,created_at) "
-                "VALUES(?,?,?,?,?,unixepoch())", "sssss", key, str(event, "subscription"), str(event, "topic"),
-                str(event, "body"), reference) &&
-            run_sql(db, "INSERT INTO bare_jobs(kind,payload,locale,available_at,max_attempts) "
-                "VALUES('" BARE_WEBHOOK_DELIVERY_JOB "',?,'en',unixepoch(),?)", "si", key, (Id)WEBHOOK_ATTEMPTS);
+        const char *topic = str(event, "topic"), *body = str(event, "body"), *subscription = str(event, "subscription");
+        queued = bare_webhook_enqueue(tx, &(bare_webhook_event){
+            .topic = {topic, strlen(topic)}, .json = {body, strlen(body)},
+            .subscription = {subscription, strlen(subscription)}, .reference = {reference, strlen(reference)},
+            .available_at = time(NULL), .max_attempts = WEBHOOK_ATTEMPTS}) == BARE_OK;
     }
     json_object_put(events);
     return queued;
@@ -66,11 +60,9 @@ bare_response *webhook(bare_request *r)
     if (hook_message_input_bind(r, &input) != BARE_OK)
         return problem(r, 422, "Supply a text message.");
     const char *body = request_string(r, input.text), *nonce = request_string(r, input.nonce);
-    sqlite3 *db = chat_db(bare_request_app_context(r));
-    if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
-        chat_close(db);
+    sqlite3 *db = request_db(r, true);
+    if (!db)
         return problem(r, 503, "Integration temporarily unavailable.");
-    }
     sqlite3_stmt *s = sql(db,
                           "SELECT workspace_id,channel_id,name,id FROM integrations WHERE kind='inbound' AND "
                           "token=? AND enabled=1 AND EXISTS(SELECT 1 FROM channels WHERE id=channel_id AND archived IS NULL)",
@@ -96,8 +88,8 @@ bare_response *webhook(bare_request *r)
                               nonce, id);
     }
     if (success)
-        success = run_sql(db, "COMMIT", "");
-    chat_close(db);
+        success = request_commit(r);
+    request_close(r);
     if (!success)
         return problem(r, valid ? 500 : 401,
                        valid ? "The message could not be posted." : "Integration token is inactive.");
@@ -184,22 +176,22 @@ bare_status webhook_job(void *context, const bare_job *job, const bare_worker_co
 void chat_storage_gc(void *app, const bare_worker_control *control)
 {
     (void)control;
-    sqlite3 *db = chat_db(app);
-    if (db) storage_collect(app, db);
-    chat_close(db);
+    storage_collect(app);
 }
 
 void chat_cleanup(void *app, const bare_worker_control *control)
 {
     (void)control;
-    sqlite3 *db = chat_db(app);
+    bare_tx *tx;
+    sqlite3 *db = db_begin(app, false, &tx);
     if (!db) return;
-    /* Retention commits its own batches, so it runs before the cleanup transaction. */
     Json *workspaces = rows(db, "SELECT id FROM workspaces WHERE retention>0", "");
+    db_end(tx, false);
+    /* Retention commits its own batches, so it runs before the cleanup transaction. */
     for (size_t i = 0; i < json_object_array_length(workspaces); i++)
-        retention(db, val(json_object_array_get_idx(workspaces, i), "id"));
+        retention(app, val(json_object_array_get_idx(workspaces, i), "id"));
     json_object_put(workspaces);
-    if (run_sql(db, "BEGIN IMMEDIATE", "")) {
+    if ((db = db_begin(app, true, &tx))) {
         run_sql(db, "UPDATE users SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
             "WHERE status_until<=unixepoch()", "");
         run_sql(db, "UPDATE workspace_profiles SET status_text='',status_emoji='',status_until=NULL,status_snooze=0 "
@@ -219,7 +211,6 @@ void chat_cleanup(void *app, const bare_worker_control *control)
             "AND NOT EXISTS(SELECT 1 FROM channel_bookmarks WHERE link_id=link_cards.id)","i",gc))
             run_sql(db,"DELETE FROM link_gc WHERE link_id<=?","i",gc);
         run_sql(db, "DELETE FROM signals WHERE created<unixepoch()-180", "");
-        run_sql(db, "COMMIT", "");
+        db_end(tx, true);
     }
-    chat_close(db);
 }

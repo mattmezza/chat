@@ -202,10 +202,10 @@ bare_response *live_connect(bare_request *request)
             "JOIN participants p ON p.room_id=r.id JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=p.user_id "
             "WHERE r.id=? AND c.workspace_id=? AND p.user_id=? AND p.left_at IS NULL AND r.ended IS NULL "
             "AND r.ready=1 AND c.archived IS NULL","sii",meeting,c.workspace,c.actor->id))) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(request,403,"Meeting access is required.");
     }
-    chat_close(c.db);
+    context_close(&c);
     LiveSocket *client=bare_request_alloc(request,sizeof(*client));
     if (!client) return bare_error(request,BARE_INTERNAL);
     *client=(LiveSocket){.live=app->live,.workspace=c.workspace,.user=c.actor->id};

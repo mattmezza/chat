@@ -264,12 +264,13 @@ static bare_status run(app_state *state, const bare_app *app, int argc, char **a
     status=workspace_db_check(state,setting("CHAT_WORKSPACE_KEY",NULL));
     if (status!=BARE_OK) return status;
     if (state->s3_only) {
-        sqlite3 *db=chat_db(state);
+        bare_tx *tx;
+        sqlite3 *db=db_begin(state,false,&tx);
         Id migrated=number(db,"SELECT NOT (EXISTS(SELECT 1 FROM files WHERE storage<>2) OR "
             "EXISTS(SELECT 1 FROM users WHERE avatar_key<>'' AND avatar_storage<>2) OR "
             "EXISTS(SELECT 1 FROM workspace_profiles WHERE avatar_key<>'' AND avatar_storage<>2) OR "
             "EXISTS(SELECT 1 FROM workspaces WHERE icon_key<>'' AND icon_storage<>2))","");
-        chat_close(db);
+        if (db) db_end(tx,false);
         if (!migrated) {
             fputs("Migrate existing media to S3 before enabling SSC_S3_ONLY.\n",stderr);
             return BARE_CONFLICT;
@@ -324,7 +325,12 @@ int main(int argc, char **argv)
     if (status == BARE_OK && (argc != 2 || strcmp(argv[1], "check"))) {
         umask(0077);
 #ifdef APP_DATABASE
-        const bare_db_options database = {.path = state.database_path, .connections = 2, .cache_kib = 512};
+        /* A request holds its transaction's connection until it ends, so the pool covers every thread that can hold
+         * one at once: 8 server workers, 4 job threads, 5 worker tasks and the live worker, plus 2 spare. A writer
+         * waits up to busy_ms for write admission, like the 4.5 s busy timeout of the raw connections: under a
+         * burst of writes a request queues briefly instead of failing with 503 after bare's default 150 ms. */
+        const bare_db_options database = {.path = state.database_path, .connections = 20, .busy_ms = 4500,
+                                          .cache_kib = 512};
         status = bare_db_open(&database, &state.db);
 #endif
         if (status == BARE_OK) status = run(&state, &app, argc, argv);

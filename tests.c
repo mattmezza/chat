@@ -142,6 +142,30 @@ static void live_scope(const app_state *state)
     worker_close(&w);
 }
 
+/* Attachments stored in the database before object storage exceed bare's 4 MiB value cap and still read. */
+static void legacy_attachment(const app_state *state)
+{
+    const size_t size = 5u << 20;
+    char *data = calloc(1, size);
+    sqlite3 *raw = chat_db(state);
+    assert(data && raw);
+    data[size - 1] = 'x';
+    assert(run_sql(raw, "INSERT INTO files(message_id,user_id,name,mime,size,data) VALUES(1,2,'old.bin','text/plain',?,?)",
+                   "ib", (Id)size, (bare_str){data, size}));
+    Id file = sqlite3_last_insert_rowid(raw);
+    chat_close(raw);
+    app_state spool = *state;
+    spool.spool_directory = "/tmp";
+    bare_tx *tx;
+    sqlite3 *db = db_begin(state, false, &tx);
+    int fd = storage_read(&spool, NULL, "", 0, size, db, file);
+    db_end(tx, false);
+    char last = 0;
+    assert(fd >= 0 && lseek(fd, -1, SEEK_END) == (off_t)size - 1 && read(fd, &last, 1) == 1 && last == 'x');
+    close(fd);
+    free(data);
+}
+
 int main(void)
 {
     alarm(60); /* A parser that stops advancing fails the run instead of hanging it. */
@@ -181,14 +205,7 @@ int main(void)
            BARE_OK);
     assert(chat_seed(&state) == BARE_OK);
     assert(chat_seed(&state) == BARE_OK);
-    /* The thread reuses one connection, never shares it while in use, and gets it back with no transaction. */
-    sqlite3 *first = chat_db(&state), *nested = chat_db(&state);
-    assert(first && nested && first != nested && run_sql(first, "BEGIN IMMEDIATE", ""));
-    chat_close(nested);
-    chat_close(first);
-    sqlite3 *again = chat_db(&state);
-    assert(again == first && sqlite3_get_autocommit(again));
-    chat_close(again);
+    legacy_attachment(&state);
     const bare_app app = app_routes(&state);
     assert(bare_app_check(&app) == BARE_OK);
     bare_test_response out;

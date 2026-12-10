@@ -112,8 +112,24 @@ static bare_status write_blob(void *context, bare_str bytes)
     return write_bytes(*(int *)context, bytes.data, bytes.len) ? BARE_OK : BARE_IO;
 }
 
+/* Attachments from before object storage live in files.data, up to 32 MiB. bare caps SQL values at 4 MiB, so
+ * they are copied with SQLite's incremental blob API instead of read as a column. */
+static bool legacy_copy(sqlite3 *db, Id file, int fd, size_t size)
+{
+    sqlite3_blob *blob = NULL;
+    bool copied = sqlite3_blob_open(db, "main", "files", "data", file, 0, &blob) == SQLITE_OK &&
+                  (size_t)sqlite3_blob_bytes(blob) == size;
+    char chunk[65536];
+    for (size_t at = 0; copied && at < size; at += sizeof(chunk)) {
+        int n = size - at < sizeof(chunk) ? (int)(size - at) : (int)sizeof(chunk);
+        copied = sqlite3_blob_read(blob, chunk, n, (int)at) == SQLITE_OK && write_bytes(fd, chunk, (size_t)n);
+    }
+    sqlite3_blob_close(blob);
+    return copied;
+}
+
 int storage_read(const app_state *app, bare_request *r, const char *key, Id backend,
-                 size_t size, const void *legacy)
+                 size_t size, sqlite3 *db, Id file)
 {
     int fd = -1;
     bare_str object = {key, strlen(key)};
@@ -125,7 +141,7 @@ int storage_read(const app_state *app, bare_request *r, const char *key, Id back
         fd = temporary_file(app);
         loaded = fd >= 0 && (backend == 2
             ? bare_blob_get(&app->s3, r, object, write_blob, &fd) == BARE_OK
-            : write_bytes(fd, legacy, size));
+            : legacy_copy(db, file, fd, size));
     }
     struct stat info;
     if (loaded && !fstat(fd, &info) && info.st_size == (off_t)size)
@@ -146,17 +162,20 @@ bare_response *workspace_icon_upload(bare_request *r)
     Context c;
     if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
     char key[65];
-    bool allowed=admin(&c), staged=allowed && storage_stage(c.db,app->storage,key);
-    chat_close(c.db);
+    /* The cleanup entry commits before the upload, so an abandoned object is still collected. */
+    bool allowed=admin(&c), staged=allowed && context_write(&c) && admin(&c) &&
+        storage_stage(c.db,app->storage,key) && context_commit(&c);
+    context_close(&c);
     if (!allowed) return problem(r,403,"A workspace admin is required.");
     if (!staged || !storage_publish(r,NULL,key)) return problem(r,503,"Workspace image storage is temporarily unavailable.");
     if (!context_open(&c,r,true)) return problem(r,403,"Workspace access is required.");
     allowed=admin(&c);
     bool saved=allowed && run_sql(c.db,"UPDATE workspaces SET icon_key=?,icon_storage=?,icon_mime=?,icon_bytes=?,"
         "icon_version=max(icon_version+1,unixepoch()) WHERE id=?","sisii",key,(Id)app->storage,mime,(Id)size,c.workspace) &&
-        run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key) && run_sql(c.db,"COMMIT","");
+        run_sql(c.db,"DELETE FROM blob_gc WHERE object_key=?","s",key);
     if (saved) audit(c.db,c.workspace,c.actor->id,"workspace.icon-uploaded","");
-    chat_close(c.db);
+    saved=saved && context_commit(&c);
+    context_close(&c);
     if (!allowed) return problem(r,403,"A workspace admin is required.");
     return saved ? ok(r) : problem(r,503,"The workspace image could not be saved.");
 }
@@ -177,26 +196,33 @@ bare_response *workspace_icon_read(bare_request *r)
         size=(size_t)sqlite3_column_int64(s,3);
     }
     sqlite3_finalize(s);
-    chat_close(c.db);
+    context_close(&c);
     if (!*key) return problem(r,404,"Workspace image unavailable.");
-    int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL);
+    int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL,0);
     if (fd<0) return problem(r,503,"Workspace image storage is temporarily unavailable.");
     return bare_file_reply(r,fd,&(bare_file_options){.content_type=mime});
 }
 
-void storage_collect(const app_state *app, sqlite3 *db)
+/* Removes objects with no transaction open, then records each outcome in a short write. */
+void storage_collect(const app_state *app)
 {
+    bare_tx *tx;
+    sqlite3 *db = db_begin(app, false, &tx);
+    if (!db) return;
     Json *due = rows(db,"SELECT object_key,storage FROM blob_gc WHERE ready<=unixepoch() AND (storage=2 OR ?) "
         "ORDER BY ready LIMIT 3","i",(Id)(app->local_blobs!=NULL));
+    db_end(tx, false);
     for (size_t i = 0; i < json_object_array_length(due); ++i) {
         Json *entry = json_object_array_get_idx(due, i);
         const char *key = str(entry, "object_key");
         const bare_blob_driver *store = driver(app, val(entry, "storage"));
         bare_status result = bare_blob_remove(store, NULL, (bare_str){key, strlen(key)});
+        if (!(db = db_begin(app, true, &tx))) break;
         if (result == BARE_OK || result == BARE_NOT_FOUND)
             run_sql(db, "DELETE FROM blob_gc WHERE object_key=?", "s", key);
         else
             run_sql(db, "UPDATE blob_gc SET ready=unixepoch()+60 WHERE object_key=?", "s", key);
+        db_end(tx, true);
     }
     json_object_put(due);
 }
@@ -213,14 +239,19 @@ static bare_status from_file(void *context, char *bytes, size_t capacity, size_t
     return BARE_OK;
 }
 
-static bare_status migrate_objects(app_state *app, sqlite3 *db, const char *select, const char *update, Id *migrated)
+/* Each object is read, staged, uploaded and switched in its own steps; no transaction is open during uploads. */
+static bare_status migrate_objects(app_state *app, const char *select, const char *update, Id *migrated)
 {
     Id cursor=0;
     for (;;) {
+        bare_tx *tx;
+        sqlite3 *db=db_begin(app,true,&tx);
+        if (!db) return BARE_IO;
         sqlite3_stmt *stmt=sql(db,select,"i",cursor);
         int step=stmt ? sqlite3_step(stmt) : SQLITE_ERROR;
         if (step!=SQLITE_ROW) {
             sqlite3_finalize(stmt);
+            db_end(tx,false);
             return step==SQLITE_DONE ? BARE_OK : BARE_IO;
         }
         cursor=sqlite3_column_int64(stmt,0);
@@ -228,19 +259,20 @@ static bare_status migrate_objects(app_state *app, sqlite3 *db, const char *sele
         size_t size=(size_t)sqlite3_column_int64(stmt,3);
         char old_key[65], key[65];
         snprintf(old_key,sizeof(old_key),"%s",col(stmt,1));
-        int fd=storage_read(app,NULL,old_key,backend,size,sqlite3_column_blob(stmt,4));
         sqlite3_finalize(stmt);
-        if (fd<0 || lseek(fd,0,SEEK_SET)<0 || !storage_stage(db,2,key) ||
+        int fd=storage_read(app,NULL,old_key,backend,size,db,cursor);
+        bool staged=fd>=0 && storage_stage(db,2,key);
+        if (!db_end(tx,staged) || lseek(fd,0,SEEK_SET)<0 ||
             bare_blob_put(&app->s3,NULL,(bare_str){key,strlen(key)},size,from_file,&fd)!=BARE_OK) {
             if (fd>=0) close(fd);
             return BARE_IO;
         }
         close(fd);
-        bool saved=run_sql(db,"BEGIN IMMEDIATE","") && run_sql(db,update,"siis",key,cursor,backend,old_key);
+        if (!(db=db_begin(app,true,&tx))) return BARE_IO;
+        bool saved=run_sql(db,update,"siis",key,cursor,backend,old_key);
         bool changed=saved && sqlite3_changes(db)==1;
-        saved=saved && (!changed || run_sql(db,"DELETE FROM blob_gc WHERE object_key=?","s",key)) &&
-            run_sql(db,"COMMIT","");
-        if (!saved) return BARE_IO;
+        saved=saved && (!changed || run_sql(db,"DELETE FROM blob_gc WHERE object_key=?","s",key));
+        if (!db_end(tx,saved)) return BARE_IO;
         *migrated+=changed;
     }
 }
@@ -248,29 +280,26 @@ static bare_status migrate_objects(app_state *app, sqlite3 *db, const char *sele
 bare_status storage_migrate(app_state *app)
 {
     if (app->storage!=2) return BARE_INVALID;
-    sqlite3 *db=chat_db(app);
-    if (!db) return BARE_IO;
     Id attachments=0, avatars=0, workspace_avatars=0, icons=0;
-    bare_status result=migrate_objects(app,db,
-        "SELECT id,object_key,storage,size,data FROM files WHERE storage<>2 AND id>? ORDER BY id LIMIT 1",
+    bare_status result=migrate_objects(app,
+        "SELECT id,object_key,storage,size,NULL FROM files WHERE storage<>2 AND id>? ORDER BY id LIMIT 1",
         "UPDATE files SET data=X'',object_key=?,storage=2 WHERE id=? AND storage=? AND coalesce(object_key,'') IS ?",
         &attachments);
-    if (result==BARE_OK) result=migrate_objects(app,db,
+    if (result==BARE_OK) result=migrate_objects(app,
         "SELECT rowid,avatar_key,avatar_storage,avatar_bytes,NULL FROM workspace_profiles "
         "WHERE avatar_storage=1 AND avatar_key<>'' AND rowid>? ORDER BY rowid LIMIT 1",
         "UPDATE workspace_profiles SET avatar_key=?,avatar_storage=2 WHERE rowid=? AND avatar_storage=? AND avatar_key IS ?",
         &workspace_avatars);
-    if (result==BARE_OK) result=migrate_objects(app,db,
+    if (result==BARE_OK) result=migrate_objects(app,
         "SELECT id,avatar_key,avatar_storage,avatar_bytes,NULL FROM users "
         "WHERE avatar_storage=1 AND avatar_key<>'' AND id>? ORDER BY id LIMIT 1",
         "UPDATE users SET avatar_key=?,avatar_storage=2 WHERE id=? AND avatar_storage=? AND avatar_key IS ?",
         &avatars);
-    if (result==BARE_OK) result=migrate_objects(app,db,
+    if (result==BARE_OK) result=migrate_objects(app,
         "SELECT id,icon_key,icon_storage,icon_bytes,NULL FROM workspaces "
         "WHERE icon_storage=1 AND icon_key<>'' AND id>? ORDER BY id LIMIT 1",
         "UPDATE workspaces SET icon_key=?,icon_storage=2 WHERE id=? AND icon_storage=? AND icon_key IS ?",
         &icons);
-    chat_close(db);
     printf("Migrated %lld attachment(s) to S3.\n",attachments);
     printf("Migrated %lld avatar(s) to S3.\n",avatars);
     printf("Migrated %lld workspace avatar(s) to S3.\n",workspace_avatars);

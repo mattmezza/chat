@@ -463,7 +463,7 @@ bare_response *workspace_changes(bare_request *r)
     Context c;
     if (!context_open(&c,r,false)) return problem(r,403,"Workspace access is required.");
     Json *out=workspace_update(&c,integer(query(r,"channel")));
-    chat_close(c.db);
+    context_close(&c);
     if (!out) return problem(r,503,"Workspace changes are temporarily unavailable.");
     if (strcmp(str(out,"cursor"),query(r,"known"))) return reply(r,out,200);
     json_object_put(out);
@@ -490,7 +490,7 @@ bare_response *state_view(bare_request *r)
     if (w && requested) {
         Json *out = channel_access(c.db,requested,a,&scope,NULL) && scope==w
             ? channel_rows(&c,requested-1,requested,1) : NULL;
-        chat_close(c.db);
+        context_close(&c);
         return out ? reply(r,out,200) : problem(r,404,"Conversation unavailable.");
     }
     Json *out = json_object_new_object();
@@ -501,7 +501,7 @@ bare_response *state_view(bare_request *r)
     bool page_only = w && !fragment && !strcmp(query(r, "channels"), "1");
     if (!fragment && !strcmp(query(r,"activity_counts"),"1")) {
         add_int(out,"activity_unread",activity_counts(&c,out,true));
-        chat_close(c.db);
+        context_close(&c);
         return reply(r,out,200);
     }
     if (!page_only) {
@@ -548,7 +548,7 @@ bare_response *state_view(bare_request *r)
         add(out, "channels", channels);
         add_int(out, "next_channel", next);
         if (page_only) {
-            chat_close(c.db);
+            context_close(&c);
             return reply(r, out, 200);
         }
         Id scheduled=integer(query(r,"scheduled_for"));
@@ -575,19 +575,21 @@ bare_response *state_view(bare_request *r)
                  "WHERE g.workspace_id=? AND ?<>'guest' ORDER BY g.name",
                  "is", w, c.role));
         /* Presence writes at most once a minute for the active workspace. */
-        if (!fragment)
-            run_sql(
-            c.db,
-            "UPDATE members SET seen=unixepoch() WHERE workspace_id=? AND user_id=? AND seen<unixepoch()-60",
-            "ii", w, a);
+        if (!fragment && number(c.db, "SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND seen<unixepoch()-60",
+                                "ii", w, a) && context_write(&c)) {
+            run_sql(c.db,
+                    "UPDATE members SET seen=unixepoch() WHERE workspace_id=? AND user_id=? AND seen<unixepoch()-60",
+                    "ii", w, a);
+            context_commit(&c);
+        }
     }
 #ifdef APP_HTML
     if (fragment) {
-        chat_close(c.db);
+        context_close(&c);
         return view_sidebar(&c, out);
     }
 #endif
-    chat_close(c.db);
+    context_close(&c);
     return reply(r, out, 200);
 }
 
@@ -953,10 +955,6 @@ bare_response *timeline(bare_request *r)
     Context c;
     if (!context_open(&c, r, false) || !c.channel)
         return problem(r, 404, "Channel unavailable.");
-    if (!run_sql(c.db, "BEGIN", "")) {
-        chat_close(c.db);
-        return problem(r, 503, "Try loading the conversation again.");
-    }
     Id thread=integer(query(r,"thread")), before=integer(query(r,"before")), after=integer(query(r,"after")),
        around=integer(query(r,"around")), day=integer(query(r,"day"));
     const Id upper=9223372036854775807LL;
@@ -1050,12 +1048,15 @@ bare_response *timeline(bare_request *r)
     json_object_put(prefs);
     json_object_put(c.mentions);
     bare_html_format(&b,"</div>");
-    run_sql(c.db,"COMMIT","");
     if (!thread && latest && (!bound || first_unread) && !day && strcmp(query(r,"read"),"0") &&
-        !number(c.db,"SELECT 1 FROM user_preferences WHERE user_id=? AND workspace_id=? AND mark_read=0","ii",c.actor->id,c.workspace))
+        !number(c.db,"SELECT 1 FROM user_preferences WHERE user_id=? AND workspace_id=? AND mark_read=0","ii",c.actor->id,c.workspace) &&
+        number(c.db,"SELECT coalesce((SELECT last_id FROM channel_reads WHERE channel_id=? AND user_id=?),0)<?",
+               "iii",c.channel,c.actor->id,latest) && context_write(&c)) {
         run_sql(c.db,"INSERT INTO channel_reads VALUES(?,?,?) ON CONFLICT(channel_id,user_id) DO UPDATE SET "
                      "last_id=max(last_id,excluded.last_id)","iii",c.channel,c.actor->id,latest);
-    chat_close(c.db);
+        context_commit(&c);
+    }
+    context_close(&c);
     return html(r,&b,200);
 }
 
@@ -1089,7 +1090,7 @@ bare_response *reaction_people(bare_request *r)
     Id id=integer(query(r,"id")), after=integer(query(r,"after"));
     const char *emoji=query(r,"emoji");
     if (!c.channel || !belongs(&c,id) || !name_ok(emoji,64) || after<0) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,404,"Reaction unavailable.");
     }
     enum { page_size=100 };
@@ -1107,7 +1108,7 @@ bare_response *reaction_people(bare_request *r)
         count++;
     }
     sqlite3_finalize(people);
-    chat_close(c.db);
+    context_close(&c);
     if (step!=SQLITE_DONE && step!=SQLITE_ROW) {
         clear(&b);
         return problem(r,500,"Reaction names unavailable.");
@@ -1156,7 +1157,7 @@ static Id insert_draft(Context *c, const char *body, Draft *d, Id quote, Id thre
         return 0;
     Id id = sqlite3_last_insert_rowid(c->db);
     return (!d->links || store_message_links(c->db,id,d->urls,d->links)) &&
-        message_delivery(c->db,c->workspace,id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
+        message_delivery(context_tx(c),c->workspace,id) && activity_message(c->db,c->workspace,id,false) ? id : 0;
 }
 
 Id insert_message(Context *c, const char *body, Id quote, Id thread, const char *nonce)
@@ -1175,7 +1176,7 @@ bare_response *message_write(bare_request *r)
         return problem(r, 404, "Channel unavailable.");
     message_action_input payload;
     if (message_action_input_bind(r, &payload) != BARE_OK) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r, 422, "Check the message fields and try again.");
     }
     const char *action = request_string(r, payload.action);
@@ -1188,12 +1189,12 @@ bare_response *message_write(bare_request *r)
                    draft(&d, &c, body, &mentions);
     if (!context_write(&c)) {
         clear(&mentions);
-        chat_close(c.db);
+        context_close(&c);
         return problem(r, 404, "Channel unavailable.");
     }
     if (strcmp(action,"save") && !channel_joined(c.db,c.channel,actor)) {
         clear(&mentions);
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,403,"Join this channel to participate.");
     }
     bool success = false;
@@ -1201,7 +1202,7 @@ bare_response *message_write(bare_request *r)
     int error = 422;
     if ((send || edit) && number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
         clear(&mentions);
-        chat_close(c.db);
+        context_close(&c);
         return problem(r, 409, "This channel is archived.");
     }
     if (send) {
@@ -1216,14 +1217,14 @@ bare_response *message_write(bare_request *r)
         bool deleted=number(c.db,"SELECT deleted_at FROM messages WHERE id=?","i",id)>0;
         if (deleted && !thread_action) {
             clear(&mentions);
-            chat_close(c.db);
+            context_close(&c);
             return problem(r,404,"This message has been deleted.");
         }
         bool call_history=number(c.db,"SELECT 1 FROM rooms WHERE message_id=?","i",id);
         if (edit && !call_history && author == actor && drafted) {
             if (!message_edit_open(&c,id)) {
                 clear(&mentions);
-                chat_close(c.db);
+                context_close(&c);
                 return problem(r,409,"The workspace’s message edit window has closed.");
             }
             success = run_sql(c.db, "UPDATE messages SET body=?,source_body=?,edited=unixepoch() WHERE id=?",
@@ -1270,9 +1271,9 @@ bare_response *message_write(bare_request *r)
             error = 403;
     } else
         error = 404;
-    success = success && run_sql(c.db, "COMMIT", "");
+    success = success && context_commit(&c);
     clear(&mentions);
-    chat_close(c.db);
+    context_close(&c);
     if (!success)
         return problem(r, error,
                        error == 403 ? "You cannot modify this message." : "Check the message and try again.");
@@ -1335,11 +1336,11 @@ bare_response *media_write(bare_request *r)
     if (!context_open(&c, r, false) || !c.channel)
         return problem(r, 404, "Channel unavailable.");
     if (!channel_joined(c.db,c.channel,c.actor->id)) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,403,"Join this channel to upload files.");
     }
     if (number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r, 409, "This channel is archived.");
     }
     Id quote = integer(query(r, "quote")), thread = integer(query(r, "thread"));
@@ -1349,7 +1350,7 @@ bare_response *media_write(bare_request *r)
     const char *ticket=recording ? request_string(r,bare_request_header(r,"X-Recording-Ticket")) : "";
     if (recording && (!meeting_recordings_enabled(app) || quote || !*nonce ||
                       (strcmp(mime,"video/webm") && strcmp(mime,"video/mp4")))) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,403,"This call recording cannot be saved.");
     }
     const char *same_upload =
@@ -1360,12 +1361,13 @@ bare_response *media_write(bare_request *r)
     Id id = *nonce ? number(c.db, same_upload, "iissiissis",
         c.channel, c.actor->id, nonce, caption, quote, thread, name, mime, (Id)length, room) : 0;
     if (recording && !id && !meeting_recording_ticket(&c,room,thread,ticket)) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,409,"The recording reservation has expired or changed.");
     }
     char key[65];
-    bool staged = id || storage_stage(c.db, app->storage, key);
-    chat_close(c.db);
+    /* The cleanup entry commits before the upload, so an abandoned object is still collected. */
+    bool staged = id || (context_write(&c) && storage_stage(c.db, app->storage, key) && context_commit(&c));
+    context_close(&c);
     if (!staged)
         return problem(r, 503, "The upload could not be staged. Try again.");
     if (!id) {
@@ -1392,8 +1394,8 @@ bare_response *media_write(bare_request *r)
             stored=meeting_recording_saved(&c,room,id,ticket);
             if (stored) audit(c.db,c.workspace,c.actor->id,"meeting.recording_saved",room);
         }
-        stored = stored && run_sql(c.db, "COMMIT", "");
-        chat_close(c.db);
+        stored = stored && context_commit(&c);
+        context_close(&c);
         if (!stored)
             return problem(r, 422, "Unable to attach this file.");
     }
@@ -1411,13 +1413,13 @@ bare_response *media_read(bare_request *r)
     if (!context_open(&c, r, false))
         return problem(r, 404, "File unavailable.");
     sqlite3_stmt *s = sql(c.db,
-                          "SELECT f.name,f.mime,f.size,f.object_key,f.storage,f.data,m.channel_id FROM files f "
+                          "SELECT f.name,f.mime,f.size,f.object_key,f.storage,f.id,m.channel_id FROM files f "
                           "JOIN messages m ON m.id=f.message_id WHERE f.public_id=?",
                           "s", id);
     if (!s || sqlite3_step(s) != SQLITE_ROW ||
         !channel_access(c.db, sqlite3_column_int64(s, 6), c.actor->id, NULL, NULL)) {
         sqlite3_finalize(s);
-        chat_close(c.db);
+        context_close(&c);
         return problem(r, 404, "File unavailable.");
     }
     const char *mime = media_type(col(s, 1));
@@ -1425,9 +1427,9 @@ bare_response *media_read(bare_request *r)
     Id backend = sqlite3_column_int64(s, 4);
     size_t size = (size_t)sqlite3_column_int64(s, 2);
     const char *filename = request_string(r, (bare_str){col(s, 0), strlen(col(s, 0))});
-    int fd = backend ? -1 : storage_read(bare_request_app_context(r), r, "", 0, size, sqlite3_column_blob(s, 5));
+    int fd = backend ? -1 : storage_read(bare_request_app_context(r), r, "", 0, size, c.db, sqlite3_column_int64(s, 5));
     sqlite3_finalize(s);
-    chat_close(c.db);
+    context_close(&c);
     bool download =
         *query(r,"download") || !strcmp(mime,"application/octet-stream") ||
         (!strcmp(mime,"application/pdf") && strcmp(query(r,"preview"),"1"));
@@ -1441,7 +1443,7 @@ bare_response *media_read(bare_request *r)
             .size = size, .content_type = mime, .attachment = download ? filename : NULL, .etag = etag});
     } else {
         if (backend)
-            fd = storage_read(app, r, key, backend, size, NULL);
+            fd = storage_read(app, r, key, backend, size, NULL, 0);
         if (fd < 0)
             return problem(r, 503, "Attachment storage is unavailable. Try again.");
         out = bare_file_reply(r, fd, &(bare_file_options){.content_type = mime, .attachment = download ? filename : NULL});

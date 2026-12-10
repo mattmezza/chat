@@ -3,13 +3,12 @@
 
 bare_status chat_seed(const app_state *app)
 {
-    sqlite3 *db = chat_db(app);
-    if (!db || !run_sql(db, "BEGIN IMMEDIATE", "")) {
-        chat_close(db);
+    bare_tx *tx;
+    sqlite3 *db = db_begin(app, true, &tx);
+    if (!db)
         return BARE_IO;
-    }
     if (number(db, "SELECT count(*) FROM workspaces", "")) {
-        chat_close(db);
+        db_end(tx, false);
         return BARE_OK;
     }
     const char *fixture =
@@ -87,10 +86,6 @@ bare_status chat_seed(const app_state *app)
         sqlite3_exec(db, profiles, NULL, NULL, NULL) == SQLITE_OK &&
         run_sql(db, "INSERT INTO files(message_id,user_id,name,mime,size,data) VALUES(1,2,?,'text/plain',?,?)",
                 "sib", "Onboarding exploration notes.txt", (Id)(sizeof(preview) - 1),
-                ((bare_str){preview, sizeof(preview) - 1})) &&
-        run_sql(db, "COMMIT", "");
-    if (!result)
-        run_sql(db, "ROLLBACK", "");
-    chat_close(db);
-    return result ? BARE_OK : BARE_IO;
+                ((bare_str){preview, sizeof(preview) - 1}));
+    return db_end(tx, result) ? BARE_OK : BARE_IO;
 }

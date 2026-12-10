@@ -18,11 +18,11 @@ static Id bot_actor(sqlite3 *db, bare_request *r, Id workspace)
 
 bare_response *bot_channels(bare_request *r)
 {
-    sqlite3 *db=chat_db(bare_request_app_context(r));
+    sqlite3 *db=request_db(r,false);
     if (!db) return problem(r,503,"Bot API temporarily unavailable.");
     Id ws=integer(param(r,"workspace")), user=bot_actor(db,r,ws);
     if (!user) {
-        chat_close(db);
+        request_close(r);
         return problem(r,401,"A valid workspace bot token is required.");
     }
     Id after=integer(query(r,"after"));
@@ -30,26 +30,23 @@ bare_response *bot_channels(bare_request *r)
     add(out,"channels",rows(db,"SELECT c.id,c.name,c.topic,c.kind,c.archived FROM bots b JOIN bot_channels bc ON "
         "bc.bot_id=b.id JOIN channels c ON c.id=bc.channel_id WHERE b.user_id=? AND c.workspace_id=? "
         "AND c.id>? ORDER BY c.id LIMIT 100","iii",user,ws,after));
-    chat_close(db);
+    request_close(r);
     return reply(r,out,200);
 }
 
 bare_response *bot_messages(bare_request *r)
 {
     bool write=bare_request_method(r)==BARE_POST;
-    sqlite3 *db=chat_db(bare_request_app_context(r));
-    if (!db || !run_sql(db,write?"BEGIN IMMEDIATE":"BEGIN","")) {
-        chat_close(db);
-        return problem(r,503,"Bot API temporarily unavailable.");
-    }
+    sqlite3 *db=request_db(r,write);
+    if (!db) return problem(r,503,"Bot API temporarily unavailable.");
     Id ws=integer(param(r,"workspace")), channel=integer(param(r,"channel")), user=bot_actor(db,r,ws);
     if (!user) {
-        chat_close(db);
+        request_close(r);
         return problem(r,401,"A valid workspace bot token is required.");
     }
     if (!number(db,"SELECT 1 FROM bots b JOIN bot_channels bc ON bc.bot_id=b.id JOIN channels c ON c.id=bc.channel_id "
         "WHERE b.user_id=? AND c.id=? AND c.workspace_id=? AND c.kind<>'dm'","iii",user,channel,ws)) {
-        chat_close(db);
+        request_close(r);
         return problem(r,404,"This bot has no access to the conversation.");
     }
     if (!write) {
@@ -63,20 +60,20 @@ bare_response *bot_messages(bare_request *r)
         char statement[512];
         snprintf(statement,sizeof(statement),base,after?"ASC":"DESC");
         add(out,"messages",rows(db,statement,"iii",channel,after,before>0?before:9223372036854775807LL));
-        chat_close(db);
+        request_close(r);
         return reply(r,out,200);
     }
     bot_post_input p;
     if (bot_post_input_bind(r,&p)!=BARE_OK) {
-        chat_close(db);
+        request_close(r);
         return problem(r,422,"Check the message fields.");
     }
     Actor actor={.id=user};
     Context c={.db=db,.req=r,.actor=&actor,.workspace=ws,.channel=channel};
     const char *body=request_string(r,p.text), *nonce=request_string(r,p.nonce);
     Id id=insert_message(&c,body,p.quote,p.thread,nonce);
-    bool sent=id && run_sql(db,"COMMIT","");
-    chat_close(db);
+    bool sent=id && request_commit(r);
+    request_close(r);
     if (!sent) return problem(r,422,"The message could not be posted.");
     Json *out=json_object_new_object();
     add_int(out,"id",id);
@@ -91,7 +88,7 @@ bare_response *bot_manage(bare_request *r)
     if (write && bot_action_input_bind(r,&p)!=BARE_OK) return problem(r,422,"The bot action could not be applied.");
     if (!context_open(&c,r,write)) return problem(r,403,"Workspace administration is required.");
     if (!admin(&c)) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,403,"Workspace administration is required.");
     }
     if (!write) {
@@ -136,7 +133,7 @@ bare_response *bot_manage(bare_request *r)
                 Json *entry=view_row(bot,0);
                 if (!entry) {
                     json_object_put(bot);
-                    chat_close(c.db);
+                    context_close(&c);
                     json_object_put(out);
                     clear(&b);
                     return problem(r,404,"Bot unavailable.");
@@ -179,12 +176,12 @@ bare_response *bot_manage(bare_request *r)
                 bare_html_format(&b,"</div></section>");
             }
             bare_html_format(&b,"</section>");
-            chat_close(c.db);
+            context_close(&c);
             json_object_put(out);
             return html(r,&b,200);
         }
 #endif
-        chat_close(c.db);
+        context_close(&c);
         return reply(r,out,200);
     }
     Id bot=p.id, channel=p.channel, ws=c.workspace, actual=0;
@@ -217,9 +214,9 @@ bare_response *bot_manage(bare_request *r)
         char detail[100];
         snprintf(detail,sizeof(detail),"Bot %lld · %s · channel %lld",bot,action,channel);
         audit(c.db,ws,c.actor->id,"bot.changed",detail);
-        success=run_sql(c.db,"COMMIT","");
+        success=context_commit(&c);
     }
-    chat_close(c.db);
+    context_close(&c);
     if (!success) return problem(r,422,"The bot action could not be applied.");
     Json *out=json_object_new_object();
     add_int(out,"id",bot);

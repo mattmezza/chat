@@ -405,11 +405,11 @@ bare_response *slack_api(bare_request *r)
     const char *method=param(r,"method"), *error=NULL;
     Json *p=slack_input(r);
     if (!p) return slack_result(r,NULL,"invalid_arguments");
-    sqlite3 *db=chat_db(bare_request_app_context(r));
     Id ws=0, bot=0, actor=0;
     bool write=!strcmp(method,"chat.postMessage") || !strcmp(method,"chat.update") ||
         !strcmp(method,"chat.delete") || !strcmp(method,"reactions.add") || !strcmp(method,"reactions.remove");
-    if (!db || !run_sql(db,write?"BEGIN IMMEDIATE":"BEGIN","")) error="internal_error";
+    sqlite3 *db=request_db(r,write);
+    if (!db) error="internal_error";
     if (!error && !(actor=lookup_token(db,r,p,&ws,&bot))) error="invalid_auth";
     Json *out=json_object_new_object();
     Id cursor=key_id(str(p,"cursor"),""), limit=val(p,"limit");
@@ -490,8 +490,8 @@ bare_response *slack_api(bare_request *r)
         else error="unknown_method";
         json_object_put(set);
     } else if (!error) error="unknown_method";
-    if (write && !error && !run_sql(db,"COMMIT","")) error="internal_error";
-    chat_close(db);
+    if (write && !error && !request_commit(r)) error="internal_error";
+    request_close(r);
     json_object_put(p);
     if (error) { json_object_put(out); out=NULL; }
     return slack_result(r,out,error);
@@ -505,9 +505,8 @@ bare_response *slack_hook(bare_request *r)
         return bare_reply(r,404,"text/plain; charset=utf-8",BARE_STR("invalid_token"));
     Json *p=slack_input(r);
     if (!p) return bare_reply(r,400,"text/plain; charset=utf-8",BARE_STR("invalid_payload"));
-    sqlite3 *db=chat_db(bare_request_app_context(r));
-    if (!db || !run_sql(db,"BEGIN IMMEDIATE","")) {
-        chat_close(db);
+    sqlite3 *db=request_db(r,true);
+    if (!db) {
         json_object_put(p);
         return bare_reply(r,503,"text/plain; charset=utf-8",BARE_STR("unavailable"));
     }
@@ -530,14 +529,14 @@ bare_response *slack_hook(bare_request *r)
         if (posted) {
             Id id=sqlite3_last_insert_rowid(db);
             posted=(!strstr(body.data,"://") || save_message_links(db,id,body.data)) &&
-                activity_message(db,ws,id,false) && persist_payload(db,id,p,text) && run_sql(db,"COMMIT","");
+                activity_message(db,ws,id,false) && persist_payload(db,id,p,text) && request_commit(r);
         }
     }
     int status=posted?200:!hook?404:!valid?400:503;
     clear(&body);
     json_object_put(webhooks);
     json_object_put(p);
-    chat_close(db);
+    request_close(r);
     return bare_reply(r,status,"text/plain; charset=utf-8",posted?BARE_STR("ok"):
         status==404?BARE_STR("no_service"):status==400?BARE_STR("invalid_payload"):BARE_STR("unavailable"));
 }
@@ -591,11 +590,11 @@ bare_response *slash_command(bare_request *r)
     const char *body=request_string(r,input.text);
     size_t width=strcspn(body," \t\r\n");
     if (!width || width>81 || *body!='/' || strlen(body)>32000) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,422,"Enter a slash command.");
     }
     if (!channel_joined(c.db,c.channel,c.actor->id)) {
-        chat_close(c.db);
+        context_close(&c);
         return problem(r,403,"Join the channel to use a command.");
     }
     char command[82];
@@ -611,7 +610,7 @@ bare_response *slash_command(bare_request *r)
     Json *out=json_object_new_object();
     add(out,"handled",json_object_new_boolean(record!=NULL));
     if (!record) {
-        chat_close(c.db);
+        context_close(&c);
         json_object_put(records);
         return reply(r,out,200);
     }
@@ -623,7 +622,7 @@ bare_response *slash_command(bare_request *r)
     bool busy=!limited && atomic_fetch_add(&slash_calls,1)>=2;
     if (limited || busy) {
         if (busy) atomic_fetch_sub(&slash_calls,1);
-        chat_close(c.db);
+        context_close(&c);
         json_object_put(records);
         json_object_put(out);
         return limited ? problem(r,429,"Too many commands. Try again in a minute.")
@@ -634,8 +633,9 @@ bare_response *slash_command(bare_request *r)
     char token[65]="", digest[65];
     if (app->origin && *app->origin && random_hex(token,32)) {
         sha(token,digest);
-        if (!run_sql(c.db,"INSERT INTO slash_responses(token_hash,integration_id,expires) VALUES(?,?,unixepoch()+1800)",
-                "si",digest,id)) *token=0;
+        /* The response URL must work as soon as the endpoint sees it. */
+        if (!context_write(&c) || !run_sql(c.db,"INSERT INTO slash_responses(token_hash,integration_id,expires) "
+                "VALUES(?,?,unixepoch()+1800)","si",digest,id) || !context_commit(&c)) *token=0;
     }
     Buffer request={0}, response={0}, callback={0};
     form_field(&request,"command",command);
@@ -656,15 +656,15 @@ bare_response *slash_command(bare_request *r)
         buf(&callback,"%s/hooks/slash/%s",app->origin,token);
         if (callback.data) form_field(&request,"response_url",callback.data);
     }
-    chat_close(c.db); /* the connection isn't needed while the endpoint answers */
+    context_close(&c); /* the connection isn't needed while the endpoint answers */
     bool sent=!request.failed && slack_request(str(record,"endpoint"),str(record,"token"),request.data,&response);
     atomic_fetch_sub(&slash_calls,1);
     if (sent && response.len) {
         Json *data=read_json((bare_str){response.data,response.len});
         if (!strcmp(str(data,"response_type"),"in_channel")) {
-            sqlite3 *db=chat_db(app);
-            sent=db && run_sql(db,"BEGIN IMMEDIATE","") && command_post(db,id,data) && run_sql(db,"COMMIT","");
-            chat_close(db);
+            sqlite3 *db=request_db(r,true);
+            sent=db && command_post(db,id,data) && request_commit(r);
+            request_close(r);
         } else {
             const char *text=data?str(data,"text"):response.data;
             if (*text) add_text(out,"text",text);
@@ -693,18 +693,17 @@ bare_response *slash_response(bare_request *r)
         json_object_put(p);
         return bare_reply(r,400,"text/plain; charset=utf-8",BARE_STR("in_channel_required"));
     }
-    sqlite3 *db=chat_db(bare_request_app_context(r));
-    if (!db || !run_sql(db,"BEGIN IMMEDIATE","")) {
-        chat_close(db);
+    sqlite3 *db=request_db(r,true);
+    if (!db) {
         json_object_put(p);
         return bare_reply(r,503,"text/plain; charset=utf-8",BARE_STR("unavailable"));
     }
     Id integration=number(db,"SELECT s.integration_id FROM slash_responses s JOIN integrations i ON i.id=s.integration_id "
         "WHERE s.token_hash=? AND s.expires>unixepoch() AND s.remaining>0 AND i.enabled=1","s",digest);
     bool sent=integration && command_post(db,integration,p) &&
-        run_sql(db,"UPDATE slash_responses SET remaining=remaining-1 WHERE token_hash=?","s",digest) && run_sql(db,"COMMIT","");
+        run_sql(db,"UPDATE slash_responses SET remaining=remaining-1 WHERE token_hash=?","s",digest) && request_commit(r);
     json_object_put(p);
-    chat_close(db);
+    request_close(r);
     return bare_reply(r,sent?200:integration?503:404,"text/plain; charset=utf-8",
         sent?BARE_STR("ok"):integration?BARE_STR("unavailable"):BARE_STR("expired"));
 }
