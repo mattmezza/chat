@@ -761,9 +761,10 @@ bare_response *insights(bare_request *r)
             rows(c.db,
                  "SELECT i.id,i.name,i.kind,i.protocol,i.endpoint,i.enabled,i.channel_id,c.name channel,"
                  "(SELECT command FROM slash_commands WHERE integration_id=i.id) command,"
-                 "(SELECT count(*) FROM deliveries d WHERE d.integration_id=i.id AND d.status='delivered') "
-                 "delivered,"
-                 "(SELECT count(*) FROM deliveries d WHERE d.integration_id=i.id AND d.status='failed') failed "
+                 "(SELECT count(*) FROM bare_webhook_deliveries d WHERE d.subscription='integration:'||i.id "
+                 "AND d.status='delivered') delivered,"
+                 "(SELECT count(*) FROM bare_webhook_deliveries d WHERE d.subscription='integration:'||i.id "
+                 "AND d.status='failed') failed "
                  "FROM integrations i JOIN channels c ON c.id=i.channel_id WHERE i.workspace_id=? AND "
                  "(c.members_only=0 OR EXISTS(SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id "
                  "AND cm.user_id=?)) ORDER BY i.id DESC",

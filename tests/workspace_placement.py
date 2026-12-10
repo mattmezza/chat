@@ -62,6 +62,21 @@ def run(folder):
         db.execute("INSERT INTO workspace_profiles(workspace_id,user_id,display_name) "
                    "SELECT workspace_id,user_id,CASE workspace_id WHEN ? THEN 'Scoped owner' ELSE 'Other owner' END "
                    "FROM members WHERE role='owner'", (original["id"],))
+        pending, hooks = {}, {}
+        # Each workspace has an outbound integration with a delivered and a queued webhook delivery.
+        for workspace, target in ((original["id"], channel), (other, other_channel)):
+            hook = db.execute("INSERT INTO integrations(workspace_id,channel_id,created_by,name,kind,token,endpoint) "
+                              "SELECT ?,?,user_id,'Hook','outbound',hex(randomblob(32)),'https://192.0.2.1/hook' "
+                              "FROM members WHERE workspace_id=? AND role='owner'", (workspace, target, workspace)).lastrowid
+            message = db.execute("SELECT max(id) FROM messages WHERE channel_id=?", (target,)).fetchone()[0]
+            for status in ("delivered", "pending"):
+                delivery = f"{hook:02x}{len(status):x}".ljust(64, "0")
+                db.execute("INSERT INTO bare_webhook_deliveries(id,subscription,topic,body,reference,status,created_at) "
+                           "VALUES(?,?,'message.created','{}',?,?,unixepoch())",
+                           (delivery, f"integration:{hook}", f"message:{message}", status))
+            db.execute("INSERT INTO bare_jobs(kind,payload,locale,available_at,max_attempts) "
+                       "VALUES('bare_webhook_delivery',?,'en',unixepoch()+600,13)", (delivery,))
+            pending[workspace], hooks[workspace] = delivery, f"integration:{hook}"
     snapshot = [app, "workspace", "snapshot"]
     key = original["url_key"]
     failed = subprocess.run(snapshot + ["0000000000", destination], env=env, capture_output=True)
@@ -78,7 +93,10 @@ def run(folder):
         assert db.execute("SELECT name,password,issuer,email FROM users WHERE id=?", (former_id,)).fetchone()[:3] == (
             "Former Writer", None, None)
         assert db.execute("SELECT 1 FROM users WHERE email IN ('other@example.test','former@example.test')").fetchone() is None
-        assert db.execute("SELECT payload FROM bare_jobs").fetchall() == [(f"{queued}:1",)]
+        assert db.execute("SELECT kind,payload FROM bare_jobs ORDER BY kind DESC").fetchall() == [
+            ("scheduled_message", f"{queued}:1"), ("bare_webhook_delivery", pending[original["id"]])]
+        assert db.execute("SELECT subscription,status FROM bare_webhook_deliveries ORDER BY status").fetchall() == [
+            (hooks[original["id"]], "delivered"), (hooks[original["id"]], "pending")]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
         assert db.execute("SELECT count(*) FROM blob_gc").fetchone() == (0,)
@@ -91,6 +109,7 @@ def run(folder):
         assert db.execute("SELECT count(*) FROM files").fetchone() == (2,)
     with sqlite3.connect(remainder) as db:
         assert db.execute("SELECT display_name FROM workspace_profiles").fetchall() == [("Other owner",)]
+        assert db.execute("SELECT DISTINCT subscription FROM bare_webhook_deliveries").fetchall() == [(hooks[other],)]
     assert b"Other workspace private marker" not in destination.read_bytes()
     env.update(BARE_DB=str(destination), CHAT_WORKSPACE_KEY=key)
     inventory = subprocess.check_output([app, "workspace", "objects"], env=env, text=True).splitlines()
