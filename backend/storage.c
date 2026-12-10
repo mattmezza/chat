@@ -151,6 +151,28 @@ int storage_read(const app_state *app, bare_request *r, const char *key, Id back
     return -1;
 }
 
+/* The caller must check the current actor and image metadata before revalidation. */
+bare_response *storage_image_reply(bare_request *r, const char *key, Id backend, size_t size,
+                                   const char *mime, const char *unavailable)
+{
+    const app_state *app=bare_request_app_context(r);
+    char digest[65], etag[67];
+    sha(key,digest);
+    snprintf(etag,sizeof(etag),"\"%s\"",digest);
+    if (backend==1) {
+        int fd=storage_read(app,r,key,backend,size,NULL,0);
+        return fd<0 ? problem(r,503,unavailable) : bare_file_reply(r,fd,&(bare_file_options){
+            .content_type=mime,.etag=etag,.private_revalidate=true
+        });
+    }
+    if (backend!=2) return problem(r,503,unavailable);
+    bare_response *response=bare_blob_reply(r,&app->s3,(bare_str){key,strlen(key)},&(bare_blob_reply_options){
+        .size=size,.content_type=mime,.etag=etag,.max_window=size,.private_revalidate=true
+    });
+    int status=bare_response_status(response);
+    return status==404 || status>=500 ? problem(r,503,unavailable) : response;
+}
+
 bare_response *workspace_icon_upload(bare_request *r)
 {
     const app_state *app=bare_request_app_context(r);
@@ -198,9 +220,7 @@ bare_response *workspace_icon_read(bare_request *r)
     sqlite3_finalize(s);
     context_close(&c);
     if (!*key) return problem(r,404,"Workspace image unavailable.");
-    int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL,0);
-    if (fd<0) return problem(r,503,"Workspace image storage is temporarily unavailable.");
-    return bare_file_reply(r,fd,&(bare_file_options){.content_type=mime});
+    return storage_image_reply(r,key,backend,size,mime,"Workspace image storage is temporarily unavailable.");
 }
 
 /* Removes objects with no transaction open, then records each outcome in a short write. */

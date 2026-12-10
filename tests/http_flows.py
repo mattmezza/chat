@@ -59,6 +59,17 @@ class Client:
     def settings(self, ws, action, data, **kwargs):
         return self.call(f"/w/{ws}/settings/{action}", data, **kwargs)
 
+def cached_image(client, route, image):
+    with client.http.open(client.base + route, timeout=15) as response:
+        assert response.headers["Cache-Control"] == "private, no-cache"
+        assert response.headers["Vary"] == "Cookie, Authorization"
+        assert response.read() == image
+        tag = response.headers["ETag"]
+        assert tag and tag.startswith('"') and tag.endswith('"')
+    headers = {"If-None-Match": tag}
+    assert client.call(route, headers=headers, code=304) == b""
+    return headers
+
 def fixture(owner_email, guest_email):
     contents = {
         "users.json":[{"id":"U123","real_name":"Owner","profile":{"email":owner_email}},
@@ -684,20 +695,20 @@ def run(base, database):
     png=b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6XBrXcAAAAASUVORK5CYII=")
     member.call(endpoint+"/icon",png,mime="image/png",code=403)
     owner.call(endpoint+"/icon",png,mime="image/png")
-    assert member.call(endpoint+"/icon")==png
+    icon = cached_image(member, endpoint+"/icon", png)
     assert f'{endpoint}/icon?v='.encode() in member.call(endpoint+"/state?fragment=1")
     owner.settings(ws,"icon-remove",{})
-    member.call(endpoint+"/icon",code=404)
+    member.call(endpoint+"/icon",headers=icon,code=404)
     member.call("/profile/avatar",png,mime="image/png")
-    assert owner.call(f"/avatars/{mid}")==png
+    cached_image(owner, f"/avatars/{mid}", png)
     member.call("/profile/avatar",b'<svg xmlns="http://www.w3.org/2000/svg"/>',mime="image/svg+xml",code=422)
     owner.call(other+"/profile/avatar",png,mime="image/png")
-    assert owner.call(other+f"/avatars/{owner_id}")==png
+    private_avatar = cached_image(owner, other+f"/avatars/{owner_id}", png)
     assert f"{other}/avatars/{owner_id}?v=".encode() in owner.call(other+"/state?fragment=1")
     owner.call(endpoint+f"/avatars/{owner_id}",code=404)
-    member.call(other+f"/avatars/{owner_id}",code=403)
+    member.call(other+f"/avatars/{owner_id}",headers=private_avatar,code=403)
     owner.call(other+"/account/avatar-remove",{})
-    owner.call(other+f"/avatars/{owner_id}",code=404)
+    owner.call(other+f"/avatars/{owner_id}",headers=private_avatar,code=404)
 
     owner.call(chat+"/details/add",{"user":mid})
     guest.call("/account/presence",{"presence":"online"})

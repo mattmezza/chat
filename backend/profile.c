@@ -370,10 +370,7 @@ bare_response *avatar_read(bare_request *r)
     sqlite3_finalize(s);
     context_close(&c);
     if (!*key) return problem(r,404,"Avatar unavailable.");
-    int fd=storage_read(bare_request_app_context(r),r,key,backend,size,NULL,0);
-    if (fd<0) return problem(r,503,"Avatar storage temporarily unavailable.");
-    const bare_file_options options={.content_type=mime};
-    return bare_file_reply(r,fd,&options);
+    return storage_image_reply(r,key,backend,size,mime,"Avatar storage temporarily unavailable.");
 }
 
 #ifdef APP_HTML

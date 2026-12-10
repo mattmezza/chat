@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 import zipfile
 
-from http_flows import Client, app
+from http_flows import Client, app, cached_image
 
 
 @contextmanager
@@ -104,14 +104,14 @@ def test_remote_storage(env, endpoint, curl, ws, channel, chat, user, local, rem
         with sqlite3.connect(env["BARE_DB"]) as db:
             key, backend = db.execute("SELECT avatar_key,avatar_storage FROM users WHERE id=?", (user,)).fetchone()
         assert backend == 2 and subprocess.check_output(curl + [endpoint + "/" + key]) == avatar
-        assert owner.call(f"/avatars/{user}") == avatar
-        assert owner.call(f"/w/{ws}/avatars/{user}") == avatar
+        cached_image(owner, f"/avatars/{user}", avatar)
+        cached_image(owner, f"/w/{ws}/avatars/{user}", avatar)
         with sqlite3.connect(env["BARE_DB"]) as db:
             scoped_key, backend = db.execute("SELECT avatar_key,avatar_storage FROM workspace_profiles "
                 "WHERE workspace_id=? AND user_id=?", (ws,user)).fetchone()
         assert backend == 2 and scoped_key != key
         assert subprocess.check_output(curl + [endpoint + "/" + scoped_key]) == avatar
-        assert owner.call(f"/w/{ws}/icon") == avatar
+        cached_image(owner, f"/w/{ws}/icon", avatar)
         with sqlite3.connect(env["BARE_DB"]) as db:
             icon, backend = db.execute("SELECT icon_key,icon_storage FROM workspaces WHERE id=?", (ws,)).fetchone()
         assert backend == 2 and subprocess.check_output(curl + [endpoint + "/" + icon]) == avatar

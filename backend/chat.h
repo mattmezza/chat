@@ -39,6 +39,8 @@ void storage_close(app_state *);
 bool storage_stage(sqlite3 *, Id backend, char key[65]);
 bool storage_publish(bare_request *, const bare_part *, const char *key);
 int storage_read(const app_state *, bare_request *, const char *key, Id backend, size_t, sqlite3 *legacy_db, Id legacy_file);
+bare_response *storage_image_reply(bare_request *, const char *key, Id backend, size_t,
+                                   const char *mime, const char *unavailable);
 void storage_collect(const app_state *);
 bare_status storage_migrate(app_state *);
 const char *upload_image_type(bare_request *);
