@@ -46,10 +46,11 @@ def exercise(directory):
             workspace = owner.call("/state")["workspaces"][0]
             ws, key = workspace["id"],workspace["url_key"]
             settings = f"/w/{ws}/settings"
-            assert b"Continue with Google" in visitor.call("/login")
-            assert b"Forgot your password?" in visitor.call("/login")
-            assert b"Sign up or join a workspace" in visitor.call("/login")
-            assert b"Signup link or invitation code" in visitor.call("/login?view=signup")
+            page = visitor.call("/login")
+            assert b"Continue with Google" in page
+            assert b'data-intent="login"' in page and b'data-can-join="1"' in page
+            assert b'data-intent="request-reset"' in visitor.call("/login?view=forgot")
+            assert b'data-intent="use-invite"' in visitor.call("/login?view=signup")
             assert b"Signup is closed" in visitor.call(f"/login?join={key}")
             assert b"Paste the invitation" in visitor.call("/login?view=invite")
             denied = {"email":"intruder@sub.example.test","join":key}

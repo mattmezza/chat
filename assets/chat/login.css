@@ -116,6 +116,7 @@
 @keyframes auth-spin { to { transform: rotate(360deg); } }
 .auth-page .login-sso { width: 100%; display: flex; border: 1px solid var(--auth-border); color: var(--auth-ink); background: var(--auth-inset); }
 .auth-page .login-sso:hover { border-color: var(--auth-action); }
+.auth-page .login-sso[href=""] { display: none; }
 .auth-page [data-demo-member] { margin-top: 16px; }
 .auth-divider { display: flex; align-items: center; gap: 11px; color: var(--auth-muted); font-size: 13px; margin: 15px 0; }
 .auth-divider::before, .auth-divider::after { content: ''; height: 1px; background: var(--auth-border); flex: 1; }

@@ -277,10 +277,6 @@ bare_response *home(bare_request *r)
 #endif
     /* An optional-session route: bare ran chat_authorize and continues without an actor when signed out. */
     if (!bare_request_actor(r)) {
-#ifdef APP_HTML
-        if (*key && !strcmp(screen,"preferences") && bare_htmx_fragment(r))
-            return problem(r,401,"Please sign in.");
-#endif
         bare_str query = bare_request_query(r);
         if (query.len > 2048 || (query.len && (memchr(query.data, '\n', query.len) || memchr(query.data, '\r', query.len) ||
             memchr(query.data, '\\', query.len))))
@@ -302,39 +298,18 @@ bare_response *home(bare_request *r)
     if (*key) {
         int status = workspace_page_status(r, a, key, screen, selection);
         if (status != 200) return problem(r, status, status == 403 ? "This page requires permission." : "Page unavailable.");
-        if (!strcmp(screen,"preferences") && bare_htmx_fragment(r)) {
-            bare_response *fragment = preferences_view(r);
-            bare_htmx_vary(fragment);
-            return fragment;
-        }
     }
     bare_html_field fields[] = {
         {.name = "csrf", .value = {a->csrf, 64}},
         social_preview(r),
         {.name = "reload", .trusted_html = true},
     };
-    bare_response *page = render_page(r, "home", fields, sizeof(fields)/sizeof(*fields));
-    if (*key && !strcmp(screen,"preferences")) bare_htmx_vary(page);
-    return page;
+    return render_page(r, "home", fields, sizeof(fields)/sizeof(*fields));
 #else
     (void)a;
     return ok(r);
 #endif
 }
-
-#ifdef APP_HTML
-static void login_field(Buffer *b, const char *label, const char *name, const char *value, const char *attributes)
-{
-    bare_html_format(b, "<label><span>%s</span><input name=\"%s\" value=\"%s\" ", label, name, value);
-    html_raw(b, attributes); /* Trusted attribute literals from login_page. */
-    bare_html_raw(b, BARE_STR("></label>"));
-}
-
-static void login_hidden(Buffer *b, const char *name, const char *value)
-{
-    bare_html_format(b, "<input type=\"hidden\" name=\"%s\" value=\"%s\">", name, value);
-}
-#endif
 
 bare_response *login_page(bare_request *r)
 {
@@ -432,71 +407,35 @@ bare_response *login_page(bare_request *r)
     } else if (!strcmp(query(r,"updated"),"1")) {
         notice="Password updated. Sign in with your new password.";
     }
-    bool registering=!strcmp(intent,"register"), resetting=!strcmp(intent,"reset"), signing_in=!strcmp(intent,"login");
-    bool request_mail=!strncmp(intent,"request-",8), use_invite=!strcmp(intent,"use-invite");
-    Buffer body={0}, alternatives={0};
     bool has_form=!unavailable && strcmp(intent,"sso-only");
-    if (has_form) {
-        bare_html_format(&body,"<form class=\"auth-form\" id=\"login-form\" data-intent=\"%s\">",intent);
-        if (*invite) login_hidden(&body,"invite",invite);
-        if (*verify) login_hidden(&body,"verify",verify);
-        if (*reset && resetting) login_hidden(&body,"reset",reset);
-        if (*join && request_mail) login_hidden(&body,"join",join);
-        if (use_invite)
-            login_field(&body,"Signup link or invitation code","code","","required autocomplete=\"off\" maxlength=\"600\" spellcheck=\"false\"");
-        else {
-            if (registering)
-                login_field(&body,"Full name","name","","required autocomplete=\"name\" maxlength=\"80\"");
-            if (!resetting)
-                login_field(&body,"Email address","email",email,*email ?
-                    "type=\"email\" required readonly autocomplete=\"username\"" :
-                    "type=\"email\" required autocomplete=\"username\" inputmode=\"email\" maxlength=\"254\"");
-            if (!request_mail) {
-                login_field(&body,resetting?"New password":"Password","password","",signing_in ?
-                    "type=\"password\" required autocomplete=\"current-password\" maxlength=\"256\"" :
-                    "type=\"password\" required autocomplete=\"new-password\" minlength=\"10\" maxlength=\"256\"");
-                if (resetting) login_field(&body,"Confirm new password","confirm","",
-                    "type=\"password\" required autocomplete=\"new-password\" minlength=\"10\" maxlength=\"256\"");
-            }
-        }
-        if (signing_in)
-            bare_html_format(&body,"<div class=\"auth-form-meta\"><a href=\"/login?view=forgot\">Forgot your password?</a></div>");
-        bare_html_format(&body,"<p id=\"login-error\" class=\"form-error\" role=\"alert\" hidden></p>"
-            "<button type=\"submit\" class=\"primary auth-submit\"><span>%s</span><span class=\"auth-spinner\" aria-hidden=\"true\"></span></button>"
-            "</form><p id=\"login-confirmation\" class=\"auth-confirmation\" role=\"status\" hidden></p>",action);
-    }
-
-    if (has_sso && !unavailable && !resetting && !use_invite && strcmp(intent,"request-reset")) {
-        const char *issuer=get("CHAT_SSO_ISSUER");
-        const char *google=google_issuer(issuer) ? "Continue with Google" : "Continue with SSO";
+    bool can_join=!strcmp(intent,"login") && !join_existing && !unavailable;
+    const char *sso_label="";
+    char sso_url[96]="";
+    if (has_sso && !unavailable && strcmp(intent,"reset") && strcmp(intent,"use-invite") && strcmp(intent,"request-reset")) {
+        sso_label=google_issuer(get("CHAT_SSO_ISSUER")) ? "Continue with Google" : "Continue with SSO";
         const char *suffix=*invitation ? invitation : *accepted_join ? accepted_join : join_key(join) ? join : "";
         const char *argument=*invitation?"%3Finvitation%3D":*suffix?"%3Fjoin%3D":"";
-        if (has_form) bare_html_format(&alternatives,"<div class=\"auth-divider\"><span>or</span></div>");
-        bare_html_format(&alternatives,"<a class=\"login-sso\" href=\"/oauth2/start?rd=%%2Fauth%%2Fsso%s%s\">%s</a>",
-            argument,suffix,google);
+        snprintf(sso_url,sizeof(sso_url),"/oauth2/start?rd=%%2Fauth%%2Fsso%s%s",argument,suffix);
     }
-    if (demo)
-        bare_html_format(&alternatives,"<button type=\"button\" class=\"login-sso\" data-demo-member>Try the demo as a workspace member</button>");
-    bare_html_format(&alternatives,"<div class=\"auth-links\">");
-    if (signing_in && !join_existing && !unavailable) {
-        if (!app->dedicated_workspace && enabled("CHAT_OPEN_SIGNUP"))
-            bare_html_format(&alternatives,"<a href=\"/login?view=register\">Create an account</a>");
-        bare_html_format(&alternatives,"<a href=\"/login?view=signup\">Sign up or join a workspace</a>");
-    } else bare_html_format(&alternatives,"<a href=\"/login\">Back to sign in</a>");
-    bare_html_format(&alternatives,"</div>");
 
     const char *label=*workspace ? workspace : "Your workspace";
+    const char *form_invite=has_form ? invite : "", *form_verify=has_form ? verify : "";
+    const char *form_reset=has_form && !strcmp(intent,"reset") ? reset : "";
+    const char *form_join=has_form && !strncmp(intent,"request-",8) ? join : "";
     bare_html_field fields[] = {{.name="title",.value={title,strlen(title)}},
         {.name="subtitle",.value={summary,strlen(summary)}},{.name="workspace",.value={label,strlen(label)}},
-        {.name="notice",.value={notice,strlen(notice)}},
-        {.name="form",.value={body.data,body.len},.trusted_html=true},
-        {.name="alternatives",.value={alternatives.data,alternatives.len},.trusted_html=true},
+        {.name="notice",.value={notice,strlen(notice)}},{.name="intent",.value={intent,strlen(intent)}},
+        {.name="action",.value={action,strlen(action)}},{.name="email",.value={email,strlen(email)}},
+        {.name="invite",.value={form_invite,strlen(form_invite)}},{.name="verify",.value={form_verify,strlen(form_verify)}},
+        {.name="reset",.value={form_reset,strlen(form_reset)}},{.name="join",.value={form_join,strlen(form_join)}},
+        {.name="show_form",.value=has_form ? BARE_STR("1") : BARE_STR("")},
+        {.name="can_join",.value=can_join ? BARE_STR("1") : BARE_STR("")},
+        {.name="open_signup",.value=!app->dedicated_workspace && enabled("CHAT_OPEN_SIGNUP") ? BARE_STR("1") : BARE_STR("")},
+        {.name="demo",.value=demo ? BARE_STR("1") : BARE_STR("")},
+        {.name="sso_url",.value={sso_url,strlen(sso_url)}},{.name="sso_label",.value={sso_label,strlen(sso_label)}},
+        {.name="needs_javascript",.value=has_form || demo ? BARE_STR("Enable JavaScript to use this form.") : BARE_STR("")},
         social_preview(r),{.name="reload",.trusted_html=true}};
-    bare_response *response = !body.failed && !alternatives.failed ?
-        render_page(r,"login",fields,sizeof(fields)/sizeof(*fields)) : problem(r,503,"Sign-in is temporarily unavailable.");
-    clear(&body);
-    clear(&alternatives);
-    return response;
+    return render_page(r,"login",fields,sizeof(fields)/sizeof(*fields));
 #else
     return problem(r,404,"The browser build serves the sign-in page.");
 #endif
