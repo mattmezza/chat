@@ -1,3 +1,14 @@
+export async function dismissReadNotifications(ids) {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    const notifications = await registration?.getNotifications?.({ tag: "chat-activity" });
+    for (const notice of notifications || [])
+      if (!ids || ids.includes(notice.data?.activity)) notice.close();
+  } catch {
+    // Browser notification permissions may have changed since the push arrived.
+  }
+}
+
 // Timeline pages are inserted, moved and discarded by the scrolling window.
 // A channel visit alone does not imply that every reply or older message was seen.
 export function observeActivity(root, markRead) {
@@ -17,7 +28,9 @@ export function observeActivity(root, markRead) {
     pending = true;
     let delay = 250;
     try {
-      await markRead([...new Set(rows.map(row => Number(row.dataset.unreadActivity)))]);
+      const ids = [...new Set(rows.map(row => Number(row.dataset.unreadActivity)))];
+      await markRead(ids);
+      void dismissReadNotifications(ids);
       for (const row of rows) {
         visible.delete(row);
         observer.unobserve(row);

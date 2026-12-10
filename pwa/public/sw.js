@@ -71,7 +71,7 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(data.title || "Super Simple Chat", {
       body: data.body || "You have unread activity.",
       icon: "/assets/chat/icon-192.png", badge: "/assets/chat/notification-badge.png",
-      tag: "chat-activity", renotify: false, data: { workspace: data.workspace },
+      tag: "chat-activity", renotify: false, data: { workspace: data.workspace, activity: data.activity },
     }),
     count && self.navigator.setAppBadge ? self.navigator.setAppBadge(count).catch(() => {}) : Promise.resolve(),
   ]));

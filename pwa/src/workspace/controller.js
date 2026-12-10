@@ -6,7 +6,7 @@ import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, setMarkupPlaceholder, syncMarkup,
 } from "/assets/chat/markup.js?v=16";
-import { observeActivity } from "./read-activity.js";
+import { dismissReadNotifications, observeActivity } from "./read-activity.js";
 import { createReactions } from "./reactions.js";
 
 export function startWorkspace({
@@ -204,6 +204,7 @@ touchKeyboard.addEventListener("change", () => update({ hideComposerHint: state.
 
 function updateActivity(count = 0, snoozing = false) {
   update({ unread: count, snoozing });
+  if (!count) void dismissReadNotifications();
   if (navigator.setAppBadge && count && !snoozing) navigator.setAppBadge(count).catch(() => {});
   else if (navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
 }

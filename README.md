@@ -383,6 +383,10 @@ uv run --no-project --with websockets python tests/write_benchmark.py
 | `tests/` | Browser, HTTP, deployment, and performance tests |
 | `deploy/` | Production deployment configuration |
 
+The running release appears in **Preferences → Advanced → About Super Simple Chat**. A checkout built with Make displays `dev-<commit>`. For a local Docker build, pass `--build-arg CHAT_VERSION=dev-$(git rev-parse --short=12 HEAD)`. Published executables and images display their release tag.
+
+Public PWA assets use a content-derived URL under `/assets/pwa/` and a one-year immutable cache lifetime. The service worker checks the integrity of the new shell before activation. Keep `/sw.js` and `/manifest.webmanifest` revalidated. When using a CDN, let private sessions, API responses, and attachments bypass the shared cache. A normal deployment switches asset URLs automatically.
+
 ## Build and test
 
 On Linux install a C17 compiler, CMake, GNU Make, Python 3, Node.js, npm, pkg-config, and development headers for SQLite, OpenSSL, json-c, libarchive, and libcurl. Super Simple Chat uses [bare 0.9.3](https://github.com/mattmezza/bare/tree/e4ac11166aa4c13c0b8559cb252bcb0049307f66). Clone it beside Super Simple Chat and check out that revision, or set `BARE_HOME`.

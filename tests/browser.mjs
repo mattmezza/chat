@@ -279,6 +279,14 @@ workflows: try {
         await ownerCall.getByLabel('Speakers',{exact:true}).waitFor(timeout);
         const cameraId=await cameraDevices.locator('option[value]:not([value=""])').first().getAttribute('value');
         await cameraDevices.selectOption(cameraId);
+        const background=ownerCall.getByLabel('Camera background');
+        for (const effect of ['portrait','standard','off']) {
+            await background.selectOption(effect);
+            await owner.waitForFunction(expected=>{
+                const control=document.querySelector('[data-camera-background]');
+                return !control.disabled && control.value===expected;
+            },effect,{timeout:30000});
+        }
         await ownerCall.getByRole('button',{name:'Camera off',exact:true}).click();
         await ownerCall.getByRole('button',{name:'Camera on',exact:true}).click();
         await ownerCall.getByRole('button',{name:'Chat',exact:true}).click();
@@ -441,11 +449,16 @@ workflows: try {
     };
     member.on('request',trackBackground);
     await setBackground(member,true);
-    await json(owner,`/w/${ws}/c/${channel}/messages/send`,{body:'Background conversation fixture'});
+    await json(owner,`/w/${ws}/c/${channel}/messages/send`,{body:'@Browser Member Background conversation fixture'});
     await message(member,'Background conversation fixture');
     assert.ok((await json(member,`/w/${ws}/state`)).channels.find(row=>row.id===channel).unread);
     assert.deepEqual(backgroundPolls,[]);
+    assert.ok((await json(member,'/activity?unread=1')).some(row=>row.preview.includes('Background conversation fixture')));
     await setBackground(member,false);
+    await member.waitForFunction(async()=>{
+        const rows=await (await fetch('/activity?unread=1')).json();
+        return !rows.some(row=>row.preview.includes('Background conversation fixture'));
+    },null,timeout);
     member.off('request',trackBackground);
 
     const sidebar=owner.getByRole('separator',{name:'Resize channel sidebar'});
