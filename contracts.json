@@ -336,5 +336,31 @@
       "email_digest": {"type":"bool","required":false},
       "show_preview": {"type":"bool","required":false}
     }
+  },
+  "slack_form_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "token": {"type":"text","max":128,"required":false},
+      "channel": {"type":"text","max":128,"required":false},
+      "user": {"type":"text","max":64,"required":false},
+      "text": {"type":"text","max":65536,"required":false},
+      "thread_ts": {"type":"text","max":64,"required":false},
+      "ts": {"type":"text","max":64,"required":false},
+      "limit": {"type":"text","max":16,"required":false},
+      "cursor": {"type":"text","max":64,"required":false},
+      "oldest": {"type":"text","max":64,"required":false},
+      "latest": {"type":"text","max":64,"required":false},
+      "inclusive": {"type":"text","max":8,"required":false},
+      "blocks": {"type":"text","max":65536,"required":false},
+      "attachments": {"type":"text","max":65536,"required":false},
+      "client_msg_id": {"type":"text","max":128,"required":false},
+      "name": {"type":"text","max":128,"required":false},
+      "types": {"type":"text","max":256,"required":false},
+      "exclude_archived": {"type":"text","max":8,"required":false},
+      "unfurl_links": {"type":"text","max":8,"required":false},
+      "unfurl_media": {"type":"text","max":8,"required":false},
+      "timestamp": {"type":"text","max":64,"required":false}
+    }
   }
 }

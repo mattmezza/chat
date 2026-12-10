@@ -25,11 +25,6 @@ static void field_id(Json *o,const char *field,char prefix,Id id)
     add_text(o,field,value);
 }
 
-static const char *const input_fields[]={
-    "token","channel","user","text","thread_ts","ts","limit","cursor","oldest","latest","inclusive",
-    "blocks","attachments","client_msg_id","name","types","exclude_archived","unfurl_links","unfurl_media","timestamp",NULL
-};
-
 static Json *slack_input(bare_request *r)
 {
     bare_str content=bare_request_header(r,"Content-Type"), body=bare_request_body(r);
@@ -40,30 +35,24 @@ static Json *slack_input(bare_request *r)
         json_object_put(p);
         return NULL;
     }
+    /* Forms bind through the contract, which skips the many Slack fields Chat ignores. JSON stays on
+     * json-c: Slack clients send scalars as strings or native values and Block Kit arrays are kept verbatim. */
+    const bare_contract *spec=&slack_form_input_spec;
+    slack_form_input form;
     if (content.len>=33 && !strncasecmp(content.data,"application/x-www-form-urlencoded",33)) {
-        const char *end=body.data+body.len;
-        for (const char *pair=body.data;pair && pair<end;) {
-            const char *next=memchr(pair,'&',(size_t)(end-pair));
-            if (!next) next=end;
-            const char *split=memchr(pair,'=',(size_t)(next-pair));
-            for (const char *const *key=input_fields;split && *key;key++) {
-                if (strlen(*key)!=(size_t)(split-pair) || memcmp(*key,pair,(size_t)(split-pair))) continue;
-                char *raw=strndup(split+1,(size_t)(next-split-1));
-                if (!raw) break;
-                for (char *plus=raw;(plus=strchr(plus,'+'));plus++) *plus=' ';
-                int length=0;
-                char *decoded=curl_easy_unescape(NULL,raw,0,&length);
-                if (decoded && strlen(decoded)==(size_t)length) add_text(p,*key,decoded);
-                curl_free(decoded);
-                free(raw);
-                break;
-            }
-            pair=next<end?next+1:end;
+        if (slack_form_input_bind(r,&form)!=BARE_OK) {
+            json_object_put(p);
+            return NULL;
         }
+        for (size_t i=0;i<spec->count;i++)
+            if (*((const bool *)((const char *)&form+spec->fields[i].presence_offset)))
+                add_text(p,spec->fields[i].name,request_string(r,*(const bare_str *)((const char *)&form+spec->fields[i].offset)));
     }
-    for (const char *const *key=input_fields;*key;key++)
-        if (!item(p,*key) && strcmp(*key,"token") && *query(r,*key)) add_text(p,*key,query(r,*key));
-    for (const char *const *key=input_fields+11; key<input_fields+13;key++) {
+    for (size_t i=0;i<spec->count;i++) {
+        const char *key=spec->fields[i].name;
+        if (!item(p,key) && strcmp(key,"token") && *query(r,key)) add_text(p,key,query(r,key));
+    }
+    for (const char *const *key=(const char *const[]){"blocks","attachments",NULL};*key;key++) {
         Json *value=item(p,*key);
         if (json_object_is_type(value,json_type_string)) {
             const char *raw=json_object_get_string(value);
