@@ -106,9 +106,9 @@ bare_response *bot_manage(bare_request *r)
             Buffer b={0};
             Id selected=integer(query(r,"bot")), cursor=integer(query(r,"after"));
             Json *bots=item(out,"bots"), *grants=item(out,"grants");
-            buf(&b,"<section class=\"wide-page bots-page\">");
+            bare_html_format(&b,"<section class=\"wide-page bots-page\">");
             if (!selected) {
-                buf(&b,"<a href=\"/app/%s/settings/apps\" class=\"profile-directory-link\" "
+                bare_html_format(&b,"<a href=\"/app/%s/settings/apps\" class=\"profile-directory-link\" "
                     "data-do=\"workspace-integrations\"><i class=\"icon i-arrow-left\" aria-hidden=\"true\"></i> Integrations</a>"
                     "<header class=\"panel-heading\"><h1 tabindex=\"-1\">Workspace bots</h1>"
                     "<button type=\"button\" class=\"primary\" data-bot-action=\"new\"><i class=\"icon i-plus\" aria-hidden=\"true\"></i>"
@@ -116,20 +116,18 @@ bare_response *bot_manage(bare_request *r)
                 for (size_t i=0;i<view_count(bots);i++) {
                     Json *bot=view_row(bots,i);
                     Id id=val(bot,"id");
-                    buf(&b,"<article class=\"feature-row\"><span class=\"directory-channel-icon\">");
+                    bare_html_format(&b,"<article class=\"feature-row\"><span class=\"directory-channel-icon\">");
                     view_icon(&b,"circle-dot");
-                    buf(&b,"</span><div class=\"bot-name\"><strong>");
-                    escape(&b,str(bot,"name"));
-                    buf(&b,"</strong><small>%s</small></div><a class=\"secondary\" href=\"/app/%s/settings/bots?bot=%lld",
-                        flag(bot,"enabled")?"Enabled":"Disabled",c.workspace_key,id);
-                    if (cursor) buf(&b,"&amp;after=%lld",cursor);
-                    buf(&b,"\" data-bot-select=\"%lld\">Manage</a></article>",id);
+                    bare_html_format(&b, "</span><div class=\"bot-name\"><strong>%s"
+                                         "</strong><small>%s</small></div><a class=\"secondary\" href=\"/app/%s/settings/bots?bot=%lld", str(bot,"name"), flag(bot,"enabled")?"Enabled":"Disabled", c.workspace_key, id);
+                    if (cursor) bare_html_format(&b,"&amp;after=%lld",cursor);
+                    bare_html_format(&b,"\" data-bot-select=\"%lld\">Manage</a></article>",id);
                 }
-                if (!view_count(bots)) buf(&b,"<p class=\"feature-empty\">No bots on this page.</p>");
-                if (cursor) buf(&b,"<button class=\"secondary\" data-bot-after=\"0\">First page</button>");
-                if (view_count(bots)==100) buf(&b,"<button class=\"secondary\" data-bot-after=\"%lld\">Next page</button>",
+                if (!view_count(bots)) bare_html_format(&b,"<p class=\"feature-empty\">No bots on this page.</p>");
+                if (cursor) bare_html_format(&b,"<button class=\"secondary\" data-bot-after=\"0\">First page</button>");
+                if (view_count(bots)==100) bare_html_format(&b,"<button class=\"secondary\" data-bot-after=\"%lld\">Next page</button>",
                     val(view_row(bots,99),"id"));
-                buf(&b,"</div>");
+                bare_html_format(&b,"</div>");
             } else {
                 Json *bot=rows(c.db,"SELECT u.name,b.enabled FROM bots b JOIN users u ON u.id=b.user_id "
                     "WHERE b.workspace_id=? AND b.id=?","ii",c.workspace,selected);
@@ -142,48 +140,43 @@ bare_response *bot_manage(bare_request *r)
                     return problem(r,404,"Bot unavailable.");
                 }
                 bool enabled=flag(entry,"enabled");
-                buf(&b,"<a href=\"/app/%s/settings/bots",c.workspace_key);
-                if (cursor) buf(&b,"?after=%lld",cursor);
-                buf(&b,"\" class=\"profile-directory-link\" data-bot-select=\"0\">");
+                bare_html_format(&b,"<a href=\"/app/%s/settings/bots",c.workspace_key);
+                if (cursor) bare_html_format(&b,"?after=%lld",cursor);
+                bare_html_format(&b,"\" class=\"profile-directory-link\" data-bot-select=\"0\">");
                 view_icon(&b,"arrow-left");
-                buf(&b," Workspace bots</a><header class=\"panel-heading\"><h1 tabindex=\"-1\">");
-                escape(&b,str(entry,"name"));
+                bare_html_format(&b, " Workspace bots</a><header class=\"panel-heading\"><h1 tabindex=\"-1\">%s", str(entry,"name"));
                 json_object_put(bot);
-                buf(&b,"</h1></header><section class=\"preference-card bot-detail\"><h2>Bot token</h2>"
+                bare_html_format(&b,"</h1></header><section class=\"preference-card bot-detail\"><h2>Bot token</h2>"
                     "<p>%s</p><div class=\"bot-actions\"><button type=\"button\" class=\"secondary\" data-bot-action=\"rotate\" "
                     "data-bot-id=\"%lld\">%s</button>",enabled?"Enabled. The token can read and send messages in the channels below.":
                     "Disabled. Create a new token to restore access.",selected,enabled?"Rotate token":"Create new token");
-                if (enabled) buf(&b,"<button type=\"button\" class=\"danger-button\" data-bot-action=\"disable\" data-bot-id=\"%lld\">Disable token</button>",selected);
-                buf(&b,"</div></section><section class=\"preference-card bot-detail\"><h2>Channel access</h2>");
+                if (enabled) bare_html_format(&b,"<button type=\"button\" class=\"danger-button\" data-bot-action=\"disable\" data-bot-id=\"%lld\">Disable token</button>",selected);
+                bare_html_format(&b,"</div></section><section class=\"preference-card bot-detail\"><h2>Channel access</h2>");
                 Json *channels=rows(c.db,"SELECT c.id,c.name FROM channels c LEFT JOIN channel_members cm "
                     "ON cm.channel_id=c.id AND cm.user_id=? WHERE c.workspace_id=? AND c.kind<>'dm' AND c.archived IS NULL "
                     "AND (c.members_only=0 OR cm.user_id IS NOT NULL) AND NOT EXISTS "
                     "(SELECT 1 FROM bot_channels WHERE bot_id=? AND channel_id=c.id) ORDER BY c.name",
                     "iii",c.actor->id,c.workspace,selected);
                 if (view_count(channels)) {
-                    buf(&b,"<form class=\"bot-grant form-stack\" data-bot-form=\"grant\" data-bot-id=\"%lld\">"
+                    bare_html_format(&b,"<form class=\"bot-grant form-stack\" data-bot-form=\"grant\" data-bot-id=\"%lld\">"
                         "<label>Channel<select name=\"channel\" aria-label=\"Channel\" required><option value=\"\">Choose a channel</option>",selected);
                     for (size_t i=0;i<view_count(channels);i++) {
                         Json *ch=view_row(channels,i);
-                        buf(&b,"<option value=\"%lld\">#",val(ch,"id"));
-                        escape(&b,str(ch,"name"));
-                        buf(&b,"</option>");
+                        bare_html_format(&b, "<option value=\"%lld\">#%s</option>", val(ch,"id"), str(ch,"name"));
                     }
-                    buf(&b,"</select></label><button class=\"primary\">Grant access</button></form>");
-                } else buf(&b,"<p>No additional channels available to grant.</p>");
+                    bare_html_format(&b,"</select></label><button class=\"primary\">Grant access</button></form>");
+                } else bare_html_format(&b,"<p>No additional channels available to grant.</p>");
                 json_object_put(channels);
-                buf(&b,"<div class=\"feature-list\">");
+                bare_html_format(&b,"<div class=\"feature-list\">");
                 for (size_t i=0;i<view_count(grants);i++) {
                     Json *ch=view_row(grants,i);
-                    buf(&b,"<article class=\"feature-row\"><strong>#");
-                    escape(&b,str(ch,"name"));
-                    buf(&b,"</strong><button class=\"secondary\" data-bot-action=\"revoke\" data-bot-id=\"%lld\" data-bot-channel=\"%lld\">Revoke</button></article>",
-                        selected,val(ch,"channel"));
+                    bare_html_format(&b, "<article class=\"feature-row\"><strong>#%s"
+                                         "</strong><button class=\"secondary\" data-bot-action=\"revoke\" data-bot-id=\"%lld\" data-bot-channel=\"%lld\">Revoke</button></article>", str(ch,"name"), selected, val(ch,"channel"));
                 }
-                if (!view_count(grants)) buf(&b,"<p class=\"feature-empty\">No channels granted.</p>");
-                buf(&b,"</div></section>");
+                if (!view_count(grants)) bare_html_format(&b,"<p class=\"feature-empty\">No channels granted.</p>");
+                bare_html_format(&b,"</div></section>");
             }
-            buf(&b,"</section>");
+            bare_html_format(&b,"</section>");
             chat_close(c.db);
             json_object_put(out);
             return html(r,&b,200);
