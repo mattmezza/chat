@@ -390,6 +390,23 @@ export function createPanels(ui) {
       }),
       "signup-link": (url) => secret("Workspace signup", "Share this link to let people sign up for this workspace.",
         "Signup link", new URL(url, location.href).href),
+      "signup-link-create": async fields => {
+        await save("signup-link-create", { name: fields.get("name") });
+        await settings("people");
+        toast("Signup link created.");
+      },
+      "signup-link-regenerate": (link) => confirmAction(`Regenerate ${link.name}?`,
+        "The current URL and any outstanding email confirmations from it will expire immediately.", "Regenerate link", async () => {
+          await save("signup-link-regenerate", { id: link.id });
+          await settings("people");
+          toast("Signup link regenerated.");
+        }),
+      "signup-link-revoke": (link) => confirmAction(`Revoke ${link.name}?`,
+        "This URL and any outstanding email confirmations from it will expire immediately.", "Revoke link", async () => {
+          await save("signup-link-revoke", { id: link.id });
+          await settings("people");
+          toast("Signup link revoked.");
+        }),
       integration: () => dialogView("integration", {}, async fields => {
         const kind = fields.get("kind");
         const result = await save("integration", { kind, name: fields.get("name"),

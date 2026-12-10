@@ -16,6 +16,14 @@ from http_flows import Client, app
 from notification_delivery import TLSFixture
 
 
+def signup_links(client, workspace):
+    return client.call(f"/w/{workspace}/insights/settings?data=1&tab=people")["signup_links"]
+
+
+def link_key(link):
+    return link["url"].split("?join=")[1]
+
+
 def exercise(directory):
     certificate, tls_key = (directory / name for name in ("cert.pem", "smtp.pem"))
     subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
@@ -54,8 +62,10 @@ def exercise(directory):
             assert b'data-intent="use-invite"' in visitor.call("/login?view=signup")
             assert b"Signup is closed" in visitor.call(f"/login?join={key}")
             assert b"Paste the invitation" in visitor.call("/login?view=invite")
-            denied = {"email":"intruder@sub.example.test","join":key}
             owner.settings(ws,"signup-policy",{"mode":"domain","domain":"@EXAMPLE.TEST"})
+            assert b"Signup is closed" in visitor.call(f"/login?join={key}")
+            key = link_key(signup_links(owner,ws)[0])
+            denied = {"email":"intruder@sub.example.test","join":key}
             assert b"Send confirmation link" in visitor.call(f"/login?join={key}")
             assert visitor.call("/authenticate/request-join",denied) == visitor.call(
                 "/authenticate/request-join",{"email":"new@example.test","join":key})
@@ -174,11 +184,16 @@ def take_mail(smtp, address, subject):
 
 def public_community(owner, member, base, private_ws, smtp, broker):
     community = owner.settings(private_ws,"workspace",{"name":"Community"})["id"]
-    workspace = next(row for row in owner.call("/state")["workspaces"] if row["id"] == community)
-    key = workspace["url_key"]
     endpoint = f"/w/{community}"
     assert owner.call(endpoint+"/insights/settings")["workspace"][0]["inactive_member_days"] == 0
     owner.settings(community,"signup-policy",{"mode":"public"})
+    primary = signup_links(owner,community)[0]
+    key = link_key(primary)
+    secondary_id = owner.settings(community,"signup-link-create",{"name":"Conference"})["id"]
+    secondary = signup_links(owner,community)[1]
+    assert secondary["id"] == secondary_id and secondary["name"] == "Conference"
+    assert link_key(secondary) != key
+    owner.settings(private_ws,"signup-link-revoke",{"id":secondary_id},code=422)
     owner.settings(community,"inactive-members",{"days":30})
     assert b"Save inactivity period" in owner.call(endpoint+"/insights/settings?fragment=1&tab=data")
     settings = owner.call(endpoint+"/insights/settings?data=1")["workspace"][0]
@@ -201,6 +216,9 @@ def public_community(owner, member, base, private_ws, smtp, broker):
     newcomer.call(f"/w/{private_ws}/state",code=403)
     newcomer.settings(community,"inactive-members",{"days":0},code=403)
     newcomer.settings(community,"signup-policy",{"mode":"invite"},code=403)
+    newcomer.settings(community,"signup-link-create",{"name":"Unauthorized"},code=403)
+    newcomer.settings(community,"signup-link-regenerate",{"id":secondary_id},code=403)
+    newcomer.call(endpoint+"/insights/settings?data=1&tab=people",code=403)
 
     google = Client(base)
     gmail = "publicvisitor@gmail.com"
@@ -227,6 +245,38 @@ def public_community(owner, member, base, private_ws, smtp, broker):
     assert b"was revoked" in member.call(f"/login?verify={verify}")
     owner.settings(community,"signup-policy",{"mode":"public"})
     member.call("/authenticate/login",{"email":existing_email,"password":"another-test-password","verify":verify},code=401)
+
+    visitor = Client(base)
+    suspended = "suspended@public.test"
+    retained = "retained@public.test"
+    mailed = {}
+    for address, link in ((suspended, secondary), (retained, primary)):
+        visitor.call("/authenticate/request-join",{"email":address,"join":link_key(link)})
+        message = take_mail(smtp,address,"Confirm your email for Community")
+        mailed[address] = re.search(r"/login\?verify=([a-f0-9]{64})",message)[1]
+    verify_url = f"/login?verify={mailed[suspended]}"
+    assert b"Create account" in visitor.call(verify_url)
+    owner.settings(community,"signup-link-revoke",{"id":secondary_id})
+    assert b"Signup is closed" in visitor.call(secondary["url"])
+    assert b"was revoked" in visitor.call(verify_url)
+    visitor.call("/authenticate/register",dict(fields,email=suspended,verify=mailed[suspended]),code=422)
+    person = Client(base)
+    person.call("/authenticate/register",dict(fields,email=retained,verify=mailed[retained]))
+    assert newcomer.call("/state")["workspaces"][0]["id"] == community
+
+    owner.settings(community,"signup-link-regenerate",{"id":secondary_id})
+    replacement = signup_links(owner,community)[1]
+    assert replacement["id"] == secondary_id and replacement["revoked"] == 0 and replacement["url"] != secondary["url"]
+    assert b"Send confirmation link" in visitor.call(replacement["url"])
+    assert b"Signup is closed" in visitor.call(secondary["url"])
+    assert b"was revoked" in visitor.call(verify_url)
+    visitor.call("/authenticate/request-join",{"email":suspended,"join":link_key(replacement)})
+    mail = take_mail(smtp,suspended,"Confirm your email for Community")
+    verify = re.search(r"/login\?verify=([a-f0-9]{64})",mail)[1]
+    owner.settings(community,"signup-link-regenerate",{"id":secondary_id})
+    assert b"Signup is closed" in visitor.call(replacement["url"])
+    assert b"was revoked" in visitor.call(f"/login?verify={verify}")
+    assert b"Send confirmation link" in visitor.call(primary["url"])
 
 
 if __name__ == "__main__":

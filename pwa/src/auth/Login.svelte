@@ -22,9 +22,9 @@
     const link = new URL(value, location.href);
     if (link.origin === location.origin && link.pathname === "/login") {
       const invite = link.searchParams.get("invite") || "";
-      const workspace = link.searchParams.get("join") || "";
+      const signup = link.searchParams.get("join") || "";
       if (/^[0-9a-f]{64}$/.test(invite)) return "/login?invite=" + invite;
-      if (/^[0-9a-f]{10}$/.test(workspace)) return "/login?join=" + workspace;
+      if (/^(?:[0-9a-f]{10}|[0-9a-f]{32})$/.test(signup)) return "/login?join=" + signup;
     }
     throw Error("Enter a valid signup link or invitation code for this server.");
   }

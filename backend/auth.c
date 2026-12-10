@@ -139,11 +139,6 @@ static bare_response *joined_session(bare_request *r, sqlite3 *db, Id user, Id w
     return response;
 }
 
-static bool join_key(const char *key)
-{
-    return strlen(key) == 10 && strspn(key,"0123456789abcdef") == 10;
-}
-
 static bool token_digest(const char *token, char digest[65])
 {
     return bare_secret_digest((bare_str){token,strlen(token)},digest);
@@ -328,7 +323,7 @@ bare_response *login_page(bare_request *r)
     bool mail = account_mail_ready(app), unavailable = false, join_existing = false, public_signup = false;
     const char *intent="login", *action="Sign in", *title="Welcome back.",
         *summary="Pick up the conversation where you left off.", *notice="";
-    char digest[65], workspace[81]="", email[255]="", accepted_join[11]="", invitation[33]="";
+    char digest[65], workspace[81]="", email[255]="", accepted_join[33]="", invitation[33]="";
     sqlite3_stmt *record = NULL;
     if (*reset) {
         if (token_digest(reset,digest) && number(db,"SELECT 1 FROM account_tokens WHERE token=? AND kind='reset' "
@@ -345,8 +340,9 @@ bare_response *login_page(bare_request *r)
                 "LEFT JOIN users u ON u.email=i.email WHERE " INVITATION_TOKEN " AND i.accepted IS NULL AND i.expires>unixepoch() "
                 "AND (i.role<>'guest' OR i.channel_id IS NOT NULL)", "s",digest);
         } else if (*verify && token_digest(verify,digest)) {
-            record = sql(db,"SELECT w.name,t.email,u.id,w.url_key,s.mode,t.workspace_id FROM account_tokens t "
+            record = sql(db,"SELECT w.name,t.email,u.id,l.token,s.mode,t.workspace_id FROM account_tokens t "
                 "JOIN workspaces w ON w.id=t.workspace_id JOIN signup_rules s ON s.workspace_id=w.id "
+                "JOIN signup_links l ON l.id=t.signup_link_id AND l.workspace_id=w.id AND l.revoked=0 "
                 "LEFT JOIN users u ON u.email=t.email WHERE t.token=? AND t.kind='join' AND t.expires>unixepoch()",
                 "s",digest);
         }
@@ -371,12 +367,10 @@ bare_response *login_page(bare_request *r)
             unavailable=true;
         }
     } else if (*join) {
-        if (join_key(join))
-            record=sql(db,"SELECT w.name,s.mode FROM workspaces w JOIN signup_rules s ON s.workspace_id=w.id "
-                "WHERE w.url_key=? AND s.mode<>'invite'","s",join);
+        record=signup_link(db,join);
         if (record && sqlite3_step(record)==SQLITE_ROW) {
-            snprintf(workspace,sizeof(workspace),"%s",col(record,0));
-            public_signup=!strcmp(col(record,1),"public");
+            snprintf(workspace,sizeof(workspace),"%s",col(record,2));
+            public_signup=!strcmp(col(record,3),"public");
             if (mail) {
                 title="Join your workspace."; summary="Enter your email address and we’ll send you a confirmation link.";
                 intent="request-join"; action="Send confirmation link";
@@ -427,7 +421,7 @@ bare_response *login_page(bare_request *r)
     if (has_sso && !unavailable && (!public_signup || email_sso) && strcmp(intent,"reset") &&
         strcmp(intent,"use-invite") && strcmp(intent,"request-reset")) {
         sso_label=google_issuer(get("CHAT_SSO_ISSUER")) ? "Continue with Google" : "Continue with SSO";
-        const char *suffix=*invitation ? invitation : email_sso ? digest : *accepted_join ? accepted_join : join_key(join) ? join : "";
+        const char *suffix=*invitation ? invitation : email_sso ? digest : *accepted_join ? accepted_join : signup_link_key(join) ? join : "";
         const char *argument=*invitation ? "%3Finvitation%3D" : email_sso ? "%3Fverify%3D" : *suffix ? "%3Fjoin%3D" : "";
         snprintf(sso_url,sizeof(sso_url),"/oauth2/start?rd=%%2Fauth%%2Fsso%s%s",argument,suffix);
     }
@@ -510,8 +504,9 @@ static Id signup_workspace(sqlite3 *db, const char *email, const char *token)
 {
     char digest[65];
     if (!token_digest(token,digest)) return 0;
-    Id workspace=number(db,"SELECT workspace_id FROM account_tokens WHERE token=? AND kind='join' "
-        "AND email=? AND expires>unixepoch()","ss",digest,email);
+    Id workspace=number(db,"SELECT t.workspace_id FROM account_tokens t JOIN signup_links l "
+        "ON l.id=t.signup_link_id AND l.workspace_id=t.workspace_id WHERE t.token=? AND t.kind='join' "
+        "AND t.email=? AND t.expires>unixepoch() AND l.revoked=0","ss",digest,email);
     return signup_allowed(db,workspace,email) ? workspace : 0;
 }
 
@@ -596,14 +591,11 @@ static bare_response *ask_for_account_mail(bare_request *r, const auth_input *j,
 {
     const app_state *app=bare_request_app_context(r);
     const char *email=request_string(r,j->email), *key=request_string(r,j->join);
-    if (!account_email(email) || !bare_mail_address((bare_str){email,strlen(email)}) || (join && !join_key(key)))
+    if (!account_email(email) || !bare_mail_address((bare_str){email,strlen(email)}) || (join && !signup_link_key(key)))
         return problem(r,422,"Enter a valid email address.");
     if (!account_mail_ready(app)) return problem(r,503,"Email delivery is unavailable. Contact your workspace administrator.");
-    bool allowed=count_attempt(r,email,"mail");
-    Id workspace=join ? number(request_db(r,false),"SELECT id FROM workspaces WHERE url_key=?","s",key) : 0;
-    request_close(r);
-    if (!allowed) return problem(r,429,"Too many requests. Try again in a few minutes.");
-    if ((!join || workspace) && !account_mail_enqueue(app,r,join?"join":"reset",email,workspace))
+    if (!count_attempt(r,email,"mail")) return problem(r,429,"Too many requests. Try again in a few minutes.");
+    if (!account_mail_enqueue(app,r,email,join ? key : NULL))
         return problem(r,503,"Email delivery is temporarily unavailable. Try again shortly.");
     return ok(r);
 }
@@ -798,8 +790,12 @@ bare_response *sso(bare_request *r)
     sqlite3 *db = request_db(r, true);
     if (!db)
         return problem(r, 503, "Sign-in is temporarily unavailable.");
-    Id workspace=*confirmation ? signup_workspace(db,email,verification) :
-        join_key(key) ? number(db,"SELECT id FROM workspaces WHERE url_key=?","s",key) : 0;
+    Id workspace=*confirmation ? signup_workspace(db,email,verification) : 0;
+    if (*key) {
+        sqlite3_stmt *record=signup_link(db,key);
+        if (record && sqlite3_step(record)==SQLITE_ROW) workspace=sqlite3_column_int64(record,1);
+        sqlite3_finalize(record);
+    }
     if (*confirmation && !workspace) {
         request_close(r);
         return sso_denied(r,"verify",403,verification_error);

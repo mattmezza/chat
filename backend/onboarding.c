@@ -27,6 +27,39 @@ static bool domain_name(const char *domain)
     }
 }
 
+bool signup_link_key(const char *token)
+{
+    size_t length=strlen(token);
+    return (length==10 || length==32) && strspn(token,"0123456789abcdef")==length;
+}
+
+sqlite3_stmt *signup_link(sqlite3 *db, const char *token)
+{
+    return signup_link_key(token) ? sql(db,"SELECT l.id,l.workspace_id,w.name,s.mode FROM signup_links l "
+        "JOIN workspaces w ON w.id=l.workspace_id JOIN signup_rules s ON s.workspace_id=l.workspace_id "
+        "WHERE l.token=? AND l.revoked=0 AND s.mode<>'invite'","s",token) : NULL;
+}
+
+Id signup_link_create(Context *c, const char *name)
+{
+    char token[33];
+    if (!name_ok(name,80) || !random_hex(token,16) || !run_sql(c->db,
+        "INSERT INTO signup_links(workspace_id,name,token) VALUES(?,trim(?),?)","iss",c->workspace,name,token))
+        return 0;
+    return sqlite3_last_insert_rowid(c->db);
+}
+
+bool signup_link_change(Context *c, Id link, bool regenerate)
+{
+    char token[33];
+    bool changed=regenerate ? random_hex(token,16) && run_sql(c->db,
+        "UPDATE signup_links SET token=?,revoked=0 WHERE workspace_id=? AND id=?","sii",token,c->workspace,link) :
+        run_sql(c->db,"UPDATE signup_links SET revoked=1 WHERE workspace_id=? AND id=? AND revoked=0","ii",c->workspace,link);
+    return changed && sqlite3_changes(c->db)==1 &&
+        run_sql(c->db,"DELETE FROM account_tokens WHERE signup_link_id=?","i",link) &&
+        run_sql(c->db,"DELETE FROM account_mail_requests WHERE signup_link_id=?","i",link);
+}
+
 bool signup_policy_save(Context *c, const char *mode, const char *domain, const char *list)
 {
     bool by_domain = !strcmp(mode, "domain"), by_list = !strcmp(mode, "list"), open = !strcmp(mode, "public");
@@ -42,6 +75,8 @@ bool signup_policy_save(Context *c, const char *mode, const char *domain, const 
     if (saved && closing_public)
         saved=run_sql(c->db,"DELETE FROM account_tokens WHERE kind='join' AND workspace_id=?","i",c->workspace) &&
             run_sql(c->db,"DELETE FROM account_mail_requests WHERE kind='join' AND workspace_id=?","i",c->workspace);
+    if (saved && strcmp(mode,"invite") && !number(c->db,"SELECT 1 FROM signup_links WHERE workspace_id=? LIMIT 1","i",c->workspace))
+        saved=signup_link_create(c,"Default signup link")!=0;
     if (!saved || !by_list) return saved;
     char *addresses = strdup(list);
     if (!addresses) return false;
@@ -182,15 +217,30 @@ bool invitation_mail_deliver(const app_state *app, const char *id)
     return delivered;
 }
 
-bool account_mail_enqueue(const app_state *app, bare_request *r, const char *kind, const char *email, Id workspace)
+bool account_mail_enqueue(const app_state *app, bare_request *r, const char *email, const char *key)
 {
     char id[33];
     if (!random_hex(id,16)) return false;
     bare_tx *tx = NULL;
     bare_status status = bare_request_tx(r,app->db,true,&tx);
     if (status != BARE_OK) return false;
-    const bare_value fields[] = {bare_text(bytes(id)),bare_text(bytes(kind)),bare_text(bytes(email)),bare_i64(workspace)};
-    status = bare_tx_exec(tx,"INSERT INTO account_mail_requests(id,kind,email,workspace_id) VALUES(?,?,?,nullif(?,0))",
+    Id link=0, workspace=0;
+    if (key) {
+        sqlite3_stmt *record=signup_link(bare_tx_sqlite(tx),key);
+        if (record && sqlite3_step(record)==SQLITE_ROW) {
+            link=sqlite3_column_int64(record,0);
+            workspace=sqlite3_column_int64(record,1);
+        }
+        sqlite3_finalize(record);
+        if (!link) {
+            request_close(r);
+            return true;
+        }
+    }
+    const bare_value fields[] = {bare_text(bytes(id)),bare_text(bytes(key?"join":"reset")),bare_text(bytes(email)),
+        bare_i64(workspace),bare_i64(link)};
+    status = bare_tx_exec(tx,"INSERT INTO account_mail_requests(id,kind,email,workspace_id,signup_link_id) "
+        "VALUES(?,?,?,nullif(?,0),nullif(?,0))",
         fields,sizeof(fields)/sizeof(*fields),NULL);
     if (status == BARE_OK) {
         const bare_job_input job = {.kind=BARE_STR("account_mail"),.payload=bytes(id),.locale=BARE_STR("en"),.max_attempts=3};
@@ -206,8 +256,9 @@ bool account_mail_deliver(const app_state *app, const char *id)
     bare_tx *tx;
     sqlite3 *db = db_begin(app,true,&tx);
     if (!db) return false;
-    Json *request = rows(db,"SELECT r.kind,r.email,r.workspace_id,w.name,w.color FROM account_mail_requests r "
-        "LEFT JOIN workspaces w ON w.id=r.workspace_id WHERE r.id=? AND r.created>=unixepoch()-900", "s",id);
+    Json *request = rows(db,"SELECT r.kind,r.email,r.workspace_id,r.signup_link_id,w.name,w.color FROM account_mail_requests r "
+        "LEFT JOIN workspaces w ON w.id=r.workspace_id LEFT JOIN signup_links l ON l.id=r.signup_link_id "
+        "WHERE r.id=? AND r.created>=unixepoch()-900 AND (r.kind='reset' OR (l.workspace_id=r.workspace_id AND l.revoked=0))", "s",id);
     Json *entry = json_object_array_get_idx(request,0);
     const char *email = str(entry,"email");
     const char *kind = str(entry,"kind");
@@ -222,8 +273,9 @@ bool account_mail_deliver(const app_state *app, const char *id)
         ready = random_hex(token,32);
         if (ready) {
             sha(token,digest);
-            ready = run_sql(db,"INSERT INTO account_tokens(token,kind,email,workspace_id,expires) "
-                "VALUES(?,?,?,nullif(?,0),unixepoch()+?)","sssii",digest,kind,email,workspace,reset ? 1800LL : 3600LL);
+            ready = run_sql(db,"INSERT INTO account_tokens(token,kind,email,workspace_id,expires,signup_link_id) "
+                "VALUES(?,?,?,nullif(?,0),unixepoch()+?,nullif(?,0))","sssiii",digest,kind,email,workspace,
+                reset ? 1800LL : 3600LL,val(entry,"signup_link_id"));
         }
     }
     ready = db_end(tx,ready);

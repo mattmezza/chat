@@ -23,7 +23,7 @@ static bool snapshot_schema_supported(sqlite3 *db)
         "link_cards", "link_gc", "live_user_versions", "live_workspace_versions", "meeting_remote_closures", "members", "message_links",
         "message_search", "messages", "organizations", "participants", "pinned_messages", "push_subscriptions",
         "reactions", "rooms", "saved", "scheduled_messages", "section_channels", "sections", "sessions",
-        "sidebar_orders", "sign_in_limits", "signals", "signup_emails", "signup_rules", "slash_commands", "slash_responses", "thread_followers",
+        "sidebar_orders", "sign_in_limits", "signals", "signup_emails", "signup_links", "signup_rules", "slash_commands", "slash_responses", "thread_followers",
         "user_groups", "user_preferences", "users", "workspace_placement", "workspace_profile_versions",
         "workspace_profiles", "workspaces", NULL,
     };

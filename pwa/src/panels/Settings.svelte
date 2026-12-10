@@ -71,10 +71,28 @@
   </DataBox>
   <DataBox title="Workspace signup">
     {#snippet actions()}<button type="button" class="secondary" data-setting="signup-policy" onclick={() => action("signup-policy")}>Edit signup rules</button>{/snippet}
-    <p class="form-caption">{config.signup_mode === "public" ? "Anyone with the signup link can join after confirming their email."
+    <p class="form-caption">{config.signup_mode === "public" ? "Anyone with an active signup link can join after confirming their email."
       : data.signup_enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation."}</p>
-    {#if data.signup_enabled}<button type="button" class="secondary" data-setting="signup-link" data-url={'/login?join=' + key}
-      onclick={() => action("signup-link", '/login?join=' + key)}>Copy signup link</button>{/if}
+    {#if data.signup_links?.length}
+      <DataTable headers={["Link", "Status", "Actions"]}>
+        {#each data.signup_links as link (link.id)}
+          <tr><td>{link.name}</td><td>{link.revoked ? "Revoked" : data.signup_enabled ? "Active" : "Paused"}</td><td>
+            <div class="box-actions">
+              {#if !link.revoked && data.signup_enabled}<button type="button" class="secondary" data-setting="signup-link"
+                data-url={link.url} onclick={() => action("signup-link", link.url)}>Copy signup link</button>{/if}
+              <button type="button" class="secondary" data-setting="signup-link-regenerate"
+                onclick={() => action("signup-link-regenerate", link)}>Regenerate</button>
+              {#if !link.revoked}<button type="button" class="secondary" data-setting="signup-link-revoke"
+                onclick={() => action("signup-link-revoke", link)}>Revoke</button>{/if}
+            </div>
+          </td></tr>
+        {/each}
+      </DataTable>
+    {/if}
+    <form class="form-stack" onsubmit={(event) => submit(event, "signup-link-create")}>
+      <label>Link name<input name="name" required maxlength="80"></label>
+      <button type="submit" class="secondary" data-setting="signup-link-create" disabled={saving}>Create signup link</button>
+    </form>
   </DataBox>
   <DataBox title="Pending invitations">
     <MemberBrowser {read} {base} {key} view="invites" label="Search invitations" onAction={members} bind:this={invites}/>

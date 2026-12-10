@@ -336,6 +336,12 @@ bare_response *workspace_action(bare_request *r)
         denied=!admin(&c);
         if (!denied) success=signup_policy_save(&c,request_string(r,p.mode),request_string(r,p.domain),
                                                    request_string(r,p.emails));
+    } else if (!strcmp(action,"signup-link-create")) {
+        denied=!admin(&c);
+        if (!denied) success=(id=signup_link_create(&c,name))>0;
+    } else if (choice(action,"signup-link-revoke","signup-link-regenerate")) {
+        denied=!admin(&c);
+        if (!denied) success=signup_link_change(&c,id,!strcmp(action,"signup-link-regenerate"));
     } else if (choice(action, "role", "remove")) {
         Id target = member(&c, user);
         Id owner =
@@ -880,6 +886,9 @@ bare_response *insights(bare_request *r)
                  "AND cm.user_id=?)) ORDER BY i.id DESC",
                  "ii", ws, actor));
         add_int(out, "sso", getenv("CHAT_SSO_KEY") && strlen(getenv("CHAT_SSO_KEY")) >= 32);
+        add(out, "signup_links", rows(c.db,
+            "SELECT id,name,revoked,CASE WHEN revoked=0 THEN '/login?join='||token END url "
+            "FROM signup_links WHERE workspace_id=? ORDER BY id", "i", ws));
 #ifdef APP_HTML
         if (ui_data) add_int(out, "signup_enabled", number(c.db,
             "SELECT 1 FROM signup_rules WHERE workspace_id=? AND mode<>'invite'", "i", ws));

@@ -603,11 +603,19 @@ static void settings_page(Buffer *b, Context *c, Json *data, const char *tab)
         box_body(b);
         const char *mode=str(config,"signup_mode");
         bool enabled=*mode && strcmp(mode,"invite");
-        caption(b,!strcmp(mode,"public") ? "Anyone with the signup link can join after confirming their email." :
+        caption(b,!strcmp(mode,"public") ? "Anyone with an active signup link can join after confirming their email." :
             enabled ? "Signup is open to addresses covered by your rules." : "New members join by invitation.");
-        if (enabled)
-            bare_html_format(b,"<button type=\"button\" class=\"secondary\" data-setting=\"signup-link\" data-url=\"/login?join=%s\">Copy signup link</button>",
-                c->workspace_key);
+        Json *links=item(data,"signup_links");
+        for (size_t i=0;i<view_count(links);i++) {
+            Json *link=view_row(links,i);
+            bool revoked=val(link,"revoked");
+            bare_html_format(b,"<p>");
+            bare_html_text(b,str(link,"name"));
+            bare_html_format(b," · %s</p>",revoked ? "Revoked" : enabled ? "Active" : "Paused");
+            if (!revoked && enabled)
+                bare_html_format(b,"<button type=\"button\" class=\"secondary\" data-setting=\"signup-link\" data-url=\"%s\">Copy signup link</button>",
+                    str(link,"url"));
+        }
         box_end(b);
         box(b, "Pending invitations");
         box_body(b);
