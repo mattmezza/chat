@@ -570,6 +570,19 @@ workflows: try {
     await compose.press('End');
     await compose.press('Shift+Enter');
     assert.equal(await source.inputValue(),'1. First\n2. ');
+    await writeEditor(compose,'10. First\n  1. Child\n    1. Grandchild');
+    await compose.press('ControlOrMeta+End');
+    assert.deepEqual(await compose.locator('.markup-list-marker').allTextContents(),['10.','1.','1.']);
+    await compose.press('Shift+Enter');
+    assert.equal(await source.inputValue(),'10. First\n  1. Child\n    1. Grandchild\n    2. ');
+    await compose.press('Shift+Enter');
+    assert.equal(await source.inputValue(),'10. First\n  1. Child\n    1. Grandchild\n  2. ');
+    await compose.press('Shift+Enter');
+    assert.equal(await source.inputValue(),'10. First\n  1. Child\n    1. Grandchild\n11. ');
+    await writeEditor(compose,'- First\n  - Child\n  - Another\n- Second');
+    await compose.press('ControlOrMeta+a');
+    await owner.locator('#composer').getByRole('button',{name:'Numbered list',exact:true}).click();
+    assert.equal(await source.inputValue(),'1. First\n  1. Child\n  2. Another\n2. Second');
     await writeEditor(compose,'- Parent\n  3. Child\n     - Grandchild');
     await compose.press('End');
     await compose.press('Shift+Enter');
@@ -580,17 +593,22 @@ workflows: try {
         await pendingNested;
         await route.continue();
     },{times:1});
-    await writeEditor(compose,'Nested lists\n\n- Parent\n\n  3. Child\n     - Grandchild\n- Sibling');
+    await writeEditor(compose,'Nested lists\n\n- Parent\n\n  3. Child\n     - Grandchild\n- Sibling\n\n10. Root\n  1. Child\n    1. Deep\n  2. Next\n11. Sibling');
     await openRole(owner,'Send message').click();
     const nested='ul > li > ol[start="3"] > li > ul > li';
+    const deep='.message-body > ol[start="10"] > li > ol > li > ol > li';
     try {
         await owner.locator('#timeline [data-pending-message] '+nested).getByText('Grandchild',{exact:true}).waitFor(timeout);
+        assert.equal(await owner.locator('#timeline [data-pending-message] '+deep).textContent(),'Deep');
     } finally {
         finishNested();
     }
     const nestedLists=await message(owner,'Nested lists');
     assert.equal(await nestedLists.locator(nested).textContent(),'Grandchild');
     assert.equal(await nestedLists.locator('.message-body > ul > li').count(),2);
+    assert.equal(await nestedLists.locator(deep).textContent(),'Deep');
+    assert.equal(await nestedLists.locator('.message-body > ol > li').count(),2);
+    assert.equal(await nestedLists.locator('.message-body > ol > li > ol > li').count(),2);
     await writeEditor(compose,'Composer formats\n\n- **Bold item**\n- Second item\n\n3. Third item\n4. Fourth item\n\n```json\n{"ready":true}\n```');
     assert.ok(!(await compose.textContent()).includes('```'));
     await compose.locator('.hljs-attr').getByText('"ready"',{exact:true}).waitFor(timeout);

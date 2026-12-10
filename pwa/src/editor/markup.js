@@ -26,26 +26,53 @@ export function highlightBlocks(root) {
   if (blocks.length) loadSyntax().then(module => blocks.forEach(module.highlightBlock)).catch(() => {});
 }
 
+function indentWidth(spaces, column = 0) {
+  for (const space of spaces) column += space === "\t" ? 4 - column % 4 : 1;
+  return column;
+}
+
+function listRow(line) {
+  const marker = listPrefix.exec(line);
+  if (!marker || line.length === marker[0].length) return null;
+  const indent = indentWidth(marker[1]), markerEnd = indent + marker[2].length;
+  const gap = indentWidth(marker[3], markerEnd) - markerEnd;
+  return {
+    indent, content: markerEnd + (gap > 4 ? 1 : gap), text: line.slice(marker[0].length),
+    markerFrom: marker[1].length, markerTo: marker[1].length + marker[2].length,
+    number: /^\d/.test(marker[2]) ? parseInt(marker[2], 10) : null,
+  };
+}
+
+// Keep list boundaries in sync with list_markup in backend/chat.c.
+function readList(lines, first, min = 0, max = 3, depth = 1) {
+  const items = [];
+  let index = first, item = listRow(lines[first]);
+  const number = item.number;
+  const within = (candidate, low, high) => candidate && candidate.indent >= low && candidate.indent <= high;
+  for (;;) {
+    const children = [];
+    items.push({ index, item, children });
+    const childMin = item.indent + 2, childMax = item.content + 3;
+    let next = ++index;
+    for (;;) {
+      while (next < lines.length && /^[ \t\r]*$/.test(lines[next])) next++;
+      item = next < lines.length ? listRow(lines[next]) : null;
+      if (depth >= 32 || !within(item, childMin, childMax)) break;
+      const child = readList(lines, next, childMin, childMax, depth + 1);
+      children.push(child);
+      next = index = child.end;
+    }
+    if (!within(item, min, max) || (item.number === null) !== (number === null)) break;
+    index = next;
+  }
+  return { number, items, end: index };
+}
+
 // The server renders the delivered message. This keeps a queued draft readable
 // during offline delivery without running link previews or accepting HTML.
 export function previewMessageMarkup(target, text) {
   const fragment = document.createDocumentFragment();
   const lines = text.split("\n");
-  function width(spaces, column = 0) {
-    for (const space of spaces) column += space === "\t" ? 4 - column % 4 : 1;
-    return column;
-  }
-  const rows = lines.map(line => {
-    const marker = listPrefix.exec(line);
-    const indent = marker ? width(marker[1]) : 0;
-    const markerEnd = marker ? indent + marker[2].length : 0;
-    const gap = marker ? width(marker[3], markerEnd) - markerEnd : 0;
-    const list = marker && line.length > marker[0].length
-      ? { indent, content: markerEnd + (gap > 4 ? 1 : gap), text: line.slice(marker[0].length),
-        number: /^\d/.test(marker[2]) ? parseInt(marker[2], 10) : null }
-      : null;
-    return { line, quote: quotePrefix.exec(line), list };
-  });
   function node(tag, parent, value) {
     const el = document.createElement(tag);
     if (value !== undefined) el.textContent = value;
@@ -108,34 +135,17 @@ export function previewMessageMarkup(target, text) {
     }
     if (paragraph) render(parent, paragraph, 2, line.length);
   }
-  function renderList(parent, first, indent, depth = 1) {
-    let index = first, item = rows[index].list;
-    const ordered = item.number !== null;
-    const block = node(ordered ? "ol" : "ul", parent);
-    if (ordered) block.start = item.number;
-    const within = (candidate, base) => candidate && candidate.indent >= base && candidate.indent <= base + 3;
-    const nextItem = (start) => {
-      while (start < rows.length && /^[ \t\r]*$/.test(rows[start].line)) start++;
-      return start;
-    };
-    for (;;) {
+  function renderList(parent, list) {
+    const block = node(list.number === null ? "ul" : "ol", parent);
+    if (list.number !== null) block.start = list.number;
+    for (const { item, children } of list.items) {
       const entry = node("li", block);
       phrasing(entry, item.text);
-      const nested = item.content;
-      let next = nextItem(++index);
-      item = rows[next]?.list;
-      while (depth < 32 && within(item, nested)) {
-        index = renderList(entry, next, nested, depth + 1);
-        next = nextItem(index);
-        item = rows[next]?.list;
-      }
-      if (!within(item, indent) || (item.number !== null) !== ordered) break;
-      index = next;
+      for (const child of children) renderList(entry, child);
     }
-    return index;
   }
-  for (let i = 0; i < rows.length;) {
-    const { line, quote, list } = rows[i];
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i], quote = quotePrefix.exec(line);
     const language = /^```([\w+#-]{0,24})[ \t\r]*$/.exec(line)?.[1];
     let end = i + 1;
     if (language !== undefined)
@@ -150,12 +160,16 @@ export function previewMessageMarkup(target, text) {
     } else if (quote) {
       const block = node("blockquote", fragment);
       block.className = "manual-quote";
+      const first = i;
       do {
-        phrasing(block, lines[i].slice(rows[i].quote[0].length));
-        if (rows[++i]?.quote) block.append("\n");
-      } while (rows[i]?.quote);
-    } else if (list?.indent <= 3) {
-      i = renderList(fragment, i, 0);
+        if (i > first) block.append("\n");
+        phrasing(block, lines[i].replace(quotePrefix, ""));
+        i++;
+      } while (i < lines.length && quotePrefix.test(lines[i]));
+    } else if (listRow(line)?.indent <= 3) {
+      const list = readList(lines, i);
+      renderList(fragment, list);
+      i = list.end;
     } else {
       phrasing(fragment, line);
       if (++i < lines.length) fragment.append("\n");
@@ -177,13 +191,17 @@ class Bullet extends WidgetType {
 function presentation(doc) {
   const source = doc.toString(), tree = markdown.parse(source);
   const styles = [], markers = [];
-  const quotedLines = new Set();
+  const quotedLines = new Set(), codeLines = new Set();
   let hasCode = false;
   function mark(from, to, className) {
     if (from < to) styles.push(Decoration.mark({ class: className }).range(from, to));
   }
   function hide(from, to, widget) {
     if (from < to) markers.push(Decoration.replace({ widget }).range(from, to));
+  }
+  function listMarker(from, to, ordered) {
+    if (ordered) mark(from, to, "markup-list-marker");
+    else hide(from, to, new Bullet());
   }
   tree.iterate({ enter(ref) {
     const node = ref.node, style = inline[node.name];
@@ -194,6 +212,10 @@ function presentation(doc) {
       hide(open.from, open.to);
       mark(open.to, close.from, style);
       hide(close.from, close.to);
+      if (node.name === "InlineCode") {
+        const last = doc.lineAt(close.from).number;
+        for (let i = doc.lineAt(open.to).number + 1; i <= last; i++) codeLines.add(i);
+      }
     } else if (node.name === "Link" && node.firstChild?.name === "LinkMark") {
       const url = node.getChild("URL"), bracket = node.getChildren("LinkMark")[1];
       if (url && bracket && /^https?:\/\//.test(source.slice(url.from, url.to))) {
@@ -201,10 +223,8 @@ function presentation(doc) {
         mark(node.from + 1, bracket.from, "markup-link");
         hide(bracket.from, node.to);
       }
-    } else if (node.name === "ListItem" && node.getChild("Paragraph")) {
-      const prefix = node.getChild("ListMark");
-      if (prefix.to - prefix.from === 1) hide(prefix.from, prefix.to, new Bullet());
-      else mark(prefix.from, prefix.to, "markup-list-marker");
+    } else if (node.name === "ListMark" && quotePrefix.test(doc.lineAt(node.from).text)) {
+      listMarker(node.from, node.to, node.to - node.from > 1);
     } else if (node.name === "QuoteMark") {
       const line = doc.lineAt(node.from);
       if (quotedLines.has(line.from) || line.text.slice(0, node.from - line.from).trim()) return;
@@ -215,6 +235,8 @@ function presentation(doc) {
     } else if (node.name === "FencedCode") {
       const [open, close] = node.getChildren("CodeMark");
       const line = doc.lineAt(open.from);
+      const last = doc.lineAt(node.to).number;
+      for (let i = line.number; i <= last; i++) codeLines.add(i);
       if (!fence.test(line.text)) return false;
       const start = Math.min(line.to + 1, node.to);
       const end = close && doc.lineAt(close.from).from > start ? doc.lineAt(close.from).from - 1 : node.to;
@@ -236,6 +258,20 @@ function presentation(doc) {
       return false;
     }
   } });
+  function decorateList(list) {
+    for (const { index, item, children } of list.items) {
+      const start = doc.line(index + 1).from;
+      if (!codeLines.has(index + 1)) listMarker(start + item.markerFrom, start + item.markerTo, item.number !== null);
+      children.forEach(decorateList);
+    }
+  }
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (codeLines.has(i + 1) || !(listRow(lines[i])?.indent <= 3)) continue;
+    const list = readList(lines, i);
+    decorateList(list);
+    i = list.end - 1;
+  }
   return { tree, hasCode, decorations: Decoration.set([...styles, ...markers], true), markers: Decoration.set(markers, true) };
 }
 
@@ -362,17 +398,26 @@ export function formatMarkup(field, type) {
       const match = listPrefix.exec(line);
       return match && /^\d/.test(match[2]) === ordered;
     });
-    const bullet = (line, index) => {
+    const levels = [];
+    const bullet = line => {
       const match = listPrefix.exec(line);
       const indent = match?.[1] || line.match(/^[ \t]*/)[0];
       const body = line.slice(match ? match[0].length : indent.length);
-      const prefix = remove ? "" : ordered ? `${index + 1}. ` : "- ";
-      return indent + prefix + body;
+      if (remove) return indent + body;
+      if (!ordered) return indent + "- " + body;
+      const width = indentWidth(indent);
+      while (levels.length && width < levels.at(-1).indent) levels.pop();
+      if (!levels.length || width >= levels.at(-1).indent + 2) levels.push({ indent: width, next: 1 });
+      return indent + levels.at(-1).next++ + ". " + body;
     };
     const replacement = lines.map(bullet).join("\n");
     const offset = Math.max(0, Math.min(replacement.length, from - start + replacement.length - (stop - start)));
     replaceMarkup(field, replacement, start, stop, from === to ? offset : 0, from === to ? offset : replacement.length);
   }
+}
+
+function nextListMarker(prefix) {
+  return /^\d/.test(prefix[2]) ? (parseInt(prefix[2], 10) + 1) + prefix[2].slice(-1) : prefix[2];
 }
 
 export function markupLineBreak(field, continueList) {
@@ -397,10 +442,20 @@ export function markupLineBreak(field, continueList) {
   const prefix = continueList && listPrefix.exec(line.text);
   if (!prefix || from < line.from + prefix[0].length || to > line.to) return false;
   if (!line.text.slice(prefix[0].length).trim()) {
+    const indent = indentWidth(prefix[1]);
+    for (let i = line.number - 1; indent >= 2 && i > 0; i--) {
+      const previous = view.state.doc.line(i).text;
+      if (!previous.trim()) continue;
+      const parent = listPrefix.exec(previous);
+      if (!parent) break;
+      if (indentWidth(parent[1]) + 2 <= indent) {
+        replaceMarkup(field, parent[1] + nextListMarker(parent) + " ", line.from, line.to);
+        return true;
+      }
+    }
     replaceMarkup(field, "", line.from, line.to);
   } else {
-    const next = /^\d/.test(prefix[2]) ? (parseInt(prefix[2], 10) + 1) + prefix[2].slice(-1) : prefix[2];
-    replaceMarkup(field, "\n" + prefix[1] + next + " ", from, to);
+    replaceMarkup(field, "\n" + prefix[1] + nextListMarker(prefix) + " ", from, to);
   }
   return true;
 }

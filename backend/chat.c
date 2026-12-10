@@ -247,13 +247,13 @@ static const char *next_list_item(const char *line, ListItem *item)
     return line;
 }
 
-static bool list_at(ListItem item, size_t indent)
+static bool list_at(ListItem item, size_t min, size_t max)
 {
-    return item.text && item.indent >= indent && item.indent <= indent + 3;
+    return item.text && item.indent >= min && item.indent <= max;
 }
 
 static const char *list_markup(Buffer *b, const char *line, const Context *c, bool prefer,
-                              unsigned *mentions, ListItem item, size_t indent, unsigned depth)
+                              unsigned *mentions, ListItem item, size_t min, size_t max, unsigned depth)
 {
     const bool ordered = item.number >= 0;
     if (ordered) bare_html_format(b, "<ol start=\"%lld\">", (long long)item.number);
@@ -262,15 +262,16 @@ static const char *list_markup(Buffer *b, const char *line, const Context *c, bo
         const char *end = line_end(line);
         bare_html_format(b, "<li>");
         inline_markup(b, item.text, end, c, prefer, 0, mentions);
-        const size_t content_indent = item.content_indent;
+        /* Accept two-space nesting as well as alignment with the parent's text. */
+        const size_t child_min = item.indent + 2, child_max = item.content_indent + 3;
         line = *end ? end + 1 : end;
         const char *next = next_list_item(line, &item);
-        while (depth < 32 && list_at(item, content_indent)) {
-            line = list_markup(b, next, c, prefer, mentions, item, content_indent, depth + 1);
+        while (depth < 32 && list_at(item, child_min, child_max)) {
+            line = list_markup(b, next, c, prefer, mentions, item, child_min, child_max, depth + 1);
             next = next_list_item(line, &item);
         }
         bare_html_format(b, "</li>");
-        if (!list_at(item, indent) || (item.number >= 0) != ordered) break;
+        if (!list_at(item, min, max) || (item.number >= 0) != ordered) break;
         line = next;
     }
     bare_html_format(b, ordered ? "</ol>" : "</ul>");
@@ -302,7 +303,7 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
         }
         ListItem item = list_item(line, end);
         if (item.text && item.indent <= 3) {
-            line = list_markup(b, line, c, prefer, &mentions, item, 0, 1);
+            line = list_markup(b, line, c, prefer, &mentions, item, 0, 3, 1);
         } else {
             inline_markup(b, line, end, c, prefer, 0, &mentions);
             if (*end) bare_html_format(b, "\n");
