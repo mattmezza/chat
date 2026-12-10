@@ -235,6 +235,14 @@ def run(base, database):
     token = parse.parse_qs(parse.urlsplit(invitation).query)["invite"][0]
     member.register("member@example.test","Member Two",token)
     mid = member.call("/state")["me"]["id"]
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE members SET seen=0 WHERE workspace_id=? AND user_id=?", (ws,mid))
+    assert member.call(endpoint+"/state?presence=0")["role"] == "member"
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT seen FROM members WHERE workspace_id=? AND user_id=?", (ws,mid)).fetchone() == (0,)
+    member.call(endpoint+"/state")
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT seen>0 FROM members WHERE workspace_id=? AND user_id=?", (ws,mid)).fetchone() == (1,)
     invitation = owner.settings(ws,"invite",{"email":"guest@example.test","role":"guest","channel":general})["url"]
     guest.register("guest@example.test","Guest Three",parse.parse_qs(parse.urlsplit(invitation).query)["invite"][0])
     gid = guest.call("/state")["me"]["id"]

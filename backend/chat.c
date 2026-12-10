@@ -622,8 +622,9 @@ bare_response *state_view(bare_request *r)
                  "user_groups g "
                  "WHERE g.workspace_id=? AND ?<>'guest' ORDER BY g.name",
                  "is", w, c.role));
-        /* Presence writes at most once a minute for the active workspace. */
-        if (!fragment && number(c.db, "SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND seen<unixepoch()-60",
+        /* A background browser refresh does not count as a visit. */
+        if (!fragment && strcmp(query(r,"presence"),"0") &&
+            number(c.db, "SELECT 1 FROM members WHERE workspace_id=? AND user_id=? AND seen<unixepoch()-60",
                                 "ii", w, a) && context_write(&c)) {
             run_sql(c.db,
                     "UPDATE members SET seen=unixepoch() WHERE workspace_id=? AND user_id=? AND seen<unixepoch()-60",

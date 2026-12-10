@@ -848,7 +848,9 @@ async function selectChannel(
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90)
     scroller.scrollTop = scroller.scrollHeight;
 }
-async function collectChannels(id, data) {
+async function loadWorkspace(id) {
+  const query = document.hidden ? "?presence=0" : "";
+  const data = await api(`/w/${id}/state${query}`);
   let next = data.next_channel;
   while (next) {
     const page = await api(`/w/${id}/state?channels=1&after=${next}`);
@@ -862,7 +864,7 @@ async function switchWorkspace(id, target = 0, push = true) {
   const done = pageProgress("Opening workspace…");
   let dataset;
   try {
-    dataset = await collectChannels(id, await api(`/w/${id}/state`));
+    dataset = await loadWorkspace(id);
   } finally {
     done();
   }
@@ -908,7 +910,7 @@ function setAccount(me) {
 }
 async function refreshWorkspace(ws) {
   const writes = accountWrites;
-  const fresh = await collectChannels(ws, await api(`/w/${ws}/state`));
+  const fresh = await loadWorkspace(ws);
   if (ws !== state.workspace) return;
   const previous = selected();
   if (previous && !fresh.channels.some((row) => row.id === previous.id) && state.view === "chat") {
@@ -2379,6 +2381,8 @@ function connectivity(event) {
     live.wake();
     secondaryTyping?.connection.wake();
     void panels.syncActivity();
+    if (!document.hidden && (event?.type === "visibilitychange" || event?.persisted))
+      refreshState().catch(() => {});
     if (state.timelineVersion?.unseen) refreshTimelines().catch(() => {});
   }
   retryOfflineQueue().catch(showError);
