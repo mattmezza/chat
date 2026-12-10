@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #include "bare_jobs.h"
 #include "bare_webhook.h"
 #ifdef APP_HTML
@@ -46,8 +47,11 @@ bare_response *scheduled_write(bare_request *r)
     const app_state *app = bare_request_app_context(r);
     const Actor *actor = bare_request_actor(r);
     Id channel = integer(param(r, "channel")), workspace = integer(param(r, "workspace"));
-    Json *p = read_json(bare_request_body(r));
-    Id edited=val(p,"id"), generation=val(p,"generation");
+    scheduled_message_input p = {0};
+    scheduled_cancel_input cancel = {0};
+    if ((channel ? scheduled_message_input_bind(r, &p) : scheduled_cancel_input_bind(r, &cancel)) != BARE_OK)
+        return problem(r, 422, "Choose a future send time within one year and enter a message.");
+    Id edited = channel ? p.id : cancel.id, generation = channel ? p.generation : cancel.generation;
     if (!channel) {
         sqlite3 *db = request_db(r, true);
         bool removed = db && run_sql(db,
@@ -55,19 +59,17 @@ bare_response *scheduled_write(bare_request *r)
             "AND channel_id IN (SELECT id FROM channels WHERE workspace_id=?3)",
             "iiii", edited, actor->id, workspace,generation) && sqlite3_changes(db) && request_commit(r);
         request_close(r);
-        json_object_put(p);
         return removed ? ok(r) : problem(r, 404, "Scheduled message unavailable.");
     }
 
-    const char *body = str(p, "body"), *nonce = str(p, "nonce");
-    Id due = val(p, "due"), now = time(NULL), id = 0;
+    const char *body = request_string(r, p.body), *nonce = request_string(r, p.nonce);
+    Id due = p.due, now = time(NULL), id = 0;
     if (!*body || strlen(body)>32000 || strspn(body," \r\n\t")==strlen(body) ||
         (edited ? generation<1 : !name_ok(nonce,80)) || due<=now || due>now+366*86400LL) {
-        json_object_put(p);
         return problem(r, 422, "Choose a future send time within one year and enter a message.");
     }
     const bare_value args[] = {bare_i64(channel), bare_i64(actor->id), bare_text(bytes(body)),
-        bare_i64(val(p, "thread")), bare_i64(val(p, "quote")), bare_i64(due), bare_text(bytes(nonce)),
+        bare_i64(p.thread), bare_i64(p.quote), bare_i64(due), bare_text(bytes(nonce)),
         bare_i64(workspace)};
     bare_tx *tx = NULL;
     bare_status status = bare_request_tx(r, app->db, true, &tx);
@@ -102,7 +104,6 @@ bare_response *scheduled_write(bare_request *r)
         status = bare_request_tx_finish(r, true);
     else
         request_close(r);
-    json_object_put(p);
     if (status != BARE_OK || !id)
         return problem(r,status==BARE_BUSY ? 503 : edited ? 409 : 422,
             edited ? "The scheduled message changed or is no longer available. Refresh and try again." :
@@ -117,31 +118,30 @@ static void scheduled_card(Buffer *b,Json *row,const Context *c,bool prefer)
 {
     Id id=val(row,"id"), generation=val(row,"generation");
     bool failed=!strcmp(str(row,"state"),"failed");
-    buf(b,"<article class=\"scheduled-card%s\"><div class=\"scheduled-card-head\"><span class=\"scheduled-icon\" aria-hidden=\"true\">",
+    bare_html_format(b,"<article class=\"scheduled-card%s\"><div class=\"scheduled-card-head\"><span class=\"scheduled-icon\" aria-hidden=\"true\">",
         failed?" schedule-failed":"");
     view_icon(b,failed?"circle-dot":"clock");
-    buf(b,"</span><div><strong>");
+    bare_html_format(b,"</span><div><strong>");
     if (c->channel) {
-        buf(b,failed?"Failed to send":"Scheduled message");
+        bare_html_format(b,failed?"Failed to send":"Scheduled message");
     } else {
-        escape(b,str(row,"channel"));
-        if (val(row,"thread_id")) buf(b," · Thread reply");
+        bare_html_text(b,str(row,"channel"));
+        if (val(row,"thread_id")) bare_html_format(b," · Thread reply");
     }
-    buf(b,"</strong>");
-    if (failed) buf(b,"<small>Could not send. Check that the conversation and parent message are still available.</small>");
-    else buf(b,"<small>Sends <time data-local-time=\"%lld\" data-clock></time></small>",val(row,"due"));
-    buf(b,"</div></div><div class=\"message-body scheduled-body\">");
+    bare_html_format(b,"</strong>");
+    if (failed) bare_html_format(b,"<small>Could not send. Check that the conversation and parent message are still available.</small>");
+    else bare_html_format(b,"<small>Sends <time data-local-time=\"%lld\" data-clock></time></small>",val(row,"due"));
+    bare_html_format(b,"</div></div><div class=\"message-body scheduled-body\">");
     Buffer preview={0};
     message_markup(&preview,str(row,"body"),c,prefer);
     if (!preview.failed && preview.len<=3200 && !flag(row,"preview_cut")) {
-        buf(b,"%s",preview.data ? preview.data : "");
+        html_raw(b,preview.data); /* message_markup output */
     } else {
         mention_text_preview(row,"snippet",c,prefer);
-        escape(b,str(row,"snippet"));
-        buf(b,"…");
+        bare_html_format(b, "%s…", str(row,"snippet"));
     }
     clear(&preview);
-    buf(b,"</div><div class=\"scheduled-actions\">"
+    bare_html_format(b,"</div><div class=\"scheduled-actions\">"
         "<button type=\"button\" class=\"secondary\" data-do=\"edit-scheduled\" data-schedule-id=\"%lld\">Edit or reschedule</button>"
         "<button type=\"button\" class=\"secondary\" data-do=\"cancel-scheduled\" data-schedule-id=\"%lld\" data-generation=\"%lld\">Cancel</button></div></article>",
         id,id,generation);
@@ -175,13 +175,13 @@ bare_response *scheduled_list(bare_request *r)
     }
     Buffer b = {0};
     if (!c.channel)
-        buf(&b,"<div class=\"wide-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Scheduled messages</h1></header>");
-    buf(&b,"<div class=\"scheduled-list\">");
+        bare_html_format(&b,"<div class=\"wide-page\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Scheduled messages</h1></header>");
+    bare_html_format(&b,"<div class=\"scheduled-list\">");
     for (size_t i=0; i<json_object_array_length(list); i++)
         scheduled_card(&b,view_row(list,i),&c,prefer);
     if (!c.channel && !json_object_array_length(list))
-        buf(&b, "<p class=\"feature-empty\">No messages are scheduled.</p>");
-    buf(&b, c.channel ? "</div>" : "</div></div>");
+        bare_html_format(&b, "<p class=\"feature-empty\">No messages are scheduled.</p>");
+    bare_html_format(&b, c.channel ? "</div>" : "</div></div>");
     json_object_put(list);
     context_close(&c);
     return html(r, &b, 200);
@@ -208,13 +208,10 @@ bare_response *scheduled_edit_fields(bare_request *r)
         return problem(r,404,"Scheduled message unavailable.");
     }
     Buffer b={0};
-    buf(&b,"<div class=\"form-stack\" data-schedule-edit data-channel=\"%lld\" data-generation=\"%lld\" data-due=\"%lld\">"
-        "<label for=\"scheduled-body\">Message</label>"
-        "<div class=\"composer-input\">"
-        "<textarea id=\"scheduled-body\" name=\"body\" rows=\"4\" maxlength=\"32000\" required data-focus>\n",
-        val(row,"channel_id"),val(row,"generation"),val(row,"due"));
-    escape(&b,str(row,"body"));
-    buf(&b,"</textarea></div></div>");
+    bare_html_format(&b, "<div class=\"form-stack\" data-schedule-edit data-channel=\"%lld\" data-generation=\"%lld\" data-due=\"%lld\">"
+                         "<label for=\"scheduled-body\">Message</label><div class=\"composer-input\">"
+                         "<textarea id=\"scheduled-body\" name=\"body\" rows=\"4\" maxlength=\"32000\" required data-focus>\n%s"
+                         "</textarea></div></div>", val(row,"channel_id"), val(row,"generation"), val(row,"due"), str(row,"body"));
     json_object_put(list);
     return html(r,&b,200);
 }

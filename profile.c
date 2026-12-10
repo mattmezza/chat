@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -100,68 +101,68 @@ static bool digest_clock(const char *clock)
         isdigit((unsigned char)clock[4]) && atoi(clock)<24 && atoi(clock+3)<60;
 }
 
-static bool update_settings(Context *c, Json *p, const char *tab)
+static bool update_settings(Context *c, const account_input *p, const char *tab)
 {
     Id me = c->actor->id, workspace=c->workspace;
     if (!workspace || !run_sql(c->db, "INSERT OR IGNORE INTO user_preferences(user_id,workspace_id) VALUES(?,?)", "ii", me,workspace))
         return false;
     if (!strcmp(tab, "appearance")) {
-        const char *theme = str(p, "theme"), *font = str(p, "font"), *accent = str(p, "accent");
-        const char *radius=str(p,"corner_radius");
+        const char *theme = request_string(c->req, p->theme), *font = request_string(c->req, p->font),
+                   *accent = request_string(c->req, p->accent);
+        const char *radius=request_string(c->req,p->corner_radius);
         return one_of(theme, (const char *const[]){"light","dark","system","device",NULL}) &&
             one_of(font, (const char *const[]){"default","geist","classic",NULL}) &&
-            (!item(p, "accent") || !strcmp(accent, "workspace") || valid_palette(accent)) &&
-            (!item(p, "gradient") || json_object_is_type(item(p, "gradient"), json_type_boolean)) &&
-            (!item(p,"corner_radius") || one_of(radius,(const char *const[]){"square","small","medium","large","full",NULL})) &&
+            (!p->has_accent || !strcmp(accent, "workspace") || valid_palette(accent)) &&
+            (!p->has_corner_radius || one_of(radius,(const char *const[]){"square","small","medium","large","full",NULL})) &&
             run_sql(c->db, "UPDATE user_preferences SET theme=?,font=?,accent=coalesce(nullif(?,''),accent),"
                            "gradient=coalesce(nullif(?,-1),gradient),corner_radius=coalesce(nullif(?,''),corner_radius) "
                            "WHERE user_id=? AND workspace_id=?",
-                "sssisii",theme,font,accent,item(p,"gradient")?(Id)flag(p,"gradient"):(Id)-1,radius,me,workspace);
+                "sssisii",theme,font,accent,p->has_gradient?(Id)p->gradient:(Id)-1,radius,me,workspace);
     }
     if (!strcmp(tab, "messages")) {
-        const char *size=str(p,"message_size"), *format=str(p,"message_time");
-        const char *keys[]={"reaction_1","reaction_2","reaction_3"};
+        const char *size=request_string(c->req,p->message_size), *format=request_string(c->req,p->message_time);
+        const bare_str keys[]={p->reaction_1,p->reaction_2,p->reaction_3};
+        const bool present[]={p->has_reaction_1,p->has_reaction_2,p->has_reaction_3};
         const char *emoji[3];
         for (size_t i=0;i<3;i++) {
-            emoji[i]=str(p,keys[i]);
-            if (item(p,keys[i]) && (!name_ok(emoji[i],64) || strpbrk(emoji[i]," \t\r\n"))) return false;
+            emoji[i]=request_string(c->req,keys[i]);
+            if (present[i] && (!name_ok(emoji[i],64) || strpbrk(emoji[i]," \t\r\n"))) return false;
             for (size_t j=0;j<i;j++)
                 if (*emoji[i] && !strcmp(emoji[i],emoji[j])) return false;
         }
-        return (!item(p,"message_size") || one_of(size,(const char *const[]){"small","standard","large","extra-large",NULL})) &&
-            (!item(p,"message_time") || one_of(format,(const char *const[]){"clock","relative",NULL})) &&
-            (!item(p,"link_previews") || json_object_is_type(item(p,"link_previews"),json_type_boolean)) &&
+        return (!p->has_message_size || one_of(size,(const char *const[]){"small","standard","large","extra-large",NULL})) &&
+            (!p->has_message_time || one_of(format,(const char *const[]){"clock","relative",NULL})) &&
             run_sql(c->db,"UPDATE user_preferences SET show_display=?,compact=?,previews=?,"
                 "link_previews=coalesce(nullif(?,-1),link_previews),"
                 "message_size=coalesce(nullif(?,''),message_size),message_time=coalesce(nullif(?,''),message_time),"
                 "quick_reactions=coalesce(nullif(?,-1),quick_reactions),reaction_1=coalesce(nullif(?,''),reaction_1),"
                 "reaction_2=coalesce(nullif(?,''),reaction_2),reaction_3=coalesce(nullif(?,''),reaction_3) "
                 "WHERE user_id=? AND workspace_id=?",
-                "iiiississsii",(Id)flag(p,"show_display"),(Id)flag(p,"compact"),(Id)flag(p,"previews"),
-                item(p,"link_previews")?(Id)flag(p,"link_previews"):(Id)-1,size,format,
-                item(p,"quick_reactions")?(Id)flag(p,"quick_reactions"):(Id)-1,emoji[0],emoji[1],emoji[2],me,workspace);
+                "iiiississsii",(Id)p->show_display,(Id)p->compact,(Id)p->previews,
+                p->has_link_previews?(Id)p->link_previews:(Id)-1,size,format,
+                p->has_quick_reactions?(Id)p->quick_reactions:(Id)-1,emoji[0],emoji[1],emoji[2],me,workspace);
     }
     if (!strcmp(tab, "home"))
         return run_sql(c->db, "UPDATE user_preferences SET unread_only=? WHERE user_id=? AND workspace_id=?",
-            "iii", (Id)flag(p,"unread_only"), me,workspace);
+            "iii", (Id)p->unread_only, me,workspace);
     if (!strcmp(tab, "navigation"))
         return run_sql(c->db, "UPDATE user_preferences SET rail_labels=? WHERE user_id=? AND workspace_id=?",
-            "iii", (Id)flag(p,"rail_labels"), me,workspace);
+            "iii", (Id)p->rail_labels, me,workspace);
     if (!strcmp(tab, "accessibility"))
         return run_sql(c->db, "UPDATE user_preferences SET reduced_motion=?,high_contrast=? WHERE user_id=? AND workspace_id=?",
-            "iiii", (Id)flag(p,"reduced_motion"), (Id)flag(p,"high_contrast"), me,workspace);
+            "iiii", (Id)p->reduced_motion, (Id)p->high_contrast, me,workspace);
     if (!strcmp(tab, "reading"))
         return run_sql(c->db, "UPDATE user_preferences SET mark_read=? WHERE user_id=? AND workspace_id=?",
-            "iii", (Id)flag(p,"mark_read"), me,workspace);
+            "iii", (Id)p->mark_read, me,workspace);
     if (!strcmp(tab, "calls")) {
-        const char *mode = str(p,"call_mode");
-        const char *status=str(p,"call_status"), *emoji=str(p,"call_emoji");
+        const char *mode = request_string(c->req,p->call_mode);
+        const char *status=request_string(c->req,p->call_status), *emoji=request_string(c->req,p->call_emoji);
         return one_of(mode, (const char *const[]){"video","voice",NULL}) && strlen(status)<=120 && strlen(emoji)<=32 &&
             run_sql(c->db,"UPDATE user_preferences SET call_mode=?1,"
                           "call_status=CASE WHEN ?2 IS NULL THEN call_status ELSE coalesce(nullif(trim(?2),''),'In a call') END,"
                           "call_emoji=CASE WHEN ?3 IS NULL THEN call_emoji ELSE coalesce(nullif(trim(?3),''),'📞') END "
                           "WHERE user_id=?4 AND workspace_id=?5",
-                    "sssii",mode,item(p,"call_status") ? status : NULL,item(p,"call_emoji") ? emoji : NULL,me,workspace) &&
+                    "sssii",mode,p->has_call_status ? status : NULL,p->has_call_emoji ? emoji : NULL,me,workspace) &&
             run_sql(c->db,"INSERT INTO workspace_profile_versions VALUES(?,1) ON CONFLICT(workspace_id) "
                           "DO UPDATE SET version=version+1","i",workspace) &&
             run_sql(c->db,"INSERT INTO live_workspace_versions VALUES(?,1) ON CONFLICT(id) "
@@ -170,24 +171,25 @@ static bool update_settings(Context *c, Json *p, const char *tab)
     if (!strcmp(tab, "advanced"))
         return run_sql(c->db, "UPDATE user_preferences SET send_enter=?,format_toolbar=?,timezone_warning=? "
             "WHERE user_id=? AND workspace_id=?",
-            "iiiii", (Id)flag(p,"send_enter"), (Id)flag(p,"format_toolbar"), (Id)flag(p,"timezone_warning"), me,workspace);
+            "iiiii", (Id)p->send_enter, (Id)p->format_toolbar, (Id)p->timezone_warning, me,workspace);
     if (!strcmp(tab, "region")) {
-        const char *zone = str(p,"timezone"), *clock = str(p,"clock");
+        const char *zone = request_string(c->req,p->timezone), *clock = request_string(c->req,p->clock);
         int offset;
         return zone_offset(zone, time(NULL), &offset) &&
             one_of(clock, (const char *const[]){"locale","12","24",NULL}) &&
             run_sql(c->db, "UPDATE user_preferences SET clock=?,timezone=? WHERE user_id=? AND workspace_id=?",
-                "ssii", clock,flag(p,"auto_timezone")?"":zone,me,workspace);
+                "ssii", clock,p->auto_timezone?"":zone,me,workspace);
     }
     if (!strcmp(tab, "notifications")) {
-        const char *notify = str(p,"notify"), *clock = str(p,"digest_time"), *zone = str(p,"timezone");
-        Id now = time(NULL), pause = val(p,"paused_until");
+        const char *notify = request_string(c->req,p->notify), *clock = request_string(c->req,p->digest_time),
+                   *zone = request_string(c->req,p->timezone);
+        Id now = time(NULL), pause = p->paused_until;
         int offset;
         return one_of(notify, (const char *const[]){"mentions","all","nothing",NULL}) &&
             digest_clock(clock) && zone_offset(zone, now, &offset) && pause >= 0 && pause <= now+366*86400LL &&
             run_sql(c->db, "UPDATE user_preferences SET notify=?,push=?,email_digest=?,digest_time=?,digest_timezone=?,"
                 "paused_until=?,show_preview=? WHERE user_id=? AND workspace_id=?", "siissiiii",
-                notify, (Id)flag(p,"push"), (Id)flag(p,"email_digest"), clock,zone,pause,(Id)flag(p,"show_preview"),me,workspace);
+                notify, (Id)p->push, (Id)p->email_digest, clock,zone,pause,(Id)p->show_preview,me,workspace);
     }
     return false;
 }
@@ -230,17 +232,18 @@ static bare_response *preference_write_view(bare_request *r)
 
 bare_response *account_write(bare_request *r)
 {
+    account_input p;
+    if (account_input_bind(r, &p) != BARE_OK) return problem(r, 422, "Check the settings and try again.");
     Context c;
     if (!context_open(&c, r, true)) return problem(r, 403, "Please sign in.");
     c.workspace=preference_workspace(&c);
     const char *tab = param(r, "tab");
-    Json *p = read_json(bare_request_body(r));
     Id me = c.actor->id;
     bool success = false;
     if (!strcmp(tab, "profile")) {
-        const char *first = str(p,"first_name"), *last = str(p,"last_name"),
-            *display = str(p,"display_name"), *title = str(p,"job_title"),
-            *pronouns = str(p,"pronouns"), *location = str(p,"location"), *bio = str(p,"bio");
+        const char *first = request_string(r,p.first_name), *last = request_string(r,p.last_name),
+            *display = request_string(r,p.display_name), *title = request_string(r,p.job_title),
+            *pronouns = request_string(r,p.pronouns), *location = request_string(r,p.location), *bio = request_string(r,p.bio);
         if (name_ok(first,80) && optional_text(first,80) && optional_text(last,80) &&
             optional_text(display,80) && optional_text(title,100) && optional_text(pronouns,48) &&
             optional_text(location,100) && strlen(bio)<=4096 && !strchr(bio,'\r') &&
@@ -258,15 +261,15 @@ bare_response *account_write(bare_request *r)
                 "pronouns=CASE WHEN ?6 THEN trim(?7) ELSE coalesce(pronouns,(SELECT pronouns FROM users WHERE id=?12)) END,"
                 "location=CASE WHEN ?8 THEN trim(?9) ELSE coalesce(location,(SELECT location FROM users WHERE id=?12)) END,"
                 "bio=CASE WHEN ?10 THEN trim(?11) ELSE coalesce(bio,(SELECT bio FROM users WHERE id=?12)) END WHERE user_id=?12 AND workspace_id=?13",
-                "sssssisisisii", first,last,display,title,initials,(Id)(item(p,"pronouns")!=NULL),pronouns,
-                (Id)(item(p,"location")!=NULL),location,(Id)(item(p,"bio")!=NULL),stored_bio,me,c.workspace);
+                "sssssisisisii", first,last,display,title,initials,(Id)p.has_pronouns,pronouns,
+                (Id)p.has_location,location,(Id)p.has_bio,stored_bio,me,c.workspace);
             clear(&resolved);
         }
     } else if (!strcmp(tab, "status")) {
-        const char *emoji = str(p,"emoji"), *status = str(p,"status");
-        Id now = time(NULL), until = val(p,"until");
+        const char *emoji = request_string(r,p.emoji), *status = request_string(r,p.status);
+        Id now = time(NULL), until = p.until;
         bool has_status = strspn(status," ") != strlen(status) || strspn(emoji," ") != strlen(emoji);
-        bool snooze = flag(p,"snooze");
+        bool snooze = p.snooze;
         success = optional_text(emoji,64) && optional_text(status,120) &&
             (!until || (until>now && until<=now+366*86400LL)) &&
             (!snooze || (has_status && until>now)) &&
@@ -274,22 +277,22 @@ bare_response *account_write(bare_request *r)
             run_sql(c.db, "UPDATE workspace_profiles SET status_emoji=trim(?1),status_text=trim(?2),status_until=nullif(?3,0),"
                 "status_snooze=CASE WHEN ?3=0 THEN 0 WHEN ?4<0 THEN coalesce(status_snooze,"
                 "(SELECT status_snooze FROM users WHERE id=?5)) ELSE ?4 END WHERE user_id=?5 AND workspace_id=?6",
-                "ssiiii", emoji,status,has_status?until:0,item(p,"snooze")?(Id)snooze:-1,me,c.workspace);
+                "ssiiii", emoji,status,has_status?until:0,p.has_snooze?(Id)snooze:-1,me,c.workspace);
     } else if (!strcmp(tab,"snooze")) {
-        Id now=time(NULL), until=val(p,"until");
-        success=item(p,"until") && json_object_is_type(item(p,"until"),json_type_int) &&
+        Id now=time(NULL), until=p.until;
+        success=p.has_until && !p.until_null &&
             (!until || (until>now && until<=now+366*86400LL)) &&
             run_sql(c.db,"INSERT INTO user_preferences(workspace_id,user_id,paused_until) VALUES(?,?,?) "
                 "ON CONFLICT(workspace_id,user_id) DO UPDATE SET paused_until=excluded.paused_until","iii",c.workspace,me,until) &&
             (until || (ensure_workspace_profile(&c) && run_sql(c.db,
                 "UPDATE workspace_profiles SET status_snooze=0 WHERE user_id=? AND workspace_id=?","ii",me,c.workspace)));
     } else if (!strcmp(tab, "presence")) {
-        const char *presence = str(p,"presence");
+        const char *presence = request_string(r,p.presence);
         success = one_of(presence,(const char *const[]){"automatic","online","away","busy","offline",NULL}) &&
             ensure_workspace_profile(&c) &&
             run_sql(c.db,"UPDATE workspace_profiles SET presence=? WHERE user_id=? AND workspace_id=?","sii",presence,me,c.workspace);
     } else if (!strcmp(tab, "detect-zone")) {
-        const char *zone = str(p,"timezone");
+        const char *zone = request_string(r,p.timezone);
         int offset;
         success = zone_offset(zone,time(NULL),&offset) &&
             run_sql(c.db,"UPDATE users SET timezone=? WHERE id=? AND timezone_manual=0 AND timezone<>?","sis",zone,me,zone);
@@ -298,7 +301,7 @@ bare_response *account_write(bare_request *r)
             "UPDATE workspace_profiles SET avatar_key='',avatar_storage=0,avatar_mime='',avatar_bytes=0,avatar_version=0 "
             "WHERE user_id=? AND workspace_id=?", "ii", me,c.workspace);
     } else {
-        success = update_settings(&c, p, tab);
+        success = update_settings(&c, &p, tab);
     }
     if (success && (!strcmp(tab,"notifications") || !strcmp(tab,"region") || !strcmp(tab,"detect-zone") ||
                     !strcmp(tab,"status") || !strcmp(tab,"snooze")))
@@ -310,7 +313,6 @@ bare_response *account_write(bare_request *r)
             !strcmp(tab,"detect-zone") ? 0 : c.workspace);
     success = success && context_commit(&c);
     Json *out = success ? account_profile(c.db,me,c.workspace) : NULL;
-    json_object_put(p);
     context_close(&c);
 #ifdef APP_HTML
     bare_response *view = success ? preference_write_view(r) : NULL;
@@ -424,30 +426,30 @@ bool preference_tab_exists(const char *name)
 
 static void field(Buffer *b, const char *label, const char *name, const char *value, const char *attrs)
 {
-    buf(b,"<label>%s<input name=\"%s\" value=\"",label,name);
-    escape(b,value);
-    buf(b,"\" %s></label>",attrs);
+    bare_html_format(b, "<label>%s<input name=\"%s\" value=\"%s\" ", label, name, value);
+    html_raw(b, attrs); /* Trusted attribute literals from render_preferences. */
+    bare_html_raw(b, BARE_STR("></label>"));
 }
 
 static void check(Buffer *b, const char *key, const char *label, Json *p, bool initial)
 {
     bool on = item(p,key) ? flag(p,key) : initial;
-    buf(b,"<label class=\"preference-check\"><input name=\"%s\" type=\"checkbox\"%s><span>%s</span></label>",
+    bare_html_format(b,"<label class=\"preference-check\"><input name=\"%s\" type=\"checkbox\"%s><span>%s</span></label>",
         key,on ? " checked" : "",label);
 }
 
 static void choices(Buffer *b, const char *name, const char *label, const char *value,
                     const char *const *items)
 {
-    buf(b,"<label>%s<select name=\"%s\" aria-label=\"%s\">",label,name,label);
+    bare_html_format(b,"<label>%s<select name=\"%s\" aria-label=\"%s\">",label,name,label);
     for (size_t i=0;items[i];i+=2)
         view_option(b,items[i],items[i+1], *value ? !strcmp(value,items[i]) : i==0);
-    buf(b,"</select></label>");
+    bare_html_format(b,"</select></label>");
 }
 
 static void preference_form(Buffer *b, const char *base, const char *tab, const char *action)
 {
-    buf(b,"<form class=\"form-stack\" data-account=\"%s\" hx-post=\"%s/account/%s?preferences=%s\">",
+    bare_html_format(b,"<form class=\"form-stack\" data-account=\"%s\" hx-post=\"%s/account/%s?preferences=%s\">",
         action,base,action,tab);
 }
 
@@ -455,35 +457,33 @@ static void status_editor(Buffer *b, Json *p, const char *base)
 {
     Id now=(Id)time(NULL), until=val(p,"status_until");
     bool current=until>now, active=!until || current;
-    buf(b,"<section class=\"preference-card\"><h3>Custom status</h3>");
+    bare_html_format(b,"<section class=\"preference-card\"><h3>Custom status</h3>");
     preference_form(b,base,"status","status");
-    buf(b,"<div class=\"status-fields\">");
+    bare_html_format(b,"<div class=\"status-fields\">");
     field(b,"Emoji","emoji",active?str(p,"status_emoji"):"","maxlength=\"32\" placeholder=\"☕\"");
     field(b,"Status","status",active?str(p,"status_text"):"","maxlength=\"120\" placeholder=\"What are you up to?\"");
-    buf(b,"</div><div class=\"status-suggestions\" aria-label=\"Suggested status emoji\">");
+    bare_html_format(b,"</div><div class=\"status-suggestions\" aria-label=\"Suggested status emoji\">");
     const char *emoji[]={"💬","📅","☕","🎧","🌴","🏠","🤒"};
     const char *labels[]={"Available","In a meeting","On a break","Focusing","On vacation","Working remotely","Out sick"};
     for (size_t i=0;i<sizeof(emoji)/sizeof(*emoji);i++)
-        buf(b,"<button type=\"button\" class=\"secondary\" aria-label=\"%s\" data-status-emoji=\"%s\">%s</button>",
+        bare_html_format(b,"<button type=\"button\" class=\"secondary\" aria-label=\"%s\" data-status-emoji=\"%s\">%s</button>",
             labels[i],emoji[i],emoji[i]);
     view_button(b,"data-do","status-emoji","secondary","smile","Browse emoji");
-    buf(b,"</div>");
+    bare_html_format(b,"</div>");
     choices(b,"expiry","Clear after",current?"custom":"0", (const char *const[]){"0","Never","1800","30 minutes","3600","1 hour",
         "14400","4 hours","86400","Tomorrow","604800","One week","custom","Custom date and time",NULL});
-    buf(b,"<label data-status-expiration%s>Custom expiration<input name=\"expires\" type=\"datetime-local\" data-date-value=\"%lld\" %s></label>",
-        current?"":" hidden",current?until:0,current?"required":"disabled");
-    buf(b,"<label class=\"preference-check\"><input name=\"snooze\" type=\"checkbox\"%s%s>"
-        "<span>Snooze notifications until my status clears</span></label>"
-        "<p class=\"setting-note\">Choose when your status clears to pause push notifications and email digests. Activity stays visible.</p>",
-        current && flag(p,"status_snooze")?" checked":"",current?"":" disabled");
-    buf(b,"<div class=\"preference-actions\"><button class=\"secondary\" type=\"button\" data-clear-status "
-        "hx-post=\"%s/account/status?preferences=status\">Clear status</button>"
-        "<button class=\"primary\" type=\"submit\">Save status</button></div></form></section>"
-        "<section class=\"preference-card\"><h3>Availability</h3>",base);
+    bare_html_format(b, "<label data-status-expiration%s>Custom expiration<input name=\"expires\" type=\"datetime-local\" data-date-value=\"%lld\" %s></label>"
+                        "<label class=\"preference-check\"><input name=\"snooze\" type=\"checkbox\"%s%s>"
+                        "<span>Snooze notifications until my status clears</span></label>"
+                        "<p class=\"setting-note\">Choose when your status clears to pause push notifications and email digests. Activity stays visible.</p>"
+                        "<div class=\"preference-actions\"><button class=\"secondary\" type=\"button\" data-clear-status "
+                        "hx-post=\"%s/account/status?preferences=status\">Clear status</button>"
+                        "<button class=\"primary\" type=\"submit\">Save status</button></div></form></section>"
+                        "<section class=\"preference-card\"><h3>Availability</h3>", current?"":" hidden", current?until:0, current?"required":"disabled", current && flag(p,"status_snooze")?" checked":"", current?"":" disabled", base);
     preference_form(b,base,"status","presence");
     choices(b,"presence","Availability",str(p,"presence"),(const char *const[]){"automatic","Automatic",
         "online","Online","away","Away","busy","Busy","offline","Appear offline",NULL});
-    buf(b,"<button class=\"secondary\" type=\"submit\">Update availability</button></form></section>");
+    bare_html_format(b,"<button class=\"secondary\" type=\"submit\">Update availability</button></form></section>");
 }
 
 bare_response *preferences_view(bare_request *r)
@@ -516,63 +516,61 @@ static bare_response *render_preferences(bare_request *r, const char *tab)
         snprintf(path,sizeof(path),"/app/%s",str(view_row(work,0),"url_key"));
     }
     Buffer b={0};
-    buf(&b,"<section class=\"wide-page preferences-page\" data-preferences=\"%s\" hx-target:inherited=\"#panel-page\" "
+    bare_html_format(&b,"<section class=\"wide-page preferences-page\" data-preferences=\"%s\" hx-target:inherited=\"#panel-page\" "
         "hx-swap:inherited=\"innerHTML\"><header class=\"panel-heading\"><h1 tabindex=\"-1\">Preferences</h1>",tab);
     if (workspace) {
-        buf(&b,"<p>You’re editing preferences for ");
-        escape(&b,str(view_row(work,0),"name"));
-        buf(&b,".</p>");
+        bare_html_format(&b, "<p>You’re editing preferences for %s.</p>", str(view_row(work,0),"name"));
     }
     json_object_put(work);
-    buf(&b,"</header><div class=\"preferences-layout\"><nav class=\"preference-tabs\" aria-label=\"Preferences sections\">");
+    bare_html_format(&b,"</header><div class=\"preferences-layout\"><nav class=\"preference-tabs\" aria-label=\"Preferences sections\">");
     for (size_t i=0;i<sizeof(tabs)/sizeof(*tabs);i++) {
         const char *id = tabs[i].id;
-        buf(&b,"<a href=\"");
-        if (*path) buf(&b,"%s/preferences/%s",path,id);
-        else buf(&b,"/?view=preferences&amp;tab=%s",id);
-        buf(&b,"\" hx-get=\"%s/preferences/%s\" data-preference-tab=\"%s\"%s>%s</a>",
-            path,id,id,i==selected?" aria-current=\"page\"":"",tabs[i].label);
+        bare_html_format(&b,"<a href=\"");
+        if (*path) bare_html_format(&b,"%s/preferences/%s",path,id);
+        else bare_html_format(&b,"/?view=preferences&amp;tab=%s",id);
+        bare_html_format(&b,"\" hx-get=\"%s/preferences/%s\" data-preference-tab=\"%s\"",path,id,id);
+        bare_html_attr(&b,"aria-current",i==selected?"page":NULL);
+        bare_html_format(&b,">%s</a>",tabs[i].label);
     }
-    buf(&b,"</nav><div class=\"preference-content\"><h2>%s</h2><p>%s</p>",tabs[selected].label,tabs[selected].intro);
+    bare_html_format(&b,"</nav><div class=\"preference-content\"><h2>%s</h2><p>%s</p>",tabs[selected].label,tabs[selected].intro);
     if (!strcmp(tab,"profile")) {
-        buf(&b,"<section class=\"preference-card\"><div class=\"profile-photo\">");
+        bare_html_format(&b,"<section class=\"preference-card\"><div class=\"profile-photo\">");
         view_avatar(&b,p,person_presence(p,"seen"));
-        buf(&b,"<div><b>Profile photo</b><p>PNG, JPEG or WebP · up to 4 MiB</p></div>"
+        bare_html_format(&b,"<div><b>Profile photo</b><p>PNG, JPEG or WebP · up to 4 MiB</p></div>"
             "<div class=\"profile-photo-actions\" hx-target:inherited=\"closest .profile-photo\" hx-select:inherited=\".profile-photo\" hx-swap:inherited=\"outerHTML\">"
             "<label class=\"secondary photo-upload\">Upload photo<input data-avatar-upload type=\"file\" "
             "name=\"avatar\" hx-post=\"%s/profile/avatar?preferences=profile\" hx-trigger=\"change\" accept=\"image/png,image/jpeg,image/webp\"></label>",base);
         if (val(p,"avatar_version"))
-            buf(&b,"<button type=\"button\" class=\"secondary\" data-avatar-remove hx-post=\"%s/account/avatar-remove?preferences=profile\">Remove</button>",base);
-        buf(&b,"</div></div>");
+            bare_html_format(&b,"<button type=\"button\" class=\"secondary\" data-avatar-remove hx-post=\"%s/account/avatar-remove?preferences=profile\">Remove</button>",base);
+        bare_html_format(&b,"</div></div>");
         preference_form(&b,base,"profile","profile");
-        buf(&b,"<div class=\"profile-name-fields\">");
+        bare_html_format(&b,"<div class=\"profile-name-fields\">");
         field(&b,"First name","first_name",*str(p,"first_name") ? str(p,"first_name") : str(p,"name"),"required maxlength=\"80\"");
         field(&b,"Last name","last_name",str(p,"last_name"),"maxlength=\"80\"");
-        buf(&b,"</div>");
+        bare_html_format(&b,"</div>");
         field(&b,"Display name","display_name",str(p,"display_name"),"maxlength=\"80\"");
         field(&b,"Job title","job_title",str(p,"job_title"),"maxlength=\"100\"");
-        buf(&b,"<div class=\"profile-name-fields\">");
+        bare_html_format(&b,"<div class=\"profile-name-fields\">");
         field(&b,"Pronouns","pronouns",str(p,"pronouns"),"maxlength=\"48\" placeholder=\"Optional\"");
         field(&b,"Location","location",str(p,"location"),"maxlength=\"100\" placeholder=\"Optional\"");
         const char *bio=str(p,"bio");
         Buffer plain={0};
         size_t bio_length=profile_bio_length(bio,&plain);
-        buf(&b,"</div><div class=\"profile-bio\"><label for=\"profile-bio\">About me</label>"
+        bare_html_format(&b,"</div><div class=\"profile-bio\"><label for=\"profile-bio\">About me</label>"
             "<textarea id=\"profile-bio\" name=\"bio\" rows=\"4\" maxlength=\"%d\" aria-describedby=\"profile-bio-hint\" "
             "placeholder=\"Tell your teammates a little about yourself\"",PROFILE_BIO_LIMIT);
         if (plain.data && strcmp(plain.data,bio)) {
-            buf(&b," data-bio-tokens=\""); escape(&b,bio); buf(&b,"\"");
+            bare_html_format(&b, " data-bio-tokens=\"%s\"", bio);
         }
-        buf(&b,">");
-        escape(&b,plain.data ? plain.data : bio);
+        bare_html_format(&b, ">%s", plain.data ? plain.data : bio);
         clear(&plain);
-        buf(&b,"</textarea><div class=\"profile-bio-footer\"><span id=\"profile-bio-hint\">Use @ to mention a teammate.</span>"
-            "<span data-bio-count>%zu / %d</span></div></div>",bio_length,PROFILE_BIO_LIMIT);
-        buf(&b,"<div class=\"preference-actions\"><button class=\"primary\" type=\"submit\">Save profile</button></div></form></section>");
+        bare_html_format(&b, "</textarea><div class=\"profile-bio-footer\"><span id=\"profile-bio-hint\">Use @ to mention a teammate.</span>"
+                             "<span data-bio-count>%zu / %d</span></div></div>"
+                             "<div class=\"preference-actions\"><button class=\"primary\" type=\"submit\">Save profile</button></div></form></section>", bio_length, PROFILE_BIO_LIMIT);
     } else if (!strcmp(tab,"status")) {
         status_editor(&b,p,base);
     } else {
-        buf(&b,"<section class=\"preference-card\">");
+        bare_html_format(&b,"<section class=\"preference-card\">");
         preference_form(&b,base,tab,tab);
         if (!strcmp(tab,"notifications")) {
             choices(&b,"notify","Notify me about",str(p,"notify"),(const char *const[]){"mentions",
@@ -582,19 +580,19 @@ static bare_response *render_preferences(bare_request *r, const char *tab)
             check(&b,"email_digest","Send a daily email digest of unread activity",p,true);
             field(&b,"Digest delivery time","digest_time",*str(p,"digest_time") ? str(p,"digest_time") : "09:00","type=\"time\" required");
             field(&b,"Digest timezone (IANA)","timezone",*str(p,"digest_timezone") ? str(p,"digest_timezone") : "UTC","required maxlength=\"96\"");
-            buf(&b,"<label>Pause delivery until<input name=\"pause\" type=\"datetime-local\" data-date-value=\"%lld\"></label>",val(p,"paused_until"));
+            bare_html_format(&b,"<label>Pause delivery until<input name=\"pause\" type=\"datetime-local\" data-date-value=\"%lld\"></label>",val(p,"paused_until"));
         } else if (!strcmp(tab,"appearance")) {
             choices(&b,"theme","Color scheme",str(p,"theme"),(const char *const[]){"device","Default","system","Match system","light","Light","dark","Dark",NULL});
-            buf(&b,"<fieldset class=\"palette-field\"><legend>Color palette</legend>"
+            bare_html_format(&b,"<fieldset class=\"palette-field\"><legend>Color palette</legend>"
                     "<label class=\"palette-option\"><input type=\"radio\" name=\"accent\" value=\"workspace\"%s>"
                     "<span class=\"palette-swatch workspace-swatch\"></span>Workspace default</label>",
                 !strcmp(str(p,"accent"),"workspace")?" checked":"");
             for (size_t i = 0; i < chat_palette_count; i++)
-                buf(&b, "<label class=\"palette-option\"><input type=\"radio\" name=\"accent\" value=\"%s\"%s>"
+                bare_html_format(&b, "<label class=\"palette-option\"><input type=\"radio\" name=\"accent\" value=\"%s\"%s>"
                         "<span class=\"palette-swatch\" data-swatch=\"%s\"></span>%s</label>",
                     chat_palettes[i][0], !strcmp(str(p,"accent"),chat_palettes[i][0])?" checked":"",
                     chat_palettes[i][0], chat_palettes[i][1]);
-            buf(&b,"</fieldset>");
+            bare_html_format(&b,"</fieldset>");
             check(&b,"gradient","Add a subtle gradient to the workspace header and sidebar",p,false);
             const char *font = str(p,"font");
             choices(&b,"font","Font",!strcmp(font,"default") ? "geist" : font,
@@ -610,28 +608,26 @@ static bare_response *render_preferences(bare_request *r, const char *tab)
             check(&b,"compact","Use compact spacing between messages",p,false);
             check(&b,"previews","Show image previews in conversations",p,true);
             check(&b,"link_previews","Automatically preview links in conversations",p,true);
-            buf(&b,"<fieldset class=\"reaction-preferences\"><legend>Quick reactions</legend>");
+            bare_html_format(&b,"<fieldset class=\"reaction-preferences\"><legend>Quick reactions</legend>");
             check(&b,"quick_reactions","Show three favorite emoji on message actions",p,true);
-            buf(&b,"<div class=\"reaction-preference-options\">");
+            bare_html_format(&b,"<div class=\"reaction-preference-options\">");
             const char *keys[]={"reaction_1","reaction_2","reaction_3"}, *defaults[]={"👍","✅","👀"};
             for (size_t i=0;i<3;i++) {
                 const char *emoji=str(p,keys[i]);
                 if (!*emoji) emoji=defaults[i];
-                buf(&b,"<input type=\"hidden\" name=\"%s\" value=\"",keys[i]);
-                escape(&b,emoji);
-                buf(&b,"\"><button class=\"secondary\" type=\"button\" data-do=\"preference-emoji\" data-preference-emoji=\"%s\" "
-                    "aria-label=\"Choose quick reaction %zu\" aria-haspopup=\"dialog\"><span>",keys[i],i+1);
-                escape(&b,emoji);
-                buf(&b,"</span><small>Emoji %zu</small></button>",i+1);
+                bare_html_format(&b, "<input type=\"hidden\" name=\"%s\" value=\"%s"
+                                     "\"><button class=\"secondary\" type=\"button\" data-do=\"preference-emoji\" data-preference-emoji=\"%s\" "
+                                     "aria-label=\"Choose quick reaction %zu\" aria-haspopup=\"dialog\"><span>%s"
+                                     "</span><small>Emoji %zu</small></button>", keys[i], emoji, keys[i], i+1, emoji, i+1);
             }
-            buf(&b,"</div></fieldset>");
+            bare_html_format(&b,"</div></fieldset>");
         } else if (!strcmp(tab,"home")) {
             check(&b,"unread_only","Show only unread conversations and the current conversation",p,false);
         } else if (!strcmp(tab,"navigation")) {
             check(&b,"rail_labels","Show labels in the workspace navigation rail",p,true);
         } else if (!strcmp(tab,"region")) {
             field(&b,"Time zone (IANA)","timezone",*str(p,"timezone") ? str(p,"timezone") : "UTC","required maxlength=\"96\"");
-            buf(&b,"<label class=\"preference-check\"><input name=\"auto_timezone\" type=\"checkbox\"%s><span>Detect time zone automatically</span></label>",
+            bare_html_format(&b,"<label class=\"preference-check\"><input name=\"auto_timezone\" type=\"checkbox\"%s><span>Detect time zone automatically</span></label>",
                 flag(p,"timezone_manual")?"":" checked");
             choices(&b,"clock","Time format",str(p,"clock"),(const char *const[]){"locale","Browser default","12","12-hour","24","24-hour",NULL});
         } else if (!strcmp(tab,"accessibility")) {
@@ -643,21 +639,21 @@ static bare_response *render_preferences(bare_request *r, const char *tab)
             choices(&b,"call_mode","Default call type",str(p,"call_mode"),(const char *const[]){"video","Video","voice","Voice",NULL});
             field(&b,"Status during calls","call_status",str(p,"call_status"),"maxlength=\"120\" placeholder=\"In a call\"");
             field(&b,"Emoji during calls","call_emoji",str(p,"call_emoji"),"maxlength=\"32\" placeholder=\"📞\"");
-            buf(&b,"<p class=\"form-caption\">Your regular status returns when you leave the call.</p>");
+            bare_html_format(&b,"<p class=\"form-caption\">Your regular status returns when you leave the call.</p>");
         } else {
             check(&b,"send_enter","Press Enter to send messages",p,true);
             check(&b,"format_toolbar","Show the formatting toolbar above message fields",p,true);
             check(&b,"timezone_warning","Warn when it’s outside a direct-message recipient’s local working hours",p,true);
         }
-        buf(&b,"<div class=\"preference-actions\"><button class=\"primary\" type=\"submit\">Save preferences</button></div></form></section>");
+        bare_html_format(&b,"<div class=\"preference-actions\"><button class=\"primary\" type=\"submit\">Save preferences</button></div></form></section>");
         if (!strcmp(tab,"notifications"))
-            buf(&b,"<section class=\"preference-card\"><h3>This device</h3><p>On iPhone or iPad, install Super Simple Chat on your Home Screen first.</p>"
+            bare_html_format(&b,"<section class=\"preference-card\"><h3>This device</h3><p>On iPhone or iPad, install Super Simple Chat on your Home Screen first.</p>"
                 "<p data-push-status role=\"status\">Checking push availability…</p>"
                 "<div class=\"preference-actions\"><button type=\"button\" class=\"secondary\" data-push=\"off\" disabled>Disable push here</button>"
                 "<button type=\"button\" class=\"primary\" data-push=\"on\" disabled>Enable push here</button></div></section>");
-        if (!strcmp(tab,"advanced")) buf(&b,"<div data-outbox></div>");
+        if (!strcmp(tab,"advanced")) bare_html_format(&b,"<div data-outbox></div>");
     }
-    buf(&b,"</div></div></section>");
+    bare_html_format(&b,"</div></div></section>");
     json_object_put(p);
     return html(r,&b,200);
 }

@@ -30,11 +30,7 @@ typedef struct {
     Json *mentions; /* optional per-request cache of mention_name answers */
     bare_tx *tx;    /* outside requests: the transaction behind db, for bare's enqueue APIs */
 } Context;
-typedef struct {
-    char *data;
-    size_t len, cap;
-    bool failed;
-} Buffer;
+typedef bare_buffer Buffer;
 
 int temporary_file(const app_state *);
 bool storage_open(app_state *);
@@ -89,8 +85,10 @@ bool random_hex(char *, size_t);
 void sha(const char *, char *);
 bool name_ok(const char *, size_t);
 bool slug_ok(const char *);
-void buf(Buffer *, const char *, ...);
-void escape(Buffer *, const char *);
+/* Plain printf for SQL, JSON, text and email bodies. Nothing is escaped: write markup with bare_html_*. */
+#define buf bare_buffer_printf
+/* Trusted markup from another view, the message renderer or an app constant. Never pass request or database data. */
+void html_raw(Buffer *, const char *trusted);
 void clear(Buffer *);
 bare_response *html(bare_request *, Buffer *, int);
 bare_response *reply(bare_request *, Json *, int);

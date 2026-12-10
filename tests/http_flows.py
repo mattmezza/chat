@@ -90,6 +90,34 @@ def rollups_consistent(database):
         assert conn.execute("SELECT count(*) FROM messages m WHERE reply_count<>"
             "(SELECT count(*) FROM messages r WHERE r.thread_id=m.id)").fetchone()==(0,)
 
+def untrusted_markup(owner, database, ws):
+    """Names, topics, messages, files, bots and link previews render as text, and script URLs go nowhere."""
+    hostile='<img src=x onerror=alert(1)>"\'&'
+    escaped=b'&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;'
+    endpoint=f"/w/{ws}"
+    me=owner.call("/state")["me"]["id"]
+    owner.call(endpoint+"/account/profile",{"first_name":"Owner","last_name":"One","display_name":hostile,"job_title":hostile})
+    lab=owner.settings(ws,"channel",{"name":"markup-lab","topic":hostile})["id"]
+    chat=f"{endpoint}/c/{lab}"
+    message=owner.call(chat+"/messages/send",{"body":hostile+" [x](javascript:alert(1))"})["id"]
+    owner.call(chat+"/media?"+parse.urlencode({"name":hostile+".png"}),b"\x89PNG",mime="image/png",code=201)
+    owner.call(endpoint+"/bots",{"action":"create","name":hostile[:40]})
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO link_cards(id,url,host,title,description,due) VALUES(9001,'javascript:alert(1)//',?,?,?,NULL)",
+                     (hostile,hostile,hostile))
+        conn.execute("INSERT INTO message_links VALUES(?,9001)",(message,))
+        conn.execute("INSERT INTO channel_bookmarks(channel_id,kind,title,link_id,position) VALUES(?,'link',?,9001,1)",(lab,hostile))
+    pages={"timeline":chat+"/timeline","profile":f"{endpoint}/profiles/{me}","people":endpoint+"/members/permissions?fragment=1",
+           "directory":endpoint+"/channels?q=markup-lab","details":chat+"/details/details?fragment=1","files":endpoint+"/files?filter=mine",
+           "bots":endpoint+"/bots?fragment=1","bookmarks":chat+"/resources","sidebar":endpoint+"/state?fragment=1"}
+    for name,route in pages.items():
+        page=owner.call(route,headers={"HX-Request":"true"})
+        assert b"<img src=x" not in page and b'href="javascript:' not in page, (name,page[:600])
+        assert escaped in page or name=="sidebar", (name,str(page)[:600])
+    timeline=owner.call(chat+"/timeline")
+    assert b'href="about:invalid"' in timeline and b"[x](javascript:alert(1))" in timeline
+    assert b'href="about:invalid"' in owner.call(chat+"/resources")
+
 def run(base, database):
     owner, member, guest, sso, outsider = (Client(base) for _ in range(5))
     assert owner.call("/health/ready") == {"status":"ready"}
@@ -664,6 +692,39 @@ def run(base, database):
     assert Client(base).call("/hooks/messages",{"text":"Hook without an Origin"},origin=False,
                              headers={"Authorization":"Bearer "+webhook["token"]},code=201)
     assert b"Hello from compatible webhook" in owner.call(chat+"/timeline")
+    # Slack-style form posts bind through a contract that skips fields Chat ignores.
+    extra=parse.urlencode({"channel":f"C{general}","text":"Form with extras","team_id":"T1","as_user":"true",
+        "mrkdwn":"true","icon_emoji":":robot_face:","blocks":json.dumps([{"type":"section",
+        "text":{"type":"mrkdwn","text":"Form *blocks*"}}])}).encode()
+    form_post=web_api("chat.postMessage",extra,mime="application/x-www-form-urlencoded")
+    assert form_post["ok"] and form_post["message"]["blocks"][0]["text"]["text"]=="Form *blocks*", form_post
+    duplicate=parse.urlencode([("channel",f"C{general}"),("text","a"),("text","b")]).encode()
+    dup=web_api("chat.postMessage",duplicate,mime="application/x-www-form-urlencoded"); assert dup.get("error")=="invalid_arguments", dup
+    hook_form=parse.urlencode({"text":"Hook form with extras","username":"ci","icon_url":"https://example.test/i.png"}).encode()
+    assert outsider.call("/hooks/slack/"+webhook["token"],hook_form,mime="application/x-www-form-urlencoded")==b"ok"
+    assert b"Hook form with extras" in owner.call(chat+"/timeline")
+    # Contract-bound writes reject malformed input with each handler's existing message.
+    assert owner.call(chat+"/command",{"text":None},code=422)["error"]=="Enter a slash command."
+    assert owner.call(chat+"/command",{"text":"/x","extra":1},code=422)["error"]=="Enter a slash command."
+    member.call("/activity",{"id":"1"},code=422)
+    late={"body":"Contract check","due":int(time.time())+600,"nonce":"contract-check"}
+    schedule_error="Choose a future send time within one year and enter a message."
+    assert owner.call(chat+"/scheduled",{**late,"extra":True},code=422)["error"]==schedule_error
+    assert owner.call(chat+"/scheduled",{**late,"body":"x"*32001},code=422)["error"]==schedule_error
+    assert owner.call(chat+"/scheduled",{**late,"nonce":None},code=422)["error"]==schedule_error
+    assert owner.call(chat+"/scheduled",{**late,"due":"soon"},code=422)["error"]==schedule_error
+    owner.call(endpoint+"/bots",{"action":"promote","id":bot["id"]},code=422)
+    owner.call(chat+"/resources",{"action":"move","id":1,"direction":5},code=422)
+    owner.call(chat+"/resources",{"action":"save","kind":"folder","title":"Null link","url":None})
+    owner.call("/notifications/push",{"endpoint":"https://fcm.googleapis.com/fcm/send/x",
+        "keys":{"p256dh":"a","auth":"b"*23}},code=422)
+    assert owner.call(chat+"/details/update",{"name":"n"*81},code=422)["error"].startswith("Start the channel name")
+    owner.settings(ws,"dm",{"users":list(range(1,10))},code=422)
+    owner.settings(ws,"dm",{"users":["2"]},code=422)
+    owner.settings(ws,"edit-window",{"minutes":120,"ignored":"form field"})
+    owner.call("/account/appearance",{"theme":"device","font":"default","gradient":"yes"},code=422)
+    assert Client(base).call("/authenticate/login",{"email":"owner@example.test","password":"p"*257},
+                             code=422)["error"].startswith("Enter a valid email and password")
     assert owner.call(chat+"/command",{"text":"/unconfigured command"})["handled"] is False
     assert owner.call("/account/appearance",{"theme":"device","font":"default","corner_radius":"full"})["corner_radius"]=="full"
     member.call(chat+"/messages/pin",{"id":root_message})
@@ -757,6 +818,7 @@ def run(base, database):
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]
     rollups_consistent(database)
+    untrusted_markup(owner, database, ws)
     print("HTTP workflows passed")
 
 if __name__ == "__main__":

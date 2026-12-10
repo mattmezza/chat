@@ -130,6 +130,10 @@ static void headers(bare_request *r, bare_response *response, void *unused)
 /* Bots and webhooks send neither a cookie nor an Origin; their handlers authenticate the token. */
 #define MACHINE(verb, url, call)                                                                               \
     {.method = verb, .path = url, .access = BARE_PUBLIC, .handler = call, .source = BARE_SOURCE, .machine = true}
+/* A signed-in JSON write whose body binds to a contract and appears in OpenAPI. */
+#define SESSION_API(url, in, out, call)                                                                        \
+    {.method = BARE_POST, .path = url, .access = BARE_SESSION, .api = true, .input = &in##_spec,              \
+     .output = &out##_spec, .handler = call, .source = BARE_SOURCE}
 #define FILE_UPLOAD(url, call)                                                                                 \
     {.method = BARE_POST,                                                                                      \
      .path = url,                                                                                              \
@@ -186,7 +190,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/avatars/{user}", BARE_SESSION, avatar_read),
     ROUTE(BARE_GET, "/w/{workspace}/avatars/{user}", BARE_SESSION, avatar_read),
     ROUTE(BARE_GET, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
-    ROUTE(BARE_POST, "/w/{workspace}/bots", BARE_SESSION, bot_manage),
+    SESSION_API("/w/{workspace}/bots", bot_action_input, bot_action_output, bot_manage),
     ROUTE(BARE_GET, "/api/{method}", BARE_PUBLIC, slack_api),
     MACHINE(BARE_POST, "/api/{method}", slack_api),
     MACHINE(BARE_POST, "/hooks/slack/{token}", slack_hook),
@@ -197,10 +201,10 @@ static const bare_route routes[] = {
      .access=BARE_PUBLIC, .api=true, .input=&bot_post_input_spec, .output=&message_id_output_spec,
      .handler=bot_messages, .source=BARE_SOURCE, .machine=true},
     ROUTE(BARE_GET, "/notifications/push", BARE_SESSION, push_settings),
-    ROUTE(BARE_POST, "/notifications/push", BARE_SESSION, push_settings),
+    SESSION_API("/notifications/push", push_subscription_input, ok_output, push_settings),
     ROUTE(BARE_GET, "/activity", BARE_SESSION, activity_feed),
     ROUTE(BARE_GET, "/w/{workspace}/activity", BARE_SESSION, activity_feed),
-    ROUTE(BARE_POST, "/activity", BARE_SESSION, activity_write),
+    SESSION_API("/activity", activity_read_input, ok_output, activity_write),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/mentions", BARE_SESSION, mention_picker),
     ROUTE(BARE_GET, "/state", BARE_SESSION, state_view),
     ROUTE(BARE_GET, "/w/{workspace}/state", BARE_SESSION, state_view),
@@ -208,7 +212,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/live", BARE_SESSION, live_connect),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/timeline", BARE_SESSION, timeline),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/reactions", BARE_SESSION, reaction_people),
-    ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/command", BARE_SESSION, slash_command),
+    SESSION_API("/w/{workspace}/c/{channel}/command", command_input, command_output, slash_command),
     {.method = BARE_POST,
      .path = "/w/{workspace}/c/{channel}/messages/{action}",
      .access = BARE_SESSION,
@@ -218,14 +222,14 @@ static const bare_route routes[] = {
      .handler = message_write,
      .source = BARE_SOURCE},
     FILE_UPLOAD("/w/{workspace}/c/{channel}/media", media_write),
-    ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/scheduled", BARE_SESSION, scheduled_write),
+    SESSION_API("/w/{workspace}/c/{channel}/scheduled", scheduled_message_input, message_id_output, scheduled_write),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/scheduled", BARE_SESSION, scheduled_list),
     ROUTE(BARE_GET, "/w/{workspace}/scheduled", BARE_SESSION, scheduled_list),
-    ROUTE(BARE_POST, "/w/{workspace}/scheduled", BARE_SESSION, scheduled_write),
+    SESSION_API("/w/{workspace}/scheduled", scheduled_cancel_input, ok_output, scheduled_write),
     ROUTE(BARE_GET, "/files/{file}", BARE_SESSION, media_read),
     ROUTE(BARE_GET, "/link-icons/{link}", BARE_SESSION, link_icon),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/resources", BARE_SESSION, channel_resources),
-    ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/resources", BARE_SESSION, channel_resources),
+    SESSION_API("/w/{workspace}/c/{channel}/resources", bookmark_input, ok_output, channel_resources),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/settings/{action}", BARE_SESSION, workspace_action),

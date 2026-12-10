@@ -25,44 +25,26 @@ static const char *color(const char *value)
 
 static void icon(Buffer *b, const char *name)
 {
-    buf(b, "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>", name);
+    bare_html_format(b, "<i class=\"icon i-%s\" aria-hidden=\"true\"></i>", name);
 }
 
 #ifndef APP_HTML
 static void avatar(Buffer *b, const char *initials, const char *background, const char *name)
 {
-    buf(b, "<span class=\"avatar %s\" title=\"", color(background));
-    escape(b, name);
-    buf(b, "\">");
-    escape(b, initials && *initials ? initials : "?");
-    buf(b, "</span>");
+    bare_html_format(b, "<span class=\"avatar %s\" title=\"%s\">%s</span>", color(background), name, initials && *initials ? initials : "?");
 }
 
 #endif
-
-static void escape_slice(Buffer *b, const char *text, size_t len)
-{
-    char *piece = strndup(text, len);
-    if (!piece) {
-        b->failed = true;
-        return;
-    }
-    escape(b, piece);
-    free(piece);
-}
 
 static bool web_link(const char *text, size_t len)
 {
     return (len > 8 && !strncmp(text, "https://", 8)) || (len > 7 && !strncmp(text, "http://", 7));
 }
 
+/* Callers check web_link first, so href is always http: or https:. */
 static void link_markup(Buffer *b, const char *href, size_t len, const char *label, size_t label_len)
 {
-    buf(b, "<a href=\"");
-    escape_slice(b, href, len);
-    buf(b, "\" target=\"_blank\" rel=\"noopener noreferrer\">");
-    escape_slice(b, label, label_len);
-    buf(b, "</a>");
+    bare_html_format(b, "<a href=\"%.*s\" target=\"_blank\" rel=\"noopener noreferrer\">%.*s</a>", (int)(len), href, (int)(label_len), label);
 }
 
 /* Mention lookups per rendered text. resolve_mentions stores at most 64 tokens. */
@@ -111,21 +93,21 @@ static void inline_markup(Buffer *b, const char *p, const char *limit, const Con
             Json *name=user ? mention_name(c,user,prefer) : NULL;
             bool visible=name!=NULL;
             if (visible)
-                buf(b,"<button type=\"button\" class=\"mention\" data-do=\"mention-profile\" data-user=\"%lld\" aria-haspopup=\"dialog\">@",
+                bare_html_format(b,"<button type=\"button\" class=\"mention\" data-do=\"mention-profile\" data-user=\"%lld\" aria-haspopup=\"dialog\">@",
                     user);
             else
-                buf(b,"<span class=\"mention\">@");
-            if (visible) escape(b,json_object_get_string(name));
-            else escape_slice(b,p+2,(size_t)(mention_label-p-2));
+                bare_html_format(b,"<span class=\"mention\">@");
+            if (visible) bare_html_text(b,json_object_get_string(name));
+            else bare_html_text_str(b, (bare_str){p+2, (size_t)(mention_label-p-2)});
             json_object_put(name);
-            buf(b,visible ? "</button>" : "</span>");
+            bare_html_format(b,visible ? "</button>" : "</span>");
             p=mention_stop;
             continue;
         }
         if (!strncasecmp(p,"@all",4) || !strncasecmp(p,"@here",5)) {
             size_t n=!strncasecmp(p,"@all",4) ? 4 : 5;
             if ((size_t)(limit-p) >= n && (p+n==limit || strchr(" \t\r\n,.!?;:)]}",p[n]))) {
-                buf(b,"<span class=\"mention\">%.*s</span>",(int)n,p);
+                bare_html_format(b,"<span class=\"mention\">%.*s</span>",(int)n,p);
                 p+=n;
                 continue;
             }
@@ -143,10 +125,10 @@ static void inline_markup(Buffer *b, const char *p, const char *limit, const Con
             const char *end = mark_at[i];
             if (end == limit || end == p + n || isspace((unsigned char)end[-1]))
                 continue;
-            buf(b, "<%s>", tag);
-            if (*mark == '`') escape_slice(b, p + n, (size_t)(end - p - n));
+            bare_html_format(b, "<%s>", tag);
+            if (*mark == '`') bare_html_text_str(b, (bare_str){p + n, (size_t)(end - p - n)});
             else inline_markup(b, p+n, end, c, prefer, depth+1, mentions);
-            buf(b, "</%s>", tag);
+            bare_html_format(b, "</%s>", tag);
             p = end + n;
             markup = true;
             break;
@@ -155,7 +137,7 @@ static void inline_markup(Buffer *b, const char *p, const char *limit, const Con
             continue;
         const char *next = p + 1;
         while (next < limit && !strchr("@[h*~_`", *next)) next++;
-        escape_slice(b, p, (size_t)(next - p));
+        bare_html_text_str(b, (bare_str){p, (size_t)(next - p)});
         p = next;
     }
 }
@@ -222,14 +204,12 @@ static const char *code_block(Buffer *b, const char *line, const char *end, cons
     while (*close) {
         const char *next = line_end(close);
         if (markup_fence(close, next, &closing) && !closing) {
-            buf(b, "<div class=\"message-code\">");
+            bare_html_format(b, "<div class=\"message-code\">");
             if (language) {
-                buf(b, "<small>");
-                escape_slice(b, name, language);
-                buf(b, "</small><pre><code data-language=\"%.*s\">", (int)language, name);
-            } else buf(b, "<pre><code>");
-            if (close > end + 1) escape_slice(b, end + 1, (size_t)(close - end - 2));
-            buf(b, "</code></pre></div>");
+                bare_html_format(b, "<small>%.*s</small><pre><code data-language=\"%.*s\">", (int)(language), name, (int)language, name);
+            } else bare_html_format(b, "<pre><code>");
+            if (close > end + 1) bare_html_text_str(b, (bare_str){end + 1, (size_t)(close - end - 2)});
+            bare_html_format(b, "</code></pre></div>");
             return *next ? next + 1 : next;
         }
         close = *next ? next + 1 : next;
@@ -250,35 +230,35 @@ void message_markup(Buffer *b,const char *text,const Context *c,bool prefer)
         }
         const char *quote = quote_line(line, end);
         if (quote) {
-            buf(b, "<blockquote class=\"manual-quote\">");
+            bare_html_format(b, "<blockquote class=\"manual-quote\">");
             do {
                 inline_markup(b, quote, end, c, prefer, 0, &mentions);
                 line = *end ? end + 1 : end;
                 end = line_end(line);
                 quote = quote_line(line, end);
-                if (quote) buf(b, "\n");
+                if (quote) bare_html_format(b, "\n");
             } while (quote);
-            buf(b, "</blockquote>");
+            bare_html_format(b, "</blockquote>");
             continue;
         }
         Id number;
         const char *item = list_item(line, end, &number);
         if (item) {
             bool ordered = number >= 0;
-            if (ordered) buf(b, "<ol start=\"%lld\">", (long long)number);
-            else buf(b, "<ul>");
+            if (ordered) bare_html_format(b, "<ol start=\"%lld\">", (long long)number);
+            else bare_html_format(b, "<ul>");
             do {
-                buf(b, "<li>");
+                bare_html_format(b, "<li>");
                 inline_markup(b, item, end, c, prefer, 0, &mentions);
-                buf(b, "</li>");
+                bare_html_format(b, "</li>");
                 line = *end ? end + 1 : end;
                 end = line_end(line);
                 item = list_item(line, end, &number);
             } while (item && (number >= 0) == ordered);
-            buf(b, ordered ? "</ol>" : "</ul>");
+            bare_html_format(b, ordered ? "</ol>" : "</ul>");
         } else {
             inline_markup(b, line, end, c, prefer, 0, &mentions);
-            if (*end) buf(b, "\n");
+            if (*end) bare_html_format(b, "\n");
             line = *end ? end + 1 : end;
         }
     }
@@ -653,31 +633,29 @@ static const char *const projection =
 
 static void reaction_button(Buffer *b, const char *emoji, const char *css, bool mine, Id total, bool allowed)
 {
-    buf(b, "<button type=\"button\" class=\"%s%s\" data-action=\"reaction\" aria-pressed=\"%s\" data-emoji=\"",
-        css,mine?" mine":"",mine?"true":"false");
-    escape(b,emoji);
-    buf(b,"\"%s><span>",allowed ? "" : " aria-disabled=\"true\"");
-    escape(b,emoji);
-    buf(b,"</span>");
-    if (total) buf(b,"<span class=\"reaction-count\">%lld</span>",total);
-    buf(b,"</button>");
+    bare_html_format(b, "<button type=\"button\" class=\"%s%s\" data-action=\"reaction\" aria-pressed=\"%s\" data-emoji=\"%s\"",
+                     css, mine?" mine":"", mine?"true":"false", emoji);
+    bare_html_attr(b, "aria-disabled", allowed ? NULL : "true");
+    bare_html_format(b, "><span>%s</span>", emoji);
+    if (total) bare_html_format(b,"<span class=\"reaction-count\">%lld</span>",total);
+    bare_html_format(b,"</button>");
 }
 
 static void message_reactions(Buffer *b, Json *react, bool joined)
 {
     if (json_object_array_length(react)) {
-        buf(b, "<div class=\"reactions\">");
+        bare_html_format(b, "<div class=\"reactions\">");
         for (size_t i = 0; i < json_object_array_length(react); i++) {
             Json *rx = json_object_array_get_idx(react, i);
             reaction_button(b,str(rx,"emoji"),"reaction",flag(rx,"mine"),val(rx,"total"),joined);
         }
-        buf(b, "</div>");
+        bare_html_format(b, "</div>");
     }
 }
 
 static void reaction_scope(Buffer *b, const Context *c, Json *message)
 {
-    buf(b," data-reaction-scope=\"/w/%lld/c/%lld\" data-reaction-revision=\"%lld\"",
+    bare_html_format(b," data-reaction-scope=\"/w/%lld/c/%lld\" data-reaction-revision=\"%lld\"",
         c->workspace,c->channel,val(message,"reaction_revision"));
 }
 
@@ -685,7 +663,7 @@ static void quick_reactions(Buffer *b, Json *prefs, Json *react)
 {
     const char *keys[] = {"reaction_1", "reaction_2", "reaction_3"};
     const char *defaults[] = {"👍", "✅", "👀"};
-    buf(b,"<div class=\"quick-reactions\" role=\"group\" aria-label=\"Quick reactions\">");
+    bare_html_format(b,"<div class=\"quick-reactions\" role=\"group\" aria-label=\"Quick reactions\">");
     for (size_t i = 0; i < 3; i++) {
         const char *emoji = str(prefs,keys[i]);
         if (!*emoji) emoji = defaults[i];
@@ -696,7 +674,7 @@ static void quick_reactions(Buffer *b, Json *prefs, Json *react)
         }
         reaction_button(b,emoji,"icon-button quick-reaction",mine,0,true);
     }
-    buf(b,"</div>");
+    bare_html_format(b,"</div>");
 }
 
 static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, bool joined, bool manage, bool call_summary,
@@ -706,18 +684,18 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
     bool quick = !deleted && joined && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"));
     bool root = !val(m,"thread_id");
     if (deleted && (!root || !joined || !val(m,"replies"))) return;
-    buf(b,"<div class=\"message-actions\" role=\"group\" aria-label=\"Message actions\">");
+    bare_html_format(b,"<div class=\"message-actions\" role=\"group\" aria-label=\"Message actions\">");
     if (quick) quick_reactions(b,prefs,react);
     if (root) {
-        buf(b,"<button type=\"button\" class=\"icon-button message-reply-action\" data-action=\"thread\" "
+        bare_html_format(b,"<button type=\"button\" class=\"icon-button message-reply-action\" data-action=\"thread\" "
             "title=\"Reply in thread\">");
         icon(b,"chat");
-        buf(b,"<span class=\"reply-action-label\">Reply in thread</span></button>");
+        bare_html_format(b,"<span class=\"reply-action-label\">Reply in thread</span></button>");
     }
-    buf(b,"<button type=\"button\" class=\"icon-button message-more\" data-action=\"more\" "
+    bare_html_format(b,"<button type=\"button\" class=\"icon-button message-more\" data-action=\"more\" "
         "title=\"More message actions\" aria-label=\"More message actions\" aria-expanded=\"false\">");
     icon(b,"ellipsis");
-    buf(b,"</button></div><div class=\"message-menu\" popover=\"manual\" role=\"group\" aria-label=\"More message actions\">");
+    bare_html_format(b,"</button></div><div class=\"message-menu\" popover=\"manual\" role=\"group\" aria-label=\"More message actions\">");
     static const char *const actions[][3] = {
         {"react", "smile", "Add reaction"},   {"quote", "quote", "Quote message"},
         {"save", "bookmark", "Save message"}, {"edit", "edit", "Edit message"},
@@ -730,31 +708,31 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
             (i == 4 && author != c->actor->id && !manage))
             continue;
         bool saved = i == 2 && val(m, "saved");
-        buf(b, "<button type=\"button\" class=\"%s\" data-action=\"%s\"",
+        bare_html_format(b, "<button type=\"button\" class=\"%s\" data-action=\"%s\"",
             saved ? "marked" : i == 4 ? "message-delete" : "", actions[i][0]);
-        if (i==3) buf(b," data-edit-deadline=\"%lld\"",deadline);
-        buf(b,">");
+        if (i==3) bare_html_format(b," data-edit-deadline=\"%lld\"",deadline);
+        bare_html_format(b,">");
         icon(b, actions[i][1]);
-        buf(b, "<span>%s</span></button>", saved ? "Remove from saved" : actions[i][2]);
+        bare_html_format(b, "<span>%s</span></button>", saved ? "Remove from saved" : actions[i][2]);
     }
     if (!deleted && joined && flag(m,"pinnable")) {
         bool pinned = flag(m,"pinned");
         const char *label = flag(m,"direct") ? (pinned ? "Unpin from conversation" : "Pin to conversation") :
             (pinned ? "Unpin from channel" : "Pin to channel");
-        buf(b,"<button type=\"button\" class=\"%s\" data-action=\"%s\">",
+        bare_html_format(b,"<button type=\"button\" class=\"%s\" data-action=\"%s\">",
             pinned ? "marked" : "", pinned ? "unpin" : "pin");
         icon(b,"pin");
-        buf(b,"<span>%s</span></button>",label);
+        bare_html_format(b,"<span>%s</span></button>",label);
     }
     if (joined && !val(m,"thread_id")) {
         bool following=flag(m,"followed");
         const char *label=following?"Unfollow thread":"Follow thread";
-        buf(b,"<button type=\"button\" class=\"%s\" data-action=\"%s\">",
+        bare_html_format(b,"<button type=\"button\" class=\"%s\" data-action=\"%s\">",
             following ? "marked" : "", following ? "unfollow" : "follow");
         icon(b,"bell");
-        buf(b,"<span>%s</span></button>",label);
+        bare_html_format(b,"<span>%s</span></button>",label);
     }
-    buf(b,"</div>");
+    bare_html_format(b,"</div>");
 }
 
 static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, bool joined, bool manage)
@@ -764,56 +742,53 @@ static void call_card(Buffer *b, Json *message, const Context *c, Json *prefs, b
     bool active=*room && flag(message,"call_ready") && !val(message,"call_ended") && flag(message,"pinnable");
     Id id=val(message,"id"), replies=val(message,"replies");
     bool voice=!strcmp(str(message,"call_mode"),"voice") || !strcmp(str(message,"body"),"Voice call started");
-    buf(b,"<article class=\"message system-message call-history\" id=\"message-%lld\" data-message=\"%lld\" data-call-room=\"%s\" data-author=\"",id,id,room);
-    escape(b,str(message,"name"));
-    buf(b,"\"");
+    bare_html_format(b, "<article class=\"message system-message call-history\" id=\"message-%lld\" data-message=\"%lld\" data-call-room=\"%s\" data-author=\"%s\"", id, id, room, str(message,"name"));
     reaction_scope(b,c,message);
-    buf(b,"><span class=\"system-message-icon\" aria-hidden=\"true\">");
+    bare_html_format(b,"><span class=\"system-message-icon\" aria-hidden=\"true\">");
     icon(b,voice ? "mic" : "video");
-    buf(b,"</span><div class=\"message-content\"><div class=\"message-byline\"><b data-call-status>%s call %s</b>"
+    bare_html_format(b,"</span><div class=\"message-content\"><div class=\"message-byline\"><b data-call-status>%s call %s</b>"
           "<time data-time=\"%lld\"></time>",
           voice ? "Voice" : "Video",active ? "started" : "ended",val(message,"created"));
     if (flag(message,"pinned"))
-        buf(b,"<small class=\"pinned-label\"><i class=\"icon i-pin\" aria-hidden=\"true\"></i> Pinned</small>");
-    buf(b,"</div><div class=\"message-body call-history-meta\">");
+        bare_html_format(b,"<small class=\"pinned-label\"><i class=\"icon i-pin\" aria-hidden=\"true\"></i> Pinned</small>");
+    bare_html_format(b,"</div><div class=\"message-body call-history-meta\">");
     if (active) {
-        buf(b,"Started by ");
-        escape(b,str(message,"name"));
+        bare_html_format(b, "Started by %s", str(message,"name"));
     } else {
         Id seconds=val(message,"call_ended")-val(message,"call_created");
         Id people=val(message,"call_people");
-        if (seconds<60) buf(b,"Less than a minute");
-        else if (seconds>=3600) buf(b,"%lld hr %lld min",seconds/3600,seconds%3600/60);
-        else buf(b,"%lld min",seconds/60);
-        buf(b," <span aria-hidden=\"true\">·</span> %lld %s",people,people==1 ? "participant" : "participants");
+        if (seconds<60) bare_html_format(b,"Less than a minute");
+        else if (seconds>=3600) bare_html_format(b,"%lld hr %lld min",seconds/3600,seconds%3600/60);
+        else bare_html_format(b,"%lld min",seconds/60);
+        bare_html_format(b," <span aria-hidden=\"true\">·</span> %lld %s",people,people==1 ? "participant" : "participants");
     }
-    buf(b,"</div><div class=\"call-history-actions\">");
+    bare_html_format(b,"</div><div class=\"call-history-actions\">");
     if (replies || active) {
-        buf(b,"<button type=\"button\" class=\"replies\" data-do=\"open-call-thread\" data-thread=\"%lld\">",id);
+        bare_html_format(b,"<button type=\"button\" class=\"replies\" data-do=\"open-call-thread\" data-thread=\"%lld\">",id);
         icon(b,"chat");
-        if (replies) buf(b,"<span>%lld %s</span>",replies,replies==1 ? "reply" : "replies");
-        else buf(b,"<span>Call chat</span>");
-        buf(b,"</button>");
+        if (replies) bare_html_format(b,"<span>%lld %s</span>",replies,replies==1 ? "reply" : "replies");
+        else bare_html_format(b,"<span>Call chat</span>");
+        bare_html_format(b,"</button>");
     }
     if (active && joined && app->call_control) {
-        buf(b,"<button type=\"button\" class=\"replies call-history-join\" data-do=\"join-history-call\" data-room=\"%s\">",room);
+        bare_html_format(b,"<button type=\"button\" class=\"replies call-history-join\" data-do=\"join-history-call\" data-room=\"%s\">",room);
         icon(b,"video");
-        buf(b,"<span>Join call</span></button>");
+        bare_html_format(b,"<span>Join call</span></button>");
     }
-    buf(b,"</div>");
+    bare_html_format(b,"</div>");
     Json *react = item(message,"reactions");
     message_reactions(b,react,joined);
-    buf(b,"</div>");
+    bare_html_format(b,"</div>");
     message_actions(b,message,c,prefs,joined,manage,true,react);
-    buf(b,"</article>");
+    bare_html_format(b,"</article>");
 }
 
 static void reply_count(Buffer *b, Id replies)
 {
     if (!replies) return;
-    buf(b,"<button class=\"replies\" data-action=\"thread\" type=\"button\">");
+    bare_html_format(b,"<button class=\"replies\" data-action=\"thread\" type=\"button\">");
     icon(b,"chat");
-    buf(b,"<span>%lld %s</span></button>",replies,replies==1 ? "reply" : "replies");
+    bare_html_format(b,"<span>%lld %s</span></button>",replies,replies==1 ? "reply" : "replies");
 }
 
 /* m carries its page-wide "reactions", "files" and "links" rows (see page_rows). */
@@ -821,17 +796,15 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
 {
     Id id=val(m,"id");
     if (val(m,"deleted_at")) {
-        buf(b,"<article class=\"message group system-message\" id=\"message-%lld\" data-message=\"%lld\" data-message-deleted>"
+        bare_html_format(b,"<article class=\"message group system-message\" id=\"message-%lld\" data-message=\"%lld\" data-message-deleted>"
               "<span class=\"system-message-icon\" aria-hidden=\"true\">",id,id);
         icon(b,"trash");
-        buf(b,"</span><div class=\"message-content\"><div class=\"message-byline\"><b>Message deleted</b>"
-              "<time data-time=\"%lld\"></time></div><div class=\"message-body\">",val(m,"created"));
-        escape(b,str(m,"deleter"));
-        buf(b," deleted this message.</div>");
+        bare_html_format(b, "</span><div class=\"message-content\"><div class=\"message-byline\"><b>Message deleted</b>"
+                            "<time data-time=\"%lld\"></time></div><div class=\"message-body\">%s deleted this message.</div>", val(m,"created"), str(m,"deleter"));
         reply_count(b,val(m,"replies"));
-        buf(b,"</div>");
+        bare_html_format(b,"</div>");
         message_actions(b,m,c,prefs,joined,manage,false,NULL);
-        buf(b,"</article>");
+        bare_html_format(b,"</article>");
         return;
     }
     if (!strcmp(str(m,"system_event"),"call_started")) {
@@ -845,27 +818,22 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
     bool conversion = !strcmp(str(m,"system_event"),"dm_converted");
     bool recording = !strcmp(str(m,"system_event"),"call_recording");
     bool system = conversion || recording;
-    buf(b, "<article class=\"message group%s\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"",system?" system-message":"",id,id);
-    escape(b, who);
-    buf(b, "\" data-mine=\"%d\"", val(m, "user_id") == c->actor->id);
+    bare_html_format(b, "<article class=\"message group%s\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"%s"
+                        "\" data-mine=\"%d\"", system?" system-message":"", id, id, who, val(m, "user_id") == c->actor->id);
     reaction_scope(b,c,m);
     if (*str(m,"nonce")) {
-        buf(b," data-message-nonce=\"");
-        escape(b,str(m,"nonce"));
-        buf(b,"\"");
+        bare_html_format(b, " data-message-nonce=\"%s\"", str(m,"nonce"));
     }
-    buf(b,">");
+    bare_html_format(b,">");
     Id author = val(m, "user_id");
     bool contact = !system && author && flag(m,"workspace_member");
     if (contact) {
-        buf(b, "<button type=\"button\" class=\"author-avatar\" data-do=\"mention-profile\" aria-haspopup=\"dialog\" data-user=\"%lld\" aria-label=\"View profile for ", author);
-        escape(b, who);
-        buf(b, "\">");
+        bare_html_format(b, "<button type=\"button\" class=\"author-avatar\" data-do=\"mention-profile\" aria-haspopup=\"dialog\" data-user=\"%lld\" aria-label=\"View profile for %s\">", author, who);
     }
     if (system) {
-        buf(b,"<span class=\"system-message-icon\" aria-hidden=\"true\">");
+        bare_html_format(b,"<span class=\"system-message-icon\" aria-hidden=\"true\">");
         icon(b,conversion ? "lock" : "circle-dot");
-        buf(b,"</span>");
+        bare_html_format(b,"</span>");
     } else {
 #ifdef APP_HTML
         view_avatar(b,m,NULL);
@@ -874,45 +842,35 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
 #endif
     }
     if (contact)
-        buf(b, "</button>");
-    buf(b, "<div class=\"message-content\"><div class=\"message-byline\">");
+        bare_html_format(b, "</button>");
+    bare_html_format(b, "<div class=\"message-content\"><div class=\"message-byline\">");
     if (contact)
-        buf(b, "<button type=\"button\" class=\"author-name\" data-do=\"mention-profile\" aria-haspopup=\"dialog\" data-user=\"%lld\">", author);
+        bare_html_format(b, "<button type=\"button\" class=\"author-name\" data-do=\"mention-profile\" aria-haspopup=\"dialog\" data-user=\"%lld\">", author);
     else
-        buf(b, "<b>");
-    escape(b, conversion ? "Converted to a private channel" : recording ? "Call recording" : who);
-    buf(b, "%s<time data-time=\"%lld\"></time>", contact ? "</button>" : "</b>", val(m, "created"));
-    if (flag(m,"bot")) buf(b, "<small class=\"author-bot\">Bot</small>");
-    if (flag(m,"imported")) buf(b, "<small class=\"author-bot\" title=\"Imported from a Slack archive\">Imported</small>");
+        bare_html_format(b, "<b>");
+    bare_html_text(b, conversion ? "Converted to a private channel" : recording ? "Call recording" : who);
+    bare_html_format(b, contact ? "</button><time data-time=\"%lld\"></time>" : "</b><time data-time=\"%lld\"></time>", val(m, "created"));
+    if (flag(m,"bot")) bare_html_format(b, "<small class=\"author-bot\">Bot</small>");
+    if (flag(m,"imported")) bare_html_format(b, "<small class=\"author-bot\" title=\"Imported from a Slack archive\">Imported</small>");
     if (*str(m,"status_emoji") && (!val(m,"status_until") || val(m,"status_until")>time(NULL))) {
-        buf(b,"<span class=\"author-status\" title=\"");
-        escape(b,str(m,"status_text"));
-        buf(b,"\">");
-        escape(b,str(m,"status_emoji"));
-        buf(b,"</span>");
+        bare_html_format(b, "<span class=\"author-status\" title=\"%s\">%s</span>", str(m,"status_text"), str(m,"status_emoji"));
     }
     if (val(m, "edited"))
-        buf(b, "<small>(edited)</small>");
+        bare_html_format(b, "<small>(edited)</small>");
     if (flag(m,"pinned"))
-        buf(b,"<small class=\"pinned-label\"><i class=\"icon i-pin\" aria-hidden=\"true\"></i> Pinned</small>");
-    buf(b, "</div>");
+        bare_html_format(b,"<small class=\"pinned-label\"><i class=\"icon i-pin\" aria-hidden=\"true\"></i> Pinned</small>");
+    bare_html_format(b, "</div>");
     if (*str(m, "quote_name")) {
-        buf(b, "<blockquote><b>");
-        escape(b, str(m, "quote_name"));
-        buf(b, "</b><span>");
+        bare_html_format(b, "<blockquote><b>%s</b><span>", str(m, "quote_name"));
         mention_text_preview(m,"quote_body",c,flag(prefs,"show_display"));
-        escape(b, str(m, "quote_body"));
-        buf(b, "</span></blockquote>");
+        bare_html_format(b, "%s</span></blockquote>", str(m, "quote_body"));
     }
-    buf(b, "<div class=\"message-body\" data-source=\"");
-    escape(b, body);
-    buf(b, "\">");
+    bare_html_format(b, "<div class=\"message-body\" data-source=\"%s\">", body);
     if (recording) {
-        buf(b,"Saved by ");
-        escape(b,who);
+        bare_html_format(b, "Saved by %s", who);
     } else message_markup(b,conversion ? "New members can see the conversation’s history." : body,c,flag(prefs,"show_display"));
     clear(&resolved);
-    buf(b, "</div>");
+    bare_html_format(b, "</div>");
     render_link_cards(b,item(m,"links"));
     Json *files = item(m,"files");
     for (size_t i = 0; i < json_object_array_length(files); i++) {
@@ -921,45 +879,38 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         const char *mime = str(file, "mime");
         if (!strncmp(mime, "audio/", 6) || !strncmp(mime, "video/", 6)) {
             const char *tag = !strncmp(mime, "audio/", 6) ? "audio" : "video";
-            buf(b, "<%s class=\"message-media\" controls preload=\"metadata\" src=\"/files/%s\"></%s>", tag,
+            bare_html_format(b, "<%s class=\"message-media\" controls preload=\"metadata\" src=\"/files/%s\"></%s>", tag,
                 f, tag);
         }
         Id thread=val(m,"thread_id");
         if (!thread) thread=id;
         if (!strncmp(mime, "image/", 6)) {
-            buf(b,"<button type=\"button\" class=\"attachment-image\">"
-                  "<img class=\"message-image\" src=\"/files/%s\" loading=\"lazy\" alt=\"Preview ",f);
-            escape(b,str(file,"name"));
-            buf(b,"\"></button>");
+            bare_html_format(b, "<button type=\"button\" class=\"attachment-image\">"
+                                "<img class=\"message-image\" src=\"/files/%s\" loading=\"lazy\" alt=\"Preview %s\"></button>", f, str(file,"name"));
         }
-        buf(b,"<div class=\"file-card\"><a class=\"attachment-open\" href=\"/files/%s\" data-do=\"open-attachment\" "
-              "data-chat=\"%lld\" data-workspace=\"%lld\" data-thread=\"%lld\" data-mime=\"",f,c->channel,c->workspace,thread);
-        escape(b,mime);
-        buf(b,"\" data-name=\"");
-        escape(b,str(file,"name"));
-        buf(b,"\"><span class=\"file-icon\">");
+        bare_html_format(b, "<div class=\"file-card\"><a class=\"attachment-open\" href=\"/files/%s\" data-do=\"open-attachment\" "
+                            "data-chat=\"%lld\" data-workspace=\"%lld\" data-thread=\"%lld\" data-mime=\"%s\" data-name=\"%s"
+                            "\"><span class=\"file-icon\">", f, c->channel, c->workspace, thread, mime, str(file,"name"));
         icon(b, "file");
-        buf(b, "</span><span><strong>");
-        escape(b, str(file, "name"));
-        buf(b, "</strong><small>");
+        bare_html_format(b, "</span><span><strong>%s</strong><small>", str(file, "name"));
         Id amount = val(file, "size");
         if (amount < 1024)
-            buf(b, "%lld B", amount);
+            bare_html_format(b, "%lld B", amount);
         else if (amount < 1024 * 1024)
-            buf(b, "%.1f KB", (double)amount / 1024);
+            bare_html_format(b, "%.1f KB", (double)amount / 1024);
         else
-            buf(b, "%.1f MB", (double)amount / (1024 * 1024));
-        buf(b,"</small></span></a><a class=\"icon-button attachment-download\" href=\"/files/%s?download=1\" "
+            bare_html_format(b, "%.1f MB", (double)amount / (1024 * 1024));
+        bare_html_format(b,"</small></span></a><a class=\"icon-button attachment-download\" href=\"/files/%s?download=1\" "
               "download aria-label=\"Download attachment\">",f);
         icon(b,"download");
-        buf(b,"</a></div>");
+        bare_html_format(b,"</a></div>");
     }
     Json *react = item(m,"reactions");
     message_reactions(b,react,joined);
     reply_count(b,val(m,"replies"));
-    buf(b, "</div>");
+    bare_html_format(b, "</div>");
     message_actions(b,m,c,prefs,joined,manage,false,react);
-    buf(b, "</article>");
+    bare_html_format(b, "</article>");
 }
 
 static Json *timeline_rows(const Context *c, Id thread, Id display, Id created, Id id,
@@ -995,7 +946,7 @@ static void page_rows(Json *pages[2], const char *key, Json *found)
 static void timeline_cursor(Buffer *b, Json *message, bool newer)
 {
     const char *direction=newer ? "after" : "before";
-    buf(b,"<button class=\"older timeline-edge\" type=\"button\" data-%s=\"%lld\" data-%s-time=\"%lld\">Load %s messages</button>",
+    bare_html_format(b,"<button class=\"older timeline-edge\" type=\"button\" data-%s=\"%lld\" data-%s-time=\"%lld\">Load %s messages</button>",
         direction,val(message,"id"),direction,val(message,"created"),newer ? "newer" : "earlier");
 }
 
@@ -1069,13 +1020,13 @@ bare_response *timeline(bare_request *r)
         }
         more[side]=total>count[side];
     }
-    buf(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\" data-first-unread=\"%lld\">",
+    bare_html_format(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\" data-first-unread=\"%lld\">",
          latest,revision,anchored ? around : (Id)0,first_unread);
     if (more[0] && count[0]) timeline_cursor(&b,json_object_array_get_idx(older,count[0]-1),false);
     if (!count[0] && !count[1] && !before && !after) {
-        buf(&b,"<div class=\"empty-thread\"><span>");
+        bare_html_format(&b,"<div class=\"empty-thread\"><span>");
         icon(&b,"chat");
-        buf(&b,"</span><h3>%s</h3><p>%s</p></div>",thread ? "This message is unavailable" : "A new conversation",
+        bare_html_format(&b,"</span><h3>%s</h3><p>%s</p></div>",thread ? "This message is unavailable" : "A new conversation",
             thread ? "It may have been deleted or expired." : "Be the first to say hello.");
     }
     for (size_t side=0;side<2;side++) {
@@ -1085,10 +1036,10 @@ bare_response *timeline(bare_request *r)
             Json *message=json_object_array_get_idx(pages[side],index);
             Id when=val(message,"created");
             if (!thread && when/86400!=date) {
-                buf(&b,"<div class=\"date-rule\"><button type=\"button\" data-do=\"jump-date\" data-day=\"%lld\"></button></div>",when);
+                bare_html_format(&b,"<div class=\"date-rule\"><button type=\"button\" data-do=\"jump-date\" data-day=\"%lld\"></button></div>",when);
                 date=when/86400;
             }
-            buf(&b,"%s",cards[side][index].data);
+            html_raw(&b,cards[side][index].data); /* message_card output */
         }
         for (size_t i=0;i<40;i++) clear(&cards[side][i]);
         if (side && more[1] && count[1]) timeline_cursor(&b,json_object_array_get_idx(newer,count[1]-1),true);
@@ -1096,7 +1047,7 @@ bare_response *timeline(bare_request *r)
     }
     json_object_put(prefs);
     json_object_put(c.mentions);
-    buf(&b,"</div>");
+    bare_html_format(&b,"</div>");
     if (!thread && latest && (!bound || first_unread) && !day && strcmp(query(r,"read"),"0") &&
         !number(c.db,"SELECT 1 FROM user_preferences WHERE user_id=? AND workspace_id=? AND mark_read=0","ii",c.actor->id,c.workspace) &&
         number(c.db,"SELECT coalesce((SELECT last_id FROM channel_reads WHERE channel_id=? AND user_id=?),0)<?",
@@ -1149,13 +1100,11 @@ bare_response *reaction_people(bare_request *r)
         "WHERE rx.message_id=?3 AND rx.emoji=?4 AND rx.user_id>?5 ORDER BY rx.user_id LIMIT ?6",
         "iiisii",(Id)prefers_display_names(&c),c.workspace,id,emoji,after,(Id)page_size+1);
     Buffer b={0};
-    buf(&b,"<ul class=\"reaction-people-list\">");
+    bare_html_format(&b,"<ul class=\"reaction-people-list\">");
     int count=0, step=SQLITE_ERROR;
     while (people && (step=sqlite3_step(people))==SQLITE_ROW && count<page_size) {
         after=sqlite3_column_int64(people,0);
-        buf(&b,"<li>");
-        escape(&b,col(people,1));
-        buf(&b,"</li>");
+        bare_html_format(&b, "<li>%s</li>", col(people,1));
         count++;
     }
     sqlite3_finalize(people);
@@ -1164,10 +1113,10 @@ bare_response *reaction_people(bare_request *r)
         clear(&b);
         return problem(r,500,"Reaction names unavailable.");
     }
-    if (!count && !after) buf(&b,"<li>No reactions yet.</li>");
-    buf(&b,"</ul>");
+    if (!count && !after) bare_html_format(&b,"<li>No reactions yet.</li>");
+    bare_html_format(&b,"</ul>");
     if (step==SQLITE_ROW)
-        buf(&b,"<button type=\"button\" class=\"text-button\" data-reaction-after=\"%lld\">Show more</button>",after);
+        bare_html_format(&b,"<button type=\"button\" class=\"text-button\" data-reaction-after=\"%lld\">Show more</button>",after);
     return html(r,&b,200);
 }
 

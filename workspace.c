@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -8,6 +9,11 @@
 
 static const char channel_name_error[] =
     "Start the channel name with a lowercase letter or number. Use up to 80 lowercase letters, numbers, hyphens, or underscores.";
+
+static bool name_rejected(const bare_validation *errors)
+{
+    return errors->count && errors->issues[0].field && !strcmp(errors->issues[0].field, "name");
+}
 
 static Id member(Context *c, Id id)
 {
@@ -37,11 +43,12 @@ static bool channel_target(Context *c, Id channel)
            number(c->db, "SELECT 1 FROM channels WHERE id=? AND kind<>'dm'", "i", channel);
 }
 
-static bool manage_invitation(Context *c, Json *p, Json *out, const char *action,
+static bool manage_invitation(Context *c, const workspace_action_input *p, Json *out, const char *action,
                               bool *denied)
 {
-    const char *role = str(p,"role"), *email = str(p,"email"), *existing = str(p,"invite_id");
-    Id channel=val(p,"channel");
+    const char *role = request_string(c->req,p->role), *email = request_string(c->req,p->email),
+               *existing = request_string(c->req,p->invite_id);
+    Id channel=p->channel;
     bool create=!strcmp(action,"invite"), revoke=!strcmp(action,"invite-revoke"), owner=!strcmp(c->role,"owner");
     *denied=!admin(c) || (!owner && !revoke && !strcmp(role,"admin"));
     if (*denied) return false;
@@ -62,7 +69,7 @@ static bool manage_invitation(Context *c, Json *p, Json *out, const char *action
     char token[65], digest[65], invite_id[33];
     if (!random_hex(token,32) || !random_hex(invite_id,16)) return false;
     sha(token,digest);
-    bool send=flag(p,"send_mail");
+    bool send=p->send_mail;
     const char *status=!send ? "" : account_mail_ready(bare_request_app_context(c->req)) ? "queued" : "failed";
     Json *actor=rows(c->db,"SELECT name FROM workspace_people WHERE workspace_id=? AND id=?","ii",
                      c->workspace,c->actor->id);
@@ -84,20 +91,15 @@ static bool manage_invitation(Context *c, Json *p, Json *out, const char *action
     return saved;
 }
 
-static bool open_dm(Context *c, Json *p, Id *id, bool *denied)
+static bool open_dm(Context *c, const workspace_action_input *p, Id *id, bool *denied)
 {
     Id participants[9] = {c->actor->id};
-    Json *recipients = item(p, "users");
-    size_t count = recipients && json_object_is_type(recipients, json_type_array)
-        ? json_object_array_length(recipients) : recipients ? 0 : 1;
+    size_t count = p->has_users ? p->users.count : 1;
     if (!count || count > 8)
         return false;
     bool restricted = is_guest(c);
     for (size_t i = 0; i < count; ++i) {
-        Json *recipient = recipients ? json_object_array_get_idx(recipients, i) : NULL;
-        Id user = recipients
-            ? (json_object_is_type(recipient, json_type_int) ? json_object_get_int64(recipient) : 0)
-            : val(p, "user");
+        Id user = p->has_users ? p->users.items[i] : p->user;
         if (user < 1 || !member(c, user))
             return false;
         for (size_t j = 0; j <= i; ++j)
@@ -174,6 +176,11 @@ static bool retire_group_dms(Context *c, Id user)
 bare_response *workspace_action(bare_request *r)
 {
     const char *action = param(r, "action");
+    workspace_action_input p;
+    bare_validation errors;
+    if (workspace_action_input_bind_checked(r, &p, &errors) != BARE_OK)
+        return problem(r, 422, !strcmp(action, "channel") && name_rejected(&errors) ? channel_name_error
+                               : "Check the fields. The name or entry may already exist.");
     Context c;
     if (!context_open(&c, r, true))
         return problem(r, 403, "Workspace access is required.");
@@ -181,26 +188,27 @@ bare_response *workspace_action(bare_request *r)
         context_close(&c);
         return problem(r, 404, "Workspace unavailable.");
     }
-    Json *p = read_json(bare_request_body(r)), *out = json_object_new_object();
-    const char *name = str(p, "name"), *role = str(p, "role"), *color = str(p, "color");
-    Id ws = c.workspace, actor = c.actor->id, id = val(p, "id"), user = val(p, "user"),
-       channel = val(p, "channel");
+    Json *out = json_object_new_object();
+    const char *name = request_string(r, p.name), *role = request_string(r, p.role), *color = request_string(r, p.color);
+    const char *topic = request_string(r, p.topic);
+    Id ws = c.workspace, actor = c.actor->id, id = p.id, user = p.user,
+       channel = p.channel;
     bool success = false, denied = false;
     if (!strcmp(action, "channel")) {
-        const char *kind = flag(p, "private") ? "private" : "public";
+        const char *kind = p.private ? "private" : "public";
         denied = is_guest(&c);
-        if (!denied && slug_ok(name) && strlen(str(p, "topic")) <= 300 &&
+        if (!denied && slug_ok(name) && strlen(topic) <= 300 &&
             run_sql(c.db, "INSERT INTO channels(workspace_id,name,topic,kind,created_by) VALUES(?,?,?,?,?)",
-                    "isssi", ws, name, str(p, "topic"), kind, actor)) {
+                    "isssi", ws, name, topic, kind, actor)) {
             id = sqlite3_last_insert_rowid(c.db);
             success = run_sql(c.db, "INSERT INTO channel_members(channel_id,user_id,manager) VALUES(?,?,1)",
                               "ii", id, actor);
         }
     } else if (!strcmp(action, "dm")) {
-        success = open_dm(&c, p, &id, &denied);
+        success = open_dm(&c, &p, &id, &denied);
     } else if (!strcmp(action, "section")) {
-        const char *sort = str(p, "sort"), *builtin = str(p, "section");
-        Id unread = flag(p, "unread_first");
+        const char *sort = request_string(r, p.sort), *builtin = request_string(r, p.section);
+        Id unread = p.unread_first;
         bool valid_sort = !*sort || !strcmp(sort, "default") || !strcmp(sort, "alphabetical") ||
             !strcmp(sort, "recent") || !strcmp(sort, "oldest");
         if (valid_sort && !id && (!strcmp(builtin,"channels") || !strcmp(builtin,"direct"))) {
@@ -212,7 +220,7 @@ bare_response *workspace_action(bare_request *r)
                 success =
                     run_sql(c.db, "UPDATE sections SET name=?,sort=coalesce(nullif(?,''),sort),"
                             "unread_first=coalesce(nullif(?,-1),unread_first) WHERE id=? AND workspace_id=? AND user_id=?",
-                            "ssiiii", name, sort, item(p,"unread_first") ? unread : -1, id, ws, actor) &&
+                            "ssiiii", name, sort, p.has_unread_first ? unread : -1, id, ws, actor) &&
                     sqlite3_changes(c.db) > 0;
             else if (run_sql(c.db,
                              "INSERT INTO sections(workspace_id,user_id,name,sort,unread_first,position) "
@@ -224,7 +232,7 @@ bare_response *workspace_action(bare_request *r)
             }
         }
     } else if (!strcmp(action, "section-order")) {
-        Id direction = val(p, "direction");
+        Id direction = p.direction;
         Id current = number(c.db, "SELECT position FROM sections WHERE id=? AND workspace_id=? AND user_id=?",
                             "iii", id, ws, actor);
         if (current > 0 && (direction == -1 || direction == 1)) {
@@ -265,10 +273,11 @@ bare_response *workspace_action(bare_request *r)
                 "trim(substr(trim(?1),instr(trim(?1)||' ',' ')+1))) ON CONFLICT(workspace_id,user_id) DO UPDATE SET "
                 "name=excluded.name,first_name=excluded.first_name,last_name=excluded.last_name","sii",name,actor,ws);
     } else if (choice(action,"invite","invite-edit") || !strcmp(action,"invite-revoke")) {
-        success=manage_invitation(&c,p,out,action,&denied);
+        success=manage_invitation(&c,&p,out,action,&denied);
     } else if (!strcmp(action,"signup-policy")) {
         denied=!admin(&c);
-        if (!denied) success=signup_policy_save(&c,str(p,"mode"),str(p,"domain"),str(p,"emails"));
+        if (!denied) success=signup_policy_save(&c,request_string(r,p.mode),request_string(r,p.domain),
+                                                   request_string(r,p.emails));
     } else if (choice(action, "role", "remove")) {
         Id target = member(&c, user);
         Id owner =
@@ -324,7 +333,7 @@ bare_response *workspace_action(bare_request *r)
                     sqlite3_changes(c.db) > 0;
             } else if (!strcmp(action, "group-channel") &&
                        number(c.db,"SELECT 1 FROM user_groups WHERE workspace_id=? AND id=?","ii",ws,id)) {
-                if (flag(p,"remove"))
+                if (p.remove)
                     success=run_sql(c.db,"DELETE FROM group_channels WHERE group_id=? AND channel_id=?","ii",id,channel);
                 else if (channel_target(&c,channel) && number(c.db,
                     "SELECT 1 FROM channels WHERE id=? AND kind<>'dm' AND archived IS NULL","i",channel))
@@ -332,7 +341,7 @@ bare_response *workspace_action(bare_request *r)
             } else if (!strcmp(action, "group-member") && member(&c, user) &&
                        number(c.db, "SELECT id FROM user_groups WHERE workspace_id=? AND id=?", "ii", ws, id)) {
                 success = run_sql(c.db,
-                                  flag(p, "remove") ? "DELETE FROM group_members WHERE group_id=? AND user_id=?"
+                                  p.remove ? "DELETE FROM group_members WHERE group_id=? AND user_id=?"
                                                     : "INSERT OR IGNORE INTO group_members VALUES(?,?)",
                                   "ii", id, user);
                 if (success)
@@ -340,14 +349,14 @@ bare_response *workspace_action(bare_request *r)
             }
         }
     } else if (!strcmp(action,"edit-window")) {
-        Id minutes=val(p,"minutes");
+        Id minutes=p.minutes;
         denied=!admin(&c);
-        if (!denied && json_object_is_type(item(p,"minutes"),json_type_int) && minutes>=0 && minutes<=2147483647)
+        if (!denied && p.has_minutes && minutes>=0 && minutes<=2147483647)
             success=run_sql(c.db,"UPDATE workspaces SET message_edit_minutes=? WHERE id=?","ii",minutes,ws);
     } else if (!strcmp(action, "retention")) {
-        Id days = val(p, "days");
+        Id days = p.days;
         denied = !admin(&c);
-        if (!denied && json_object_is_type(item(p, "days"), json_type_int) && days >= 0 && days <= 36500)
+        if (!denied && p.has_days && days >= 0 && days <= 36500)
             success = run_sql(c.db, "UPDATE workspaces SET retention=? WHERE id=?", "ii", days, ws);
     } else if (!strcmp(action, "appearance")) {
         denied = !admin(&c);
@@ -378,9 +387,9 @@ bare_response *workspace_action(bare_request *r)
                 audit(c.db, id, actor, "workspace.created", name);
         }
     } else if (!strcmp(action, "integration")) {
-        const char *kind = str(p, "kind"), *endpoint = str(p, "endpoint");
+        const char *kind = request_string(r, p.kind), *endpoint = request_string(r, p.endpoint);
         bool slash=!strcmp(kind,"slack-command"), slack=!strcmp(kind,"slack-events"), inbound=!strcmp(kind,"inbound");
-        const char *command=str(p,"command");
+        const char *command=request_string(r,p.command);
         denied = !admin(&c) || !channel_target(&c, channel);
         if (!denied && name_ok(name, 80) &&
             (!slash || (*command=='/' && slug_ok(command+1))) &&
@@ -407,7 +416,7 @@ bare_response *workspace_action(bare_request *r)
             "SELECT channel_id FROM integrations WHERE id=? AND workspace_id=?", "ii", id, ws));
         if (!denied)
             success = run_sql(c.db, "UPDATE integrations SET enabled=? WHERE id=? AND workspace_id=?", "iii",
-                              (Id)flag(p, "enabled"), id, ws) &&
+                              (Id)p.enabled, id, ws) &&
                       sqlite3_changes(c.db) > 0;
     }
     if (success && !strcmp(action,"dm"))
@@ -421,11 +430,11 @@ bare_response *workspace_action(bare_request *r)
         if (*name)
             snprintf(detail, sizeof(detail), "%s", name);
         if (!strcmp(action, "invite"))
-            snprintf(detail, sizeof(detail), "Invitation for %s", str(p, "email"));
+            snprintf(detail, sizeof(detail), "Invitation for %s", request_string(r, p.email));
         else if (!strcmp(action, "retention"))
-            snprintf(detail, sizeof(detail), "%lld days", val(p, "days"));
+            snprintf(detail, sizeof(detail), "%lld days", (Id)p.days);
         else if (!strcmp(action,"edit-window"))
-            snprintf(detail,sizeof(detail),"%lld minutes",val(p,"minutes"));
+            snprintf(detail,sizeof(detail),"%lld minutes",(Id)p.minutes);
         audit(c.db, ws, actor, event, detail);
     }
     success = success && context_commit(&c);
@@ -433,7 +442,6 @@ bare_response *workspace_action(bare_request *r)
     if (success && !strcmp(action, "retention"))
         retention(bare_request_app_context(r), ws);
     bool invalid_name = !strcmp(action,"channel") && !slug_ok(name);
-    json_object_put(p);
     if (!success) {
         json_object_put(out);
         return problem(r, denied ? 403 : 422,
@@ -450,6 +458,11 @@ bare_response *channel_action(bare_request *r)
     bool read = !strcmp(action, "details");
     if (!read && bare_request_method(r)!=BARE_POST)
         return problem(r,405,"Use POST to change a channel.");
+    channel_action_input p;
+    bare_validation errors;
+    if (!read && channel_action_input_bind_checked(r, &p, &errors) != BARE_OK)
+        return problem(r, 422, (!strcmp(action,"update") || !strcmp(action,"convert")) && name_rejected(&errors)
+                               ? channel_name_error : "Check the channel details.");
     Context c;
     if (!context_open(&c, r, !read) || !c.channel)
         return problem(r, 404, "Channel unavailable.");
@@ -487,9 +500,8 @@ bare_response *channel_action(bare_request *r)
         context_close(&c);
         return reply(r, out, 200);
     }
-    Json *p = read_json(bare_request_body(r));
-    Id user = val(p, "user"), actor = c.actor->id, ch = c.channel;
-    const char *topic = str(p, "topic"), *name = str(p, "name");
+    Id user = p.user, actor = c.actor->id, ch = c.channel;
+    const char *topic = request_string(r, p.topic), *name = request_string(r, p.name);
     bool success = false, denied = false;
     bool regular = number(c.db, "SELECT id FROM channels WHERE id=? AND kind<>'dm'", "i", ch) > 0;
     bool archived = number(c.db, "SELECT archived FROM channels WHERE id=?", "i", ch) != 0;
@@ -516,7 +528,6 @@ bare_response *channel_action(bare_request *r)
         }
     } else if (archived) {
         context_close(&c);
-        json_object_put(p);
         return problem(r, 409, "Restore the channel before changing it.");
     } else if (!strcmp(action, "convert")) {
         denied = regular || is_guest(&c) ||
@@ -557,7 +568,7 @@ bare_response *channel_action(bare_request *r)
             success = run_sql(c.db,
                               "INSERT INTO channel_members(channel_id,user_id,manager) VALUES(?,?,?) "
                               "ON CONFLICT(channel_id,user_id) DO UPDATE SET manager=excluded.manager",
-                              "iii", ch, user, (Id)flag(p, "manager"));
+                              "iii", ch, user, (Id)p.manager);
         } else if (!denied && !strcmp(action, "remove") && user != actor && default_channel!=1) {
             success =
                 run_sql(c.db, "DELETE FROM channel_members WHERE channel_id=? AND user_id=?", "ii", ch, user);
@@ -570,7 +581,6 @@ bare_response *channel_action(bare_request *r)
         audit(c.db, c.workspace, actor, event, detail);
     }
     bool invalid_name = (!strcmp(action,"update") || !strcmp(action,"convert")) && !slug_ok(name);
-    json_object_put(p);
     success = success && context_commit(&c);
     context_close(&c);
     return success ? ok(r)
