@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #include "bare_middleware.h"
 #include <ctype.h>
 #include <pthread.h>
@@ -24,11 +25,6 @@ static void field_id(Json *o,const char *field,char prefix,Id id)
     add_text(o,field,value);
 }
 
-static const char *const input_fields[]={
-    "token","channel","user","text","thread_ts","ts","limit","cursor","oldest","latest","inclusive",
-    "blocks","attachments","client_msg_id","name","types","exclude_archived","unfurl_links","unfurl_media","timestamp",NULL
-};
-
 static Json *slack_input(bare_request *r)
 {
     bare_str content=bare_request_header(r,"Content-Type"), body=bare_request_body(r);
@@ -39,30 +35,24 @@ static Json *slack_input(bare_request *r)
         json_object_put(p);
         return NULL;
     }
+    /* Forms bind through the contract, which skips the many Slack fields Chat ignores. JSON stays on
+     * json-c: Slack clients send scalars as strings or native values and Block Kit arrays are kept verbatim. */
+    const bare_contract *spec=&slack_form_input_spec;
+    slack_form_input form;
     if (content.len>=33 && !strncasecmp(content.data,"application/x-www-form-urlencoded",33)) {
-        const char *end=body.data+body.len;
-        for (const char *pair=body.data;pair && pair<end;) {
-            const char *next=memchr(pair,'&',(size_t)(end-pair));
-            if (!next) next=end;
-            const char *split=memchr(pair,'=',(size_t)(next-pair));
-            for (const char *const *key=input_fields;split && *key;key++) {
-                if (strlen(*key)!=(size_t)(split-pair) || memcmp(*key,pair,(size_t)(split-pair))) continue;
-                char *raw=strndup(split+1,(size_t)(next-split-1));
-                if (!raw) break;
-                for (char *plus=raw;(plus=strchr(plus,'+'));plus++) *plus=' ';
-                int length=0;
-                char *decoded=curl_easy_unescape(NULL,raw,0,&length);
-                if (decoded && strlen(decoded)==(size_t)length) add_text(p,*key,decoded);
-                curl_free(decoded);
-                free(raw);
-                break;
-            }
-            pair=next<end?next+1:end;
+        if (slack_form_input_bind(r,&form)!=BARE_OK) {
+            json_object_put(p);
+            return NULL;
         }
+        for (size_t i=0;i<spec->count;i++)
+            if (*((const bool *)((const char *)&form+spec->fields[i].presence_offset)))
+                add_text(p,spec->fields[i].name,request_string(r,*(const bare_str *)((const char *)&form+spec->fields[i].offset)));
     }
-    for (const char *const *key=input_fields;*key;key++)
-        if (!item(p,*key) && strcmp(*key,"token") && *query(r,*key)) add_text(p,*key,query(r,*key));
-    for (const char *const *key=input_fields+11; key<input_fields+13;key++) {
+    for (size_t i=0;i<spec->count;i++) {
+        const char *key=spec->fields[i].name;
+        if (!item(p,key) && strcmp(key,"token") && *query(r,key)) add_text(p,key,query(r,key));
+    }
+    for (const char *const *key=(const char *const[]){"blocks","attachments",NULL};*key;key++) {
         Json *value=item(p,*key);
         if (json_object_is_type(value,json_type_string)) {
             const char *raw=json_object_get_string(value);
@@ -594,19 +584,18 @@ static void slash_rate_open(void)
 
 bare_response *slash_command(bare_request *r)
 {
+    command_input input;
+    if (command_input_bind(r,&input)!=BARE_OK) return problem(r,422,"Enter a slash command.");
     Context c;
     if (!context_open(&c,r,false)) return problem(r,404,"Channel unavailable.");
-    Json *input=read_json(bare_request_body(r));
-    const char *body=str(input,"text");
+    const char *body=request_string(r,input.text);
     size_t width=strcspn(body," \t\r\n");
     if (!width || width>81 || *body!='/' || strlen(body)>32000) {
         chat_close(c.db);
-        json_object_put(input);
         return problem(r,422,"Enter a slash command.");
     }
     if (!channel_joined(c.db,c.channel,c.actor->id)) {
         chat_close(c.db);
-        json_object_put(input);
         return problem(r,403,"Join the channel to use a command.");
     }
     char command[82];
@@ -624,7 +613,6 @@ bare_response *slash_command(bare_request *r)
     if (!record) {
         chat_close(c.db);
         json_object_put(records);
-        json_object_put(input);
         return reply(r,out,200);
     }
     char member[24];
@@ -637,7 +625,6 @@ bare_response *slash_command(bare_request *r)
         if (busy) atomic_fetch_sub(&slash_calls,1);
         chat_close(c.db);
         json_object_put(records);
-        json_object_put(input);
         json_object_put(out);
         return limited ? problem(r,429,"Too many commands. Try again in a minute.")
                        : problem(r,503,"Commands are busy. Try again in a moment.");
@@ -688,7 +675,6 @@ bare_response *slash_command(bare_request *r)
     clear(&response);
     clear(&callback);
     json_object_put(records);
-    json_object_put(input);
     if (sent) return reply(r,out,200);
     json_object_put(out);
     return problem(r,502,"The command endpoint did not return a successful response.");

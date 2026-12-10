@@ -87,6 +87,8 @@ bare_response *bot_manage(bare_request *r)
 {
     Context c;
     bool write=bare_request_method(r)==BARE_POST;
+    bot_action_input p;
+    if (write && bot_action_input_bind(r,&p)!=BARE_OK) return problem(r,422,"The bot action could not be applied.");
     if (!context_open(&c,r,write)) return problem(r,403,"Workspace administration is required.");
     if (!admin(&c)) {
         chat_close(c.db);
@@ -192,9 +194,8 @@ bare_response *bot_manage(bare_request *r)
         chat_close(c.db);
         return reply(r,out,200);
     }
-    Json *p=read_json(bare_request_body(r));
-    Id bot=val(p,"id"), channel=val(p,"channel"), ws=c.workspace, actual=0;
-    const char *action=str(p,"action"), *name=str(p,"name");
+    Id bot=p.id, channel=p.channel, ws=c.workspace, actual=0;
+    const char *action=request_string(r,p.action), *name=request_string(r,p.name);
     bool success=false;
     char token[65]="", digest[65], email[96];
     if (!strcmp(action,"create") && name_ok(name,80) && !strpbrk(name,"\r\n") && random_hex(token,32)) {
@@ -225,7 +226,6 @@ bare_response *bot_manage(bare_request *r)
         audit(c.db,ws,c.actor->id,"bot.changed",detail);
         success=run_sql(c.db,"COMMIT","");
     }
-    json_object_put(p);
     chat_close(c.db);
     if (!success) return problem(r,422,"The bot action could not be applied.");
     Json *out=json_object_new_object();

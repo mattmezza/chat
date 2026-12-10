@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -486,13 +487,13 @@ bare_response *activity_feed(bare_request *r)
 
 bare_response *activity_write(bare_request *r)
 {
+    activity_read_input p;
+    if (activity_read_input_bind(r,&p)!=BARE_OK) return problem(r,422,"Activity could not be updated.");
     Context c;
     if (!context_open(&c,r,true)) return problem(r,403,"Please sign in.");
-    Json *p=read_json(bare_request_body(r));
-    Id id=val(p,"id");
+    Id id=p.id;
     bool saved=run_sql(c.db,"UPDATE activity SET read_at=unixepoch() WHERE user_id=?1 AND read_at IS NULL AND (?2=0 OR id=?2)",
         "ii",c.actor->id,id) && run_sql(c.db,"COMMIT","");
-    json_object_put(p);
     chat_close(c.db);
     return saved ? ok(r) : problem(r,503,"Activity could not be updated.");
 }

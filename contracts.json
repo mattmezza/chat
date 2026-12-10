@@ -134,5 +134,233 @@
         "min": 1
       }
     }
+  },
+  "ok_output": {
+    "kind": "output",
+    "fields": {
+      "ok": {"type":"bool"}
+    }
+  },
+  "activity_read_input": {
+    "kind": "input",
+    "fields": {
+      "id": {"type":"i64","required":false}
+    }
+  },
+  "push_subscription_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "endpoint": {"type":"text","max":2048},
+      "keys": {"type":"object","required":false,"fields":{
+        "p256dh": {"type":"text","max":87},
+        "auth": {"type":"text","max":22}
+      }},
+      "remove": {"type":"bool","required":false}
+    }
+  },
+  "scheduled_message_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "channel": {"type":"i64","source":"path","min":1},
+      "id": {"type":"i64","min":0,"required":false},
+      "generation": {"type":"i64","required":false},
+      "body": {"type":"text","max":32000,"nonblank":true},
+      "nonce": {"type":"text","max":80,"required":false},
+      "due": {"type":"i64"},
+      "thread": {"type":"i64","min":0,"required":false},
+      "quote": {"type":"i64","min":0,"required":false}
+    }
+  },
+  "scheduled_cancel_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "id": {"type":"i64","min":1},
+      "generation": {"type":"i64","required":false}
+    }
+  },
+  "bot_action_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "action": {"type":"text","max":8,"choices":["create","rotate","disable","grant","revoke"]},
+      "name": {"type":"text","max":80,"required":false},
+      "id": {"type":"i64","min":0,"required":false},
+      "channel": {"type":"i64","min":0,"required":false}
+    }
+  },
+  "bot_action_output": {
+    "kind": "output",
+    "fields": {
+      "id": {"type":"i64","min":1},
+      "token": {"type":"text","max":64,"required":false}
+    }
+  },
+  "bookmark_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "channel": {"type":"i64","source":"path","min":1},
+      "action": {"type":"text","max":6,"choices":["save","move","delete"]},
+      "id": {"type":"i64","min":0,"required":false},
+      "parent": {"type":"i64","min":0,"required":false},
+      "kind": {"type":"text","max":6,"choices":["link","folder"],"required":false},
+      "title": {"type":"text","max":160,"required":false},
+      "url": {"type":"text","max":2048,"required":false,"nullable":true},
+      "before": {"type":"i64","min":0,"required":false},
+      "direction": {"type":"i64","min":-1,"max":1,"required":false}
+    }
+  },
+  "command_input": {
+    "kind": "input",
+    "fields": {
+      "workspace": {"type":"i64","source":"path","min":1},
+      "channel": {"type":"i64","source":"path","min":1},
+      "text": {"type":"text","max":32000}
+    }
+  },
+  "command_output": {
+    "kind": "output",
+    "fields": {
+      "handled": {"type":"bool"},
+      "text": {"type":"text","max":32000,"required":false}
+    }
+  },
+  "channel_action_input": {
+    "kind": "input",
+    "fields": {
+      "user": {"type":"i64","min":0,"required":false},
+      "name": {"type":"text","max":80,"required":false,"nullable":true},
+      "topic": {"type":"text","max":300,"required":false,"nullable":true},
+      "private": {"type":"bool","required":false},
+      "manager": {"type":"bool","required":false}
+    }
+  },
+  "workspace_action_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "id": {"type":"i64","required":false,"nullable":true},
+      "user": {"type":"i64","required":false},
+      "users": {"type":"array","min_items":1,"max_items":8,"required":false,"items":{"type":"i64","min":1}},
+      "channel": {"type":"i64","required":false},
+      "name": {"type":"text","max":80,"required":false,"nullable":true},
+      "topic": {"type":"text","max":300,"required":false,"nullable":true},
+      "private": {"type":"bool","required":false},
+      "role": {"type":"text","max":16,"required":false,"nullable":true},
+      "color": {"type":"text","max":32,"required":false,"nullable":true},
+      "section": {"type":"text","max":16,"required":false,"nullable":true},
+      "sort": {"type":"text","max":16,"required":false,"nullable":true},
+      "unread_first": {"type":"bool","required":false},
+      "direction": {"type":"i64","min":-1,"max":1,"required":false},
+      "remove": {"type":"bool","required":false},
+      "minutes": {"type":"i64","min":0,"max":2147483647,"required":false},
+      "days": {"type":"i64","min":0,"max":36500,"required":false},
+      "mode": {"type":"text","max":16,"required":false,"nullable":true},
+      "domain": {"type":"text","max":254,"required":false,"nullable":true},
+      "emails": {"type":"text","max":65536,"required":false,"nullable":true},
+      "email": {"type":"text","max":254,"required":false,"nullable":true},
+      "invite_id": {"type":"text","max":64,"required":false,"nullable":true},
+      "send_mail": {"type":"bool","required":false},
+      "kind": {"type":"text","max":16,"required":false,"nullable":true},
+      "endpoint": {"type":"text","max":1024,"required":false,"nullable":true},
+      "command": {"type":"text","max":81,"required":false,"nullable":true},
+      "enabled": {"type":"bool","required":false}
+    }
+  },
+  "auth_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "email": {"type":"text","max":254,"required":false},
+      "password": {"type":"text","max":256,"required":false},
+      "confirm": {"type":"text","max":256,"required":false},
+      "name": {"type":"text","max":80,"required":false},
+      "join": {"type":"text","max":64,"required":false},
+      "reset": {"type":"text","max":256,"required":false},
+      "invite": {"type":"text","max":256,"required":false},
+      "verify": {"type":"text","max":256,"required":false}
+    }
+  },
+  "account_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "first_name": {"type":"text","max":80,"required":false},
+      "last_name": {"type":"text","max":80,"required":false},
+      "display_name": {"type":"text","max":80,"required":false},
+      "job_title": {"type":"text","max":100,"required":false},
+      "pronouns": {"type":"text","max":48,"required":false},
+      "location": {"type":"text","max":100,"required":false},
+      "bio": {"type":"text","max":4096,"required":false},
+      "emoji": {"type":"text","max":64,"required":false},
+      "status": {"type":"text","max":120,"required":false},
+      "until": {"type":"i64","required":false,"nullable":true},
+      "snooze": {"type":"bool","required":false},
+      "presence": {"type":"text","max":16,"required":false},
+      "timezone": {"type":"text","max":64,"required":false},
+      "theme": {"type":"text","max":16,"required":false},
+      "font": {"type":"text","max":16,"required":false},
+      "accent": {"type":"text","max":32,"required":false},
+      "gradient": {"type":"bool","required":false},
+      "corner_radius": {"type":"text","max":16,"required":false},
+      "message_size": {"type":"text","max":16,"required":false},
+      "message_time": {"type":"text","max":16,"required":false},
+      "reaction_1": {"type":"text","max":64,"required":false},
+      "reaction_2": {"type":"text","max":64,"required":false},
+      "reaction_3": {"type":"text","max":64,"required":false},
+      "show_display": {"type":"bool","required":false},
+      "compact": {"type":"bool","required":false},
+      "previews": {"type":"bool","required":false},
+      "link_previews": {"type":"bool","required":false},
+      "quick_reactions": {"type":"bool","required":false},
+      "unread_only": {"type":"bool","required":false},
+      "rail_labels": {"type":"bool","required":false},
+      "reduced_motion": {"type":"bool","required":false},
+      "high_contrast": {"type":"bool","required":false},
+      "mark_read": {"type":"bool","required":false},
+      "call_mode": {"type":"text","max":16,"required":false},
+      "call_status": {"type":"text","max":120,"required":false},
+      "call_emoji": {"type":"text","max":32,"required":false},
+      "send_enter": {"type":"bool","required":false},
+      "format_toolbar": {"type":"bool","required":false},
+      "timezone_warning": {"type":"bool","required":false},
+      "clock": {"type":"text","max":16,"required":false},
+      "auto_timezone": {"type":"bool","required":false},
+      "notify": {"type":"text","max":16,"required":false},
+      "digest_time": {"type":"text","max":16,"required":false},
+      "paused_until": {"type":"i64","required":false,"nullable":true},
+      "push": {"type":"bool","required":false},
+      "email_digest": {"type":"bool","required":false},
+      "show_preview": {"type":"bool","required":false}
+    }
+  },
+  "slack_form_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "token": {"type":"text","max":128,"required":false},
+      "channel": {"type":"text","max":128,"required":false},
+      "user": {"type":"text","max":64,"required":false},
+      "text": {"type":"text","max":65536,"required":false},
+      "thread_ts": {"type":"text","max":64,"required":false},
+      "ts": {"type":"text","max":64,"required":false},
+      "limit": {"type":"text","max":16,"required":false},
+      "cursor": {"type":"text","max":64,"required":false},
+      "oldest": {"type":"text","max":64,"required":false},
+      "latest": {"type":"text","max":64,"required":false},
+      "inclusive": {"type":"text","max":8,"required":false},
+      "blocks": {"type":"text","max":65536,"required":false},
+      "attachments": {"type":"text","max":65536,"required":false},
+      "client_msg_id": {"type":"text","max":128,"required":false},
+      "name": {"type":"text","max":128,"required":false},
+      "types": {"type":"text","max":256,"required":false},
+      "exclude_archived": {"type":"text","max":8,"required":false},
+      "unfurl_links": {"type":"text","max":8,"required":false},
+      "unfurl_media": {"type":"text","max":8,"required":false},
+      "timestamp": {"type":"text","max":64,"required":false}
+    }
   }
 }

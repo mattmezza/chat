@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #include <arpa/inet.h>
 #include "bare_identity.h"
 #include "bare_mail.h"
@@ -629,10 +630,10 @@ static bool count_attempt(sqlite3 *db, bare_request *r, const char *email, const
     return allowed;
 }
 
-static bare_response *ask_for_account_mail(bare_request *r, Json *j, bool join)
+static bare_response *ask_for_account_mail(bare_request *r, const auth_input *j, bool join)
 {
     const app_state *app=bare_request_app_context(r);
-    const char *email=str(j,"email"), *key=str(j,"join");
+    const char *email=request_string(r,j->email), *key=request_string(r,j->join);
     if (!account_email(email) || !bare_mail_address((bare_str){email,strlen(email)}) || (join && !join_key(key)))
         return problem(r,422,"Enter a valid email address.");
     if (!account_mail_ready(app)) return problem(r,503,"Email delivery is unavailable. Contact your workspace administrator.");
@@ -656,10 +657,10 @@ static bool new_password(const char *password, char stored[98])
     return true;
 }
 
-static bare_response *reset_password(bare_request *r, Json *j)
+static bare_response *reset_password(bare_request *r, const auth_input *j)
 {
-    const char *password=str(j,"password"), *token=str(j,"reset");
-    if (strlen(password)<10 || strlen(password)>256 || strcmp(password,str(j,"confirm")))
+    const char *password=request_string(r,j->password), *token=request_string(r,j->reset);
+    if (strlen(password)<10 || strlen(password)>256 || strcmp(password,request_string(r,j->confirm)))
         return problem(r,422,"Enter matching passwords with at least 10 characters.");
     char digest[65], stored[98];
     if (!token_digest(token,digest)) return problem(r,422,"This password reset link is unavailable.");
@@ -682,10 +683,10 @@ static bare_response *reset_password(bare_request *r, Json *j)
         "This password reset link expired or was already used." : "Too many requests. Try again in a few minutes.");
 }
 
-static bare_response *login_or_register(bare_request *r, Json *j, bool signup)
+static bare_response *login_or_register(bare_request *r, const auth_input *j, bool signup)
 {
-    const char *email=str(j,"email"), *password=str(j,"password"), *name=str(j,"name"),
-               *invite=str(j,"invite"), *verify=str(j,"verify");
+    const char *email=request_string(r,j->email), *password=request_string(r,j->password),
+               *name=request_string(r,j->name), *invite=request_string(r,j->invite), *verify=request_string(r,j->verify);
     if (!account_email(email) || strlen(password)>256 || strlen(password)<(signup?10u:1u) ||
         (signup && !name_ok(name,80)) || (*invite && *verify))
         return problem(r,422,"Enter a valid email and password. New passwords need at least 10 characters.");
@@ -756,15 +757,17 @@ bare_response *auth_write(bare_request *r)
     bare_str type=bare_request_header(r,"Content-Type");
     if (type.len<16 || strncasecmp(type.data,"application/json",16) || (type.len>16 && type.data[16]!=';'))
         return problem(r,415,"Use a JSON request for this sign-in action.");
-    Json *j=read_json(bare_request_body(r));
-    bare_response *out;
-    if (!strcmp(intent,"request-reset")) out=ask_for_account_mail(r,j,false);
-    else if (!strcmp(intent,"request-join")) out=ask_for_account_mail(r,j,true);
-    else if (!strcmp(intent,"reset")) out=reset_password(r,j);
-    else if (!strcmp(intent,"login") || !strcmp(intent,"register")) out=login_or_register(r,j,!strcmp(intent,"register"));
-    else out=problem(r,404,"This sign-in action is unavailable.");
-    json_object_put(j);
-    return out;
+    bool mail=!strncmp(intent,"request-",8), reset=!strcmp(intent,"reset");
+    auth_input j;
+    if (auth_input_bind(r,&j)!=BARE_OK)
+        return problem(r,422,mail ? "Enter a valid email address." : reset ?
+            "Enter matching passwords with at least 10 characters." :
+            "Enter a valid email and password. New passwords need at least 10 characters.");
+    if (!strcmp(intent,"request-reset")) return ask_for_account_mail(r,&j,false);
+    if (!strcmp(intent,"request-join")) return ask_for_account_mail(r,&j,true);
+    if (reset) return reset_password(r,&j);
+    if (!strcmp(intent,"login") || !strcmp(intent,"register")) return login_or_register(r,&j,!strcmp(intent,"register"));
+    return problem(r,404,"This sign-in action is unavailable.");
 }
 
 static bare_status proxy_identity(void *unused, bare_request *r, bare_verified_identity *id)

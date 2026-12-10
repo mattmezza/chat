@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #include "bare_http_client.h"
 #include <openssl/core_names.h>
 #include <openssl/ec.h>
@@ -278,6 +279,9 @@ bare_response *push_settings(bare_request *r)
 {
     Context c;
     bool write=bare_request_method(r)==BARE_POST;
+    push_subscription_input p;
+    if (write && push_subscription_input_bind(r,&p)!=BARE_OK)
+        return problem(r,422,"This device’s push subscription could not be saved.");
     if (!context_open(&c,r,write)) return problem(r,403,"Please sign in.");
     if (!write) {
         chat_close(c.db);
@@ -290,13 +294,13 @@ bare_response *push_settings(bare_request *r)
         add_text(out,"key",text);
         return reply(r,out,200);
     }
-    Json *p=read_json(bare_request_body(r)), *keys=item(p,"keys");
-    const char *endpoint=str(p,"endpoint"), *p256dh=str(keys,"p256dh"), *auth=str(keys,"auth");
+    const char *endpoint=request_string(r,p.endpoint), *p256dh=request_string(r,p.keys.p256dh),
+               *auth=request_string(r,p.keys.auth);
     char origin[128];
     unsigned char pub[65], token[16];
     Id user=c.actor->id;
     bool saved=false;
-    if (flag(p,"remove"))
+    if (p.remove)
         saved=run_sql(c.db,"DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?","is",user,endpoint);
     else if (push_origin(endpoint,origin) && unbase(p256dh,pub,65) && pub[0]==4 && unbase(auth,token,16) &&
         number(c.db,"SELECT count(*) FROM push_subscriptions WHERE user_id=?","i",user)<32) {
@@ -310,7 +314,6 @@ bare_response *push_settings(bare_request *r)
         EVP_PKEY_free(peer);
     }
     saved=saved && run_sql(c.db,"COMMIT","");
-    json_object_put(p);
     chat_close(c.db);
     return saved ? ok(r) : problem(r,422,"This device’s push subscription could not be saved.");
 }

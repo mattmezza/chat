@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "contracts.gen.h"
 #ifdef APP_HTML
 #include "views.h"
 #endif
@@ -100,68 +101,68 @@ static bool digest_clock(const char *clock)
         isdigit((unsigned char)clock[4]) && atoi(clock)<24 && atoi(clock+3)<60;
 }
 
-static bool update_settings(Context *c, Json *p, const char *tab)
+static bool update_settings(Context *c, const account_input *p, const char *tab)
 {
     Id me = c->actor->id, workspace=c->workspace;
     if (!workspace || !run_sql(c->db, "INSERT OR IGNORE INTO user_preferences(user_id,workspace_id) VALUES(?,?)", "ii", me,workspace))
         return false;
     if (!strcmp(tab, "appearance")) {
-        const char *theme = str(p, "theme"), *font = str(p, "font"), *accent = str(p, "accent");
-        const char *radius=str(p,"corner_radius");
+        const char *theme = request_string(c->req, p->theme), *font = request_string(c->req, p->font),
+                   *accent = request_string(c->req, p->accent);
+        const char *radius=request_string(c->req,p->corner_radius);
         return one_of(theme, (const char *const[]){"light","dark","system","device",NULL}) &&
             one_of(font, (const char *const[]){"default","geist","classic",NULL}) &&
-            (!item(p, "accent") || !strcmp(accent, "workspace") || valid_palette(accent)) &&
-            (!item(p, "gradient") || json_object_is_type(item(p, "gradient"), json_type_boolean)) &&
-            (!item(p,"corner_radius") || one_of(radius,(const char *const[]){"square","small","medium","large","full",NULL})) &&
+            (!p->has_accent || !strcmp(accent, "workspace") || valid_palette(accent)) &&
+            (!p->has_corner_radius || one_of(radius,(const char *const[]){"square","small","medium","large","full",NULL})) &&
             run_sql(c->db, "UPDATE user_preferences SET theme=?,font=?,accent=coalesce(nullif(?,''),accent),"
                            "gradient=coalesce(nullif(?,-1),gradient),corner_radius=coalesce(nullif(?,''),corner_radius) "
                            "WHERE user_id=? AND workspace_id=?",
-                "sssisii",theme,font,accent,item(p,"gradient")?(Id)flag(p,"gradient"):(Id)-1,radius,me,workspace);
+                "sssisii",theme,font,accent,p->has_gradient?(Id)p->gradient:(Id)-1,radius,me,workspace);
     }
     if (!strcmp(tab, "messages")) {
-        const char *size=str(p,"message_size"), *format=str(p,"message_time");
-        const char *keys[]={"reaction_1","reaction_2","reaction_3"};
+        const char *size=request_string(c->req,p->message_size), *format=request_string(c->req,p->message_time);
+        const bare_str keys[]={p->reaction_1,p->reaction_2,p->reaction_3};
+        const bool present[]={p->has_reaction_1,p->has_reaction_2,p->has_reaction_3};
         const char *emoji[3];
         for (size_t i=0;i<3;i++) {
-            emoji[i]=str(p,keys[i]);
-            if (item(p,keys[i]) && (!name_ok(emoji[i],64) || strpbrk(emoji[i]," \t\r\n"))) return false;
+            emoji[i]=request_string(c->req,keys[i]);
+            if (present[i] && (!name_ok(emoji[i],64) || strpbrk(emoji[i]," \t\r\n"))) return false;
             for (size_t j=0;j<i;j++)
                 if (*emoji[i] && !strcmp(emoji[i],emoji[j])) return false;
         }
-        return (!item(p,"message_size") || one_of(size,(const char *const[]){"small","standard","large","extra-large",NULL})) &&
-            (!item(p,"message_time") || one_of(format,(const char *const[]){"clock","relative",NULL})) &&
-            (!item(p,"link_previews") || json_object_is_type(item(p,"link_previews"),json_type_boolean)) &&
+        return (!p->has_message_size || one_of(size,(const char *const[]){"small","standard","large","extra-large",NULL})) &&
+            (!p->has_message_time || one_of(format,(const char *const[]){"clock","relative",NULL})) &&
             run_sql(c->db,"UPDATE user_preferences SET show_display=?,compact=?,previews=?,"
                 "link_previews=coalesce(nullif(?,-1),link_previews),"
                 "message_size=coalesce(nullif(?,''),message_size),message_time=coalesce(nullif(?,''),message_time),"
                 "quick_reactions=coalesce(nullif(?,-1),quick_reactions),reaction_1=coalesce(nullif(?,''),reaction_1),"
                 "reaction_2=coalesce(nullif(?,''),reaction_2),reaction_3=coalesce(nullif(?,''),reaction_3) "
                 "WHERE user_id=? AND workspace_id=?",
-                "iiiississsii",(Id)flag(p,"show_display"),(Id)flag(p,"compact"),(Id)flag(p,"previews"),
-                item(p,"link_previews")?(Id)flag(p,"link_previews"):(Id)-1,size,format,
-                item(p,"quick_reactions")?(Id)flag(p,"quick_reactions"):(Id)-1,emoji[0],emoji[1],emoji[2],me,workspace);
+                "iiiississsii",(Id)p->show_display,(Id)p->compact,(Id)p->previews,
+                p->has_link_previews?(Id)p->link_previews:(Id)-1,size,format,
+                p->has_quick_reactions?(Id)p->quick_reactions:(Id)-1,emoji[0],emoji[1],emoji[2],me,workspace);
     }
     if (!strcmp(tab, "home"))
         return run_sql(c->db, "UPDATE user_preferences SET unread_only=? WHERE user_id=? AND workspace_id=?",
-            "iii", (Id)flag(p,"unread_only"), me,workspace);
+            "iii", (Id)p->unread_only, me,workspace);
     if (!strcmp(tab, "navigation"))
         return run_sql(c->db, "UPDATE user_preferences SET rail_labels=? WHERE user_id=? AND workspace_id=?",
-            "iii", (Id)flag(p,"rail_labels"), me,workspace);
+            "iii", (Id)p->rail_labels, me,workspace);
     if (!strcmp(tab, "accessibility"))
         return run_sql(c->db, "UPDATE user_preferences SET reduced_motion=?,high_contrast=? WHERE user_id=? AND workspace_id=?",
-            "iiii", (Id)flag(p,"reduced_motion"), (Id)flag(p,"high_contrast"), me,workspace);
+            "iiii", (Id)p->reduced_motion, (Id)p->high_contrast, me,workspace);
     if (!strcmp(tab, "reading"))
         return run_sql(c->db, "UPDATE user_preferences SET mark_read=? WHERE user_id=? AND workspace_id=?",
-            "iii", (Id)flag(p,"mark_read"), me,workspace);
+            "iii", (Id)p->mark_read, me,workspace);
     if (!strcmp(tab, "calls")) {
-        const char *mode = str(p,"call_mode");
-        const char *status=str(p,"call_status"), *emoji=str(p,"call_emoji");
+        const char *mode = request_string(c->req,p->call_mode);
+        const char *status=request_string(c->req,p->call_status), *emoji=request_string(c->req,p->call_emoji);
         return one_of(mode, (const char *const[]){"video","voice",NULL}) && strlen(status)<=120 && strlen(emoji)<=32 &&
             run_sql(c->db,"UPDATE user_preferences SET call_mode=?1,"
                           "call_status=CASE WHEN ?2 IS NULL THEN call_status ELSE coalesce(nullif(trim(?2),''),'In a call') END,"
                           "call_emoji=CASE WHEN ?3 IS NULL THEN call_emoji ELSE coalesce(nullif(trim(?3),''),'📞') END "
                           "WHERE user_id=?4 AND workspace_id=?5",
-                    "sssii",mode,item(p,"call_status") ? status : NULL,item(p,"call_emoji") ? emoji : NULL,me,workspace) &&
+                    "sssii",mode,p->has_call_status ? status : NULL,p->has_call_emoji ? emoji : NULL,me,workspace) &&
             run_sql(c->db,"INSERT INTO workspace_profile_versions VALUES(?,1) ON CONFLICT(workspace_id) "
                           "DO UPDATE SET version=version+1","i",workspace) &&
             run_sql(c->db,"INSERT INTO live_workspace_versions VALUES(?,1) ON CONFLICT(id) "
@@ -170,24 +171,25 @@ static bool update_settings(Context *c, Json *p, const char *tab)
     if (!strcmp(tab, "advanced"))
         return run_sql(c->db, "UPDATE user_preferences SET send_enter=?,format_toolbar=?,timezone_warning=? "
             "WHERE user_id=? AND workspace_id=?",
-            "iiiii", (Id)flag(p,"send_enter"), (Id)flag(p,"format_toolbar"), (Id)flag(p,"timezone_warning"), me,workspace);
+            "iiiii", (Id)p->send_enter, (Id)p->format_toolbar, (Id)p->timezone_warning, me,workspace);
     if (!strcmp(tab, "region")) {
-        const char *zone = str(p,"timezone"), *clock = str(p,"clock");
+        const char *zone = request_string(c->req,p->timezone), *clock = request_string(c->req,p->clock);
         int offset;
         return zone_offset(zone, time(NULL), &offset) &&
             one_of(clock, (const char *const[]){"locale","12","24",NULL}) &&
             run_sql(c->db, "UPDATE user_preferences SET clock=?,timezone=? WHERE user_id=? AND workspace_id=?",
-                "ssii", clock,flag(p,"auto_timezone")?"":zone,me,workspace);
+                "ssii", clock,p->auto_timezone?"":zone,me,workspace);
     }
     if (!strcmp(tab, "notifications")) {
-        const char *notify = str(p,"notify"), *clock = str(p,"digest_time"), *zone = str(p,"timezone");
-        Id now = time(NULL), pause = val(p,"paused_until");
+        const char *notify = request_string(c->req,p->notify), *clock = request_string(c->req,p->digest_time),
+                   *zone = request_string(c->req,p->timezone);
+        Id now = time(NULL), pause = p->paused_until;
         int offset;
         return one_of(notify, (const char *const[]){"mentions","all","nothing",NULL}) &&
             digest_clock(clock) && zone_offset(zone, now, &offset) && pause >= 0 && pause <= now+366*86400LL &&
             run_sql(c->db, "UPDATE user_preferences SET notify=?,push=?,email_digest=?,digest_time=?,digest_timezone=?,"
                 "paused_until=?,show_preview=? WHERE user_id=? AND workspace_id=?", "siissiiii",
-                notify, (Id)flag(p,"push"), (Id)flag(p,"email_digest"), clock,zone,pause,(Id)flag(p,"show_preview"),me,workspace);
+                notify, (Id)p->push, (Id)p->email_digest, clock,zone,pause,(Id)p->show_preview,me,workspace);
     }
     return false;
 }
@@ -230,17 +232,18 @@ static bare_response *preference_write_view(bare_request *r)
 
 bare_response *account_write(bare_request *r)
 {
+    account_input p;
+    if (account_input_bind(r, &p) != BARE_OK) return problem(r, 422, "Check the settings and try again.");
     Context c;
     if (!context_open(&c, r, true)) return problem(r, 403, "Please sign in.");
     c.workspace=preference_workspace(&c);
     const char *tab = param(r, "tab");
-    Json *p = read_json(bare_request_body(r));
     Id me = c.actor->id;
     bool success = false;
     if (!strcmp(tab, "profile")) {
-        const char *first = str(p,"first_name"), *last = str(p,"last_name"),
-            *display = str(p,"display_name"), *title = str(p,"job_title"),
-            *pronouns = str(p,"pronouns"), *location = str(p,"location"), *bio = str(p,"bio");
+        const char *first = request_string(r,p.first_name), *last = request_string(r,p.last_name),
+            *display = request_string(r,p.display_name), *title = request_string(r,p.job_title),
+            *pronouns = request_string(r,p.pronouns), *location = request_string(r,p.location), *bio = request_string(r,p.bio);
         if (name_ok(first,80) && optional_text(first,80) && optional_text(last,80) &&
             optional_text(display,80) && optional_text(title,100) && optional_text(pronouns,48) &&
             optional_text(location,100) && strlen(bio)<=4096 && !strchr(bio,'\r') &&
@@ -258,15 +261,15 @@ bare_response *account_write(bare_request *r)
                 "pronouns=CASE WHEN ?6 THEN trim(?7) ELSE coalesce(pronouns,(SELECT pronouns FROM users WHERE id=?12)) END,"
                 "location=CASE WHEN ?8 THEN trim(?9) ELSE coalesce(location,(SELECT location FROM users WHERE id=?12)) END,"
                 "bio=CASE WHEN ?10 THEN trim(?11) ELSE coalesce(bio,(SELECT bio FROM users WHERE id=?12)) END WHERE user_id=?12 AND workspace_id=?13",
-                "sssssisisisii", first,last,display,title,initials,(Id)(item(p,"pronouns")!=NULL),pronouns,
-                (Id)(item(p,"location")!=NULL),location,(Id)(item(p,"bio")!=NULL),stored_bio,me,c.workspace);
+                "sssssisisisii", first,last,display,title,initials,(Id)p.has_pronouns,pronouns,
+                (Id)p.has_location,location,(Id)p.has_bio,stored_bio,me,c.workspace);
             clear(&resolved);
         }
     } else if (!strcmp(tab, "status")) {
-        const char *emoji = str(p,"emoji"), *status = str(p,"status");
-        Id now = time(NULL), until = val(p,"until");
+        const char *emoji = request_string(r,p.emoji), *status = request_string(r,p.status);
+        Id now = time(NULL), until = p.until;
         bool has_status = strspn(status," ") != strlen(status) || strspn(emoji," ") != strlen(emoji);
-        bool snooze = flag(p,"snooze");
+        bool snooze = p.snooze;
         success = optional_text(emoji,64) && optional_text(status,120) &&
             (!until || (until>now && until<=now+366*86400LL)) &&
             (!snooze || (has_status && until>now)) &&
@@ -274,22 +277,22 @@ bare_response *account_write(bare_request *r)
             run_sql(c.db, "UPDATE workspace_profiles SET status_emoji=trim(?1),status_text=trim(?2),status_until=nullif(?3,0),"
                 "status_snooze=CASE WHEN ?3=0 THEN 0 WHEN ?4<0 THEN coalesce(status_snooze,"
                 "(SELECT status_snooze FROM users WHERE id=?5)) ELSE ?4 END WHERE user_id=?5 AND workspace_id=?6",
-                "ssiiii", emoji,status,has_status?until:0,item(p,"snooze")?(Id)snooze:-1,me,c.workspace);
+                "ssiiii", emoji,status,has_status?until:0,p.has_snooze?(Id)snooze:-1,me,c.workspace);
     } else if (!strcmp(tab,"snooze")) {
-        Id now=time(NULL), until=val(p,"until");
-        success=item(p,"until") && json_object_is_type(item(p,"until"),json_type_int) &&
+        Id now=time(NULL), until=p.until;
+        success=p.has_until && !p.until_null &&
             (!until || (until>now && until<=now+366*86400LL)) &&
             run_sql(c.db,"INSERT INTO user_preferences(workspace_id,user_id,paused_until) VALUES(?,?,?) "
                 "ON CONFLICT(workspace_id,user_id) DO UPDATE SET paused_until=excluded.paused_until","iii",c.workspace,me,until) &&
             (until || (ensure_workspace_profile(&c) && run_sql(c.db,
                 "UPDATE workspace_profiles SET status_snooze=0 WHERE user_id=? AND workspace_id=?","ii",me,c.workspace)));
     } else if (!strcmp(tab, "presence")) {
-        const char *presence = str(p,"presence");
+        const char *presence = request_string(r,p.presence);
         success = one_of(presence,(const char *const[]){"automatic","online","away","busy","offline",NULL}) &&
             ensure_workspace_profile(&c) &&
             run_sql(c.db,"UPDATE workspace_profiles SET presence=? WHERE user_id=? AND workspace_id=?","sii",presence,me,c.workspace);
     } else if (!strcmp(tab, "detect-zone")) {
-        const char *zone = str(p,"timezone");
+        const char *zone = request_string(r,p.timezone);
         int offset;
         success = zone_offset(zone,time(NULL),&offset) &&
             run_sql(c.db,"UPDATE users SET timezone=? WHERE id=? AND timezone_manual=0 AND timezone<>?","sis",zone,me,zone);
@@ -298,7 +301,7 @@ bare_response *account_write(bare_request *r)
             "UPDATE workspace_profiles SET avatar_key='',avatar_storage=0,avatar_mime='',avatar_bytes=0,avatar_version=0 "
             "WHERE user_id=? AND workspace_id=?", "ii", me,c.workspace);
     } else {
-        success = update_settings(&c, p, tab);
+        success = update_settings(&c, &p, tab);
     }
     if (success && (!strcmp(tab,"notifications") || !strcmp(tab,"region") || !strcmp(tab,"detect-zone") ||
                     !strcmp(tab,"status") || !strcmp(tab,"snooze")))
@@ -310,7 +313,6 @@ bare_response *account_write(bare_request *r)
             !strcmp(tab,"detect-zone") ? 0 : c.workspace);
     success = success && run_sql(c.db,"COMMIT","");
     Json *out = success ? account_profile(c.db,me,c.workspace) : NULL;
-    json_object_put(p);
     chat_close(c.db);
 #ifdef APP_HTML
     bare_response *view = success ? preference_write_view(r) : NULL;
