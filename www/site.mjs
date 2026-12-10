@@ -259,6 +259,7 @@ ${brand()}
 <nav aria-label="Company"><strong>Company</strong><a href="/about/">About</a><a href="/legal/privacy/">Privacy</a><a href="/legal/datenschutz/" lang="de">Datenschutz</a><a href="/legal/terms/">Terms</a><a href="/legal/dpa/">Data processing agreement</a></nav>
 <div class="footer-contact"><strong>Contact</strong><a href="mailto:${mailbox}">${mailbox}</a><a href="${studio}">${operator}</a></div>
 </div>
-<div class="footer-base"><span>Super Simple Chat is available under the <a href="${repo}/blob/main/LICENSE">MIT license</a>.</span></div>
+<div class="footer-base"><span>Super Simple Chat is available under the <a href="${repo}/blob/main/LICENSE">MIT license</a>.</span>
+${html.includes("Slack") ? "<span>Slack is a trademark of Salesforce, Inc.</span>" : ""}</div>
 </div></footer></body></html>`;
 }
