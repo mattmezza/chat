@@ -144,7 +144,8 @@
   "activity_read_input": {
     "kind": "input",
     "fields": {
-      "id": {"type":"i64","required":false}
+      "id": {"type":"i64","required":false},
+      "ids": {"type":"array","min_items":1,"max_items":80,"required":false,"items":{"type":"i64","min":1}}
     }
   },
   "push_subscription_input": {

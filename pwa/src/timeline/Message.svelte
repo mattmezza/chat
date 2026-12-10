@@ -27,6 +27,7 @@
 {/snippet}
 
 <article class="message" class:group={!call} class:system-message={system} class:call-history={call}
+    data-unread-activity={page.auto_read && m.unread_activity || undefined}
     id={'message-' + m.id} data-message={m.id} data-author={m.name} data-message-deleted={m.deleted_at ? '' : undefined}
     data-call-room={call ? m.call_room || '' : undefined} data-mine={system ? undefined : Number(m.user_id === page.me)}
     data-message-nonce={m.nonce || undefined} data-reaction-scope={'/w/' + page.workspace + '/c/' + page.channel}

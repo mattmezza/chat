@@ -183,7 +183,11 @@ static void dispatch_push(const app_state *app, Id now)
             else snprintf(summary,sizeof(summary),"You have %lld%s new updates",count,count==101?"+":"");
             add_text(payload,"title","Super Simple Chat");
             add_text(payload,"workspace",str(recent,"workspace_key"));
-            add_text(payload,"body",count==1 && flag(recent,"show_preview") && *str(recent,"preview") ? str(recent,"preview") : summary);
+            Buffer preview={0};
+            if (count==1 && flag(recent,"show_preview") && *str(recent,"preview"))
+                buf(&preview,"%s: %s",str(recent,"author"),str(recent,"preview"));
+            add_text(payload,"body",preview.data && !preview.failed ? preview.data : summary);
+            clear(&preview);
             add_int(payload,"count",activity_count(db,user));
             if (strlen(json_object_to_json_string_ext(payload,JSON_C_TO_STRING_PLAIN))>1400) add_text(payload,"body",summary);
         } else {

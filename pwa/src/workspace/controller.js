@@ -6,6 +6,7 @@ import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, setMarkupPlaceholder, syncMarkup,
 } from "/assets/chat/markup.js?v=16";
+import { observeActivity } from "./read-activity.js";
 import { createReactions } from "./reactions.js";
 
 export function startWorkspace({
@@ -15,6 +16,7 @@ export function startWorkspace({
 }) {
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
+observeActivity(document.body, ids => api("/activity", { ids }));
 const grid = $("#body-grid");
 const detailsBody = $("#drawer-body");
 const threadScroll = () => $(".thread-reader",detailsBody);
