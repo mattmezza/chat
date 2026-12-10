@@ -227,5 +227,47 @@
       "handled": {"type":"bool"},
       "text": {"type":"text","max":32000,"required":false}
     }
+  },
+  "channel_action_input": {
+    "kind": "input",
+    "fields": {
+      "user": {"type":"i64","min":0,"required":false},
+      "name": {"type":"text","max":80,"required":false,"nullable":true},
+      "topic": {"type":"text","max":300,"required":false,"nullable":true},
+      "private": {"type":"bool","required":false},
+      "manager": {"type":"bool","required":false}
+    }
+  },
+  "workspace_action_input": {
+    "kind": "input",
+    "unknown": "ignore",
+    "fields": {
+      "id": {"type":"i64","required":false,"nullable":true},
+      "user": {"type":"i64","required":false},
+      "users": {"type":"array","min_items":1,"max_items":8,"required":false,"items":{"type":"i64","min":1}},
+      "channel": {"type":"i64","required":false},
+      "name": {"type":"text","max":80,"required":false,"nullable":true},
+      "topic": {"type":"text","max":300,"required":false,"nullable":true},
+      "private": {"type":"bool","required":false},
+      "role": {"type":"text","max":16,"required":false,"nullable":true},
+      "color": {"type":"text","max":32,"required":false,"nullable":true},
+      "section": {"type":"text","max":16,"required":false,"nullable":true},
+      "sort": {"type":"text","max":16,"required":false,"nullable":true},
+      "unread_first": {"type":"bool","required":false},
+      "direction": {"type":"i64","min":-1,"max":1,"required":false},
+      "remove": {"type":"bool","required":false},
+      "minutes": {"type":"i64","min":0,"max":2147483647,"required":false},
+      "days": {"type":"i64","min":0,"max":36500,"required":false},
+      "mode": {"type":"text","max":16,"required":false,"nullable":true},
+      "domain": {"type":"text","max":254,"required":false,"nullable":true},
+      "emails": {"type":"text","max":65536,"required":false,"nullable":true},
+      "email": {"type":"text","max":254,"required":false,"nullable":true},
+      "invite_id": {"type":"text","max":64,"required":false,"nullable":true},
+      "send_mail": {"type":"bool","required":false},
+      "kind": {"type":"text","max":16,"required":false,"nullable":true},
+      "endpoint": {"type":"text","max":1024,"required":false,"nullable":true},
+      "command": {"type":"text","max":81,"required":false,"nullable":true},
+      "enabled": {"type":"bool","required":false}
+    }
   }
 }
