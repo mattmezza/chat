@@ -409,9 +409,35 @@ workflows: try {
         await Promise.all([connected(owner,1),connected(member,1)]);
         await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
             .some(video=>video.srcObject?.getAudioTracks().some(track=>!track.muted)),null,timeout);
-        await ownerCall.getByRole('button',{name:'Devices',exact:true}).click();
-        await background.waitFor(timeout);
-        assert.equal(await background.inputValue(),'standard');
+        const releaseDeviceList=await owner.evaluateHandle(()=>{
+            const media=navigator.mediaDevices;
+            const enumerate=media.enumerateDevices;
+            let release;
+            const pending=new Promise(resolve=>{release=resolve;});
+            media.enumerateDevices=async function () {
+                await pending;
+                return enumerate.call(this);
+            };
+            return ()=>{
+                delete media.enumerateDevices;
+                release();
+            };
+        });
+        try {
+            await ownerCall.getByRole('button',{name:'Devices',exact:true}).click();
+            await ownerCall.getByRole('status').filter({hasText:'Looking up audio and video devices…'}).waitFor(timeout);
+            assert.equal(await cameraDevices.isDisabled(),true);
+            assert.equal(await cameraDevices.getAttribute('aria-busy'),'true');
+            assert.deepEqual(await cameraDevices.locator('option').allTextContents(),['Loading devices…']);
+            assert.equal(await background.inputValue(),'standard');
+        } finally {
+            await releaseDeviceList.evaluate(release=>release());
+            await releaseDeviceList.dispose();
+        }
+        await owner.waitForFunction(expected=>{
+            const camera=document.querySelector('#meeting [data-device=videoinput]');
+            return camera && !camera.disabled && camera.value===expected;
+        },cameraId,timeout);
         assert.equal(await cameraDevices.inputValue(),cameraId);
         assert.equal(await ownerCall.getByRole('button',{name:'Camera on',exact:true}).count(),1);
         await memberCall.getByRole('button',{name:'Devices',exact:true}).click();

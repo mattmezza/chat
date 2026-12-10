@@ -135,6 +135,7 @@ export function createMeeting(ui) {
       waiting: true,
       controls: {},
       devices: {},
+      devicesLoading: true,
       effectsAvailable: supportsBackgroundEffects(),
       background: current.background,
     });
@@ -637,8 +638,18 @@ export function createMeeting(ui) {
     }, listen);
   }
   async function devices(current) {
-    const found = await navigator.mediaDevices?.enumerateDevices() || [];
-    if (current.abort.signal.aborted) return;
+    const request = current.deviceListRequest = Symbol();
+    const active = () => !current.abort.signal.aborted && current.deviceListRequest === request;
+    render({ devicesLoading: true }, current);
+    let found;
+    try {
+      found = await navigator.mediaDevices?.enumerateDevices() || [];
+    } catch (error) {
+      if (!active()) return;
+      render({ devicesLoading: false }, current);
+      throw error;
+    }
+    if (!active()) return;
     const choices = [
       ["audioinput", "Microphone", current.microphone ?? current.local.getAudioTracks()[0]?.getSettings().deviceId],
       ["videoinput", "Camera", current.camera ?? current.local.getVideoTracks()[0]?.getSettings().deviceId],
@@ -652,6 +663,7 @@ export function createMeeting(ui) {
     const supportsOutput = typeof HTMLMediaElement.prototype.setSinkId === "function";
     render({
       devices,
+      devicesLoading: false,
       speakerUnsupported: !supportsOutput,
       pickOutput: supportsOutput && !!navigator.mediaDevices?.selectAudioOutput,
     }, current);

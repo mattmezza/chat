@@ -52,17 +52,23 @@
     <aside class="meeting-devices" aria-labelledby="meeting-devices-title" hidden={$view.sidebar !== "devices"}>
         <div class="meeting-sidebar-head"><h3 id="meeting-devices-title">Audio &amp; video</h3><button type="button" class="icon-button" data-call="devices" aria-label="Close device settings"><i class="icon i-x" aria-hidden="true"></i></button></div>
         <div class="meeting-devices-body">
+            <p role="status" hidden={!$view.devicesLoading}>Looking up audio and video devices…</p>
             {#each deviceKinds as device (device.kind)}
                 {@const choices = $view.devices[device.kind]}
                 <label>
                     <span id="meeting-device-{device.id}">{device.name}</span>
                     <select aria-labelledby="meeting-device-{device.id}" data-device={device.kind}
-                      value={choices?.value || ""} disabled={$view.deviceBusy === device.kind ||
+                      value={choices?.value || ""} aria-busy={$view.devicesLoading} disabled={$view.devicesLoading || !choices ||
+                        $view.deviceBusy === device.kind ||
                         (device.kind === "audiooutput" && $view.speakerUnsupported)}>
-                        <option value="">System default</option>
-                        {#each choices?.options || [] as option (option.value)}
-                            <option value={option.value}>{option.label}</option>
-                        {/each}
+                        {#if choices}
+                            <option value="">System default</option>
+                            {#each choices.options as option (option.value)}
+                                <option value={option.value}>{option.label}</option>
+                            {/each}
+                        {:else}
+                            <option value="">{$view.devicesLoading ? "Loading devices…" : "Devices unavailable"}</option>
+                        {/if}
                     </select>
                 </label>
             {/each}
@@ -75,7 +81,7 @@
                     </select>
                 </label>
             {/if}
-            <button type="button" class="secondary" data-call="pick-output" hidden={!$view.pickOutput}><span>Choose speaker…</span></button>
+            <button type="button" class="secondary" data-call="pick-output" disabled={$view.devicesLoading} hidden={!$view.pickOutput}><span>Choose speaker…</span></button>
             <small class="meeting-output-note" hidden={!$view.speakerUnsupported}>Your browser uses your system’s speaker settings.</small>
             <p>This browser remembers your devices, mute, camera, and background settings.</p>
             <p>Tap <kbd>Space</kbd> to mute or unmute. Hold it to temporarily switch your microphone.</p>
