@@ -7,7 +7,7 @@
   let data = $state(untrack(() => initial));
   let busy = $state(false);
   let loadBusy = $state(false);
-  let feed, request;
+  let feed, request, requestedVersion;
   let cursor = $derived(data.rows.length > 40 ? data.rows[39].id : 0);
   let moreCursor = $derived(data.extended ? data.next : cursor);
   let snoozed = $derived(data.snoozed_until > Date.now() / 1000);
@@ -15,17 +15,18 @@
     "sent a direct message", "mentioned the channel", "mentioned your group", "mentioned you"];
 
   async function sync(version) {
-    if (feed.dataset.activityFeed === version) return;
+    if (!feed || feed.dataset.activityFeed === version || (request && requestedVersion === version)) return;
     request?.abort();
     const current = new AbortController();
     request = current;
+    requestedVersion = version;
     try {
       const next = await read(base + "/activity", { unread: +unread }, current.signal);
       if (current.signal.aborted) return;
       const active = feed.contains(document.activeElement) ? document.activeElement : null;
       const scroll = container.scrollTop;
-      const anchor = active || (scroll && [...feed.querySelectorAll("[data-activity-id]")]
-        .find(link => link.getBoundingClientRect().bottom > container.getBoundingClientRect().top));
+      const anchor = active || (scroll ? [...feed.querySelectorAll("[data-activity-id]")]
+        .find(link => link.getBoundingClientRect().bottom > container.getBoundingClientRect().top) : null);
       const before = anchor?.getBoundingClientRect().top;
       data = next;
       await tick();
@@ -35,6 +36,8 @@
       if (active) (replacement || container.querySelector("[data-activity-filter][aria-pressed=true]"))?.focus({ preventScroll: true });
     } catch {
       // Keep the current activity visible during a refresh failure.
+    } finally {
+      if (request === current) request = undefined;
     }
   }
   const unregister = untrack(() => register(sync));
