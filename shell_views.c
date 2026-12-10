@@ -287,6 +287,8 @@ bare_response *view_recent_chats(bare_request *r)
         json_object_put(requested);
         return problem(r, 503, "Recent chats are unavailable.");
     }
+    bool data = !strcmp(query(r, "data"), "1");
+    Json *recent = data ? json_object_new_array() : NULL;
     Buffer b = {0};
     for (size_t i = 0; i < view_count(requested); ++i) {
         Json *id = view_row(requested, i);
@@ -297,6 +299,16 @@ bare_response *view_recent_chats(bare_request *r)
         if (!channel) continue;
         sqlite3_stmt *work = sql(c.db, "SELECT name,url_key FROM workspaces WHERE id=?", "i", c.workspace);
         const char *name = work && sqlite3_step(work) == SQLITE_ROW ? col(work, 0) : "";
+        if (data) {
+            Json *entry = json_object_new_object();
+            add_int(entry, "workspace", c.workspace);
+            add_text(entry, "workspace_name", name);
+            add_text(entry, "url_key", col(work,1));
+            add(entry, "channel", channel);
+            json_object_array_add(recent, entry);
+            sqlite3_finalize(work);
+            continue;
+        }
         if (!b.len) bare_html_format(&b, "<ul class=\"recent-list\" role=\"list\">");
         bare_html_format(&b, "<li><a class=\"recent-link\" href=\"");
         view_conversation_url(&b,col(work,1),str(channel,"kind"),c.channel,str(channel,"slug"));
