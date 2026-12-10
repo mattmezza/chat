@@ -91,15 +91,14 @@ static bool manage_invitation(Context *c, const workspace_action_input *p, Json 
     return saved;
 }
 
-static bool open_dm(Context *c, const workspace_action_input *p, Id *id, bool *denied)
+static bool open_dm(Context *c, const Id *users, size_t count, bool create, Id *id, bool *denied)
 {
     Id participants[9] = {c->actor->id};
-    size_t count = p->has_users ? p->users.count : 1;
     if (!count || count > 8)
         return false;
     bool restricted = is_guest(c);
     for (size_t i = 0; i < count; ++i) {
-        Id user = p->has_users ? p->users.items[i] : p->user;
+        Id user = users[i];
         if (user < 1 || !member(c, user))
             return false;
         for (size_t j = 0; j <= i; ++j)
@@ -121,17 +120,19 @@ static bool open_dm(Context *c, const workspace_action_input *p, Id *id, bool *d
         memcpy(key, "group-", 6);
         sha(membership, key + 6);
     }
-    *id = number(c->db, "SELECT id FROM channels WHERE workspace_id=? AND kind='dm' AND name=?", "is",
-                 c->workspace, key);
-    if (count == 2 && (!*id || !number(c->db, "SELECT 1 FROM messages WHERE channel_id=? LIMIT 1", "i", *id))) {
-        Id historical = number(c->db,
-            "SELECT ch.id FROM channel_members a JOIN channel_members b ON b.channel_id=a.channel_id AND b.user_id=?3 "
-            "JOIN channels ch ON ch.id=a.channel_id WHERE a.user_id=?2 AND ch.workspace_id=?1 AND ch.kind='dm' "
-            "AND (SELECT count(*) FROM channel_members WHERE channel_id=ch.id)=2 "
-            "ORDER BY (SELECT max(id) FROM messages WHERE channel_id=ch.id) DESC, ch.id LIMIT 1",
-            "iii", c->workspace, participants[0], participants[1]);
-        if (historical) *id = historical;
-    }
+    Json *set = json_object_new_array();
+    for (size_t i = 0; i < count; ++i)
+        json_object_array_add(set, json_object_new_int64(participants[i]));
+    *id = number(c->db,
+        "SELECT c.id FROM channel_members mine JOIN channels c ON c.id=mine.channel_id "
+        "WHERE mine.user_id=?1 AND c.workspace_id=?2 AND c.kind='dm' AND c.name NOT LIKE 'retired-%' "
+        "AND (SELECT count(*) FROM channel_members WHERE channel_id=c.id)=?3 AND NOT EXISTS("
+        "SELECT 1 FROM json_each(?4) p WHERE NOT EXISTS("
+        "SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=p.value)) "
+        "ORDER BY (c.name=?5 AND c.last_message_id>0) DESC, c.last_message_id DESC, c.id LIMIT 1",
+        "iiiss", c->actor->id, c->workspace, (Id)count,
+        json_object_to_json_string_ext(set, JSON_C_TO_STRING_PLAIN), key);
+    json_object_put(set);
     if (restricted) {
         if (*id && count == 2 &&
             channel_access(c->db, *id, participants[0], NULL, NULL) &&
@@ -140,19 +141,11 @@ static bool open_dm(Context *c, const workspace_action_input *p, Id *id, bool *d
         *denied = true;
         return false;
     }
-    if (!*id && count > 2) {
-        Json *set = json_object_new_array();
-        for (size_t i = 0; i < count; ++i)
-            json_object_array_add(set, json_object_new_int64(participants[i]));
-        *id = number(c->db, "SELECT c.id FROM channels c WHERE c.workspace_id=?1 AND c.kind='dm' "
-                           "AND c.name LIKE 'slack-%' AND "
-                           "(SELECT count(*) FROM channel_members WHERE channel_id=c.id)=?2 AND "
-                           "NOT EXISTS(SELECT 1 FROM json_each(?3) p WHERE NOT EXISTS("
-                           "SELECT 1 FROM channel_members cm WHERE cm.channel_id=c.id AND cm.user_id=p.value)) "
-                           "ORDER BY c.id LIMIT 1", "iis", c->workspace, (Id)count,
-                     json_object_to_json_string_ext(set, JSON_C_TO_STRING_PLAIN));
-        json_object_put(set);
-    }
+    if (!create || *id) return true;
+    /* A re-invited member can rejoin their deterministic one-to-one conversation. */
+    if (count == 2)
+        *id = number(c->db, "SELECT id FROM channels WHERE workspace_id=? AND kind='dm' AND name=?",
+                     "is", c->workspace, key);
     if (!*id) {
         if (!run_sql(c->db, "INSERT INTO channels(workspace_id,name,kind,created_by) VALUES(?,?,'dm',?)",
                      "isi", c->workspace, key, c->actor->id))
@@ -164,6 +157,36 @@ static bool open_dm(Context *c, const workspace_action_input *p, Id *id, bool *d
                      "ii", *id, participants[i]))
             return false;
     return true;
+}
+
+bare_response *direct_message(bare_request *r)
+{
+    direct_message_input p;
+    if (direct_message_input_bind(r, &p) != BARE_OK)
+        return problem(r, 422, "Check the recipients and message.");
+    const bool send = !strcmp(param(r, "action"), "send");
+    if (send && (!p.has_body || !p.has_nonce))
+        return problem(r, 422, "A message is required.");
+    Context c;
+    if (!context_open(&c, r, send) || !c.workspace)
+        return problem(r, 403, "Workspace access is required.");
+    Id users[8], id = 0;
+    for (size_t i = 0; i < p.users.count; ++i) users[i] = p.users.items[i];
+    bool denied = false;
+    bool success = open_dm(&c, users, p.users.count, send, &id, &denied);
+    if (success && send) {
+        c.channel = id;
+        success = insert_message(&c, request_string(r, p.body), 0, 0, request_string(r, p.nonce)) &&
+            run_sql(c.db, "DELETE FROM hidden_dms WHERE channel_id=? AND user_id=?", "ii", id, c.actor->id) &&
+            context_commit(&c);
+    }
+    context_close(&c);
+    if (!success)
+        return problem(r, denied ? 403 : 422, denied ? "These teammates cannot start a direct conversation." :
+                       "Check the recipients and message.");
+    Json *out = json_object_new_object();
+    add_int(out, "id", id);
+    return reply(r, out, 200);
 }
 
 static bool retire_group_dms(Context *c, Id user)
@@ -237,7 +260,10 @@ bare_response *workspace_action(bare_request *r)
                               "ii", id, actor);
         }
     } else if (!strcmp(action, "dm")) {
-        success = open_dm(&c, &p, &id, &denied);
+        Id users[8] = {p.user};
+        size_t count = p.has_users ? p.users.count : 1;
+        for (size_t i = 0; p.has_users && i < count; ++i) users[i] = p.users.items[i];
+        success = open_dm(&c, users, count, true, &id, &denied);
     } else if (!strcmp(action, "section")) {
         const char *sort = request_string(r, p.sort), *builtin = request_string(r, p.section);
         Id unread = p.unread_first;

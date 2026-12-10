@@ -1769,6 +1769,8 @@ const panels = createPanels({
   workspacePath,
   path,
   loadTimeline,
+  nonce,
+  prepareTimeline,
   getState: () => state,
   setAccount,
   getChannel: selected,

@@ -2774,6 +2774,20 @@ button.mention:hover { text-decoration: underline; }
   border: 1px solid var(--line-strong); border-radius: 16px; background: var(--canvas);
   box-shadow: var(--shadow); padding: clamp(14px, 3vw, 26px);
 }
+.dm-layout { display: grid; gap: 18px; }
+.dm-layout > * { min-width: 0; }
+.dm-conversation { display: grid; gap: 10px; align-content: start; }
+.dm-conversation > p { margin: 0; }
+.dm-history { max-height: min(44dvh, 390px); min-height: 80px; overflow: auto; border: 1px solid var(--line); border-radius: var(--panel-radius); }
+.dm-history .date-rule { margin-block: 12px; }
+.dm-message-input textarea { display: block; width: 100%; resize: vertical; }
+.dm-picker .caption { margin: 8px 0 0; font-size: 12px; }
+@media (min-width: 1160px) {
+  .dm-layout.has-recipients { grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); }
+}
+@media (max-width: 1159px) {
+  .dm-layout.has-recipients .dm-picker [data-member-results] { max-height: 124px; }
+}
 .dm-intro { display: flex; gap: 14px; align-items: center; margin-bottom: 18px; }
 .dm-intro > span {
   display: grid; width: 46px; height: 46px; flex: none; place-items: center;
@@ -2792,8 +2806,7 @@ button.mention:hover { text-decoration: underline; }
 .dm-card .people-row[aria-pressed="true"] { background: var(--brand-soft); }
 .people-row > span:nth-child(2) { flex: 1; min-width: 0; }
 .people-row > .icon:last-child { color: var(--brand-ink); }
-.dm-footer { display: flex; gap: 12px; justify-content: space-between; align-items: center; margin-top: 14px; }
-.dm-footer > span { color: var(--muted); font-size: 12px; }
+.dm-footer { display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
 .dm-footer button { gap: 7px; }
 .membership-current h3 { margin: 0 0 8px; font-weight: 700; }
 .membership-current h3 span, .member-role { padding: 3px 8px; background: var(--soft-2); border-radius: 8px; font-size: 12px; color: var(--muted); }

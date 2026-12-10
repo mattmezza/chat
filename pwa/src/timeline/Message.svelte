@@ -2,7 +2,7 @@
   import Actions from './Actions.svelte';
   import Attachments from './Attachments.svelte';
 
-  let { message: m, page } = $props();
+  let { message: m, page, preview = false } = $props();
   const call = $derived(m.system_event === 'call_started');
   const conversion = $derived(m.system_event === 'dm_converted');
   const recording = $derived(m.system_event === 'call_recording');
@@ -27,7 +27,7 @@
 {/snippet}
 
 <article class="message" class:group={!call} class:system-message={system} class:call-history={call}
-    id={'message-' + m.id} data-message={m.id} data-author={m.name} data-message-deleted={m.deleted_at ? '' : undefined}
+    id={preview ? undefined : 'message-' + m.id} data-message={preview ? undefined : m.id} data-author={m.name} data-message-deleted={m.deleted_at ? '' : undefined}
     data-call-room={call ? m.call_room || '' : undefined} data-mine={system ? undefined : Number(m.user_id === page.me)}
     data-message-nonce={m.nonce || undefined} data-reaction-scope={'/w/' + page.workspace + '/c/' + page.channel}
     data-reaction-revision={m.reaction_revision}>
@@ -62,7 +62,7 @@
         {#if active}Started by {m.name}
         {:else}{duration(m.call_ended - m.call_created)} <span aria-hidden="true">·</span> {m.call_people} {m.call_people === 1 ? 'participant' : 'participants'}{/if}
       </div>
-      <div class="call-history-actions">
+      {#if !preview}<div class="call-history-actions">
         {#if m.replies || active}
           <button type="button" class="replies" data-do="open-call-thread" data-thread={m.id}><i class="icon i-chat" aria-hidden="true"></i>
             <span>{m.replies ? m.replies + (m.replies === 1 ? ' reply' : ' replies') : 'Call chat'}</span>
@@ -71,7 +71,7 @@
         {#if active && page.joined && page.calls}
           <button type="button" class="replies call-history-join" data-do="join-history-call" data-room={m.call_room}><i class="icon i-video" aria-hidden="true"></i><span>Join call</span></button>
         {/if}
-      </div>
+      </div>{/if}
     {:else}
       {#if m.quote_name}<blockquote><b>{m.quote_name}</b><span>{m.quote_body}</span></blockquote>{/if}
       <div class="message-body" data-source={m.body}>{#if recording}Saved by {m.name}{:else if conversion}New members can see the conversation’s history.{:else}{@html m.body_html}{/if}</div>
@@ -80,14 +80,18 @@
     {#if m.reactions?.length}
       <div class="reactions">
         {#each m.reactions as reaction}
-          <button type="button" class="reaction" class:mine={reaction.mine} data-action="reaction" aria-pressed={Boolean(reaction.mine)}
-            data-emoji={reaction.emoji} aria-disabled={page.joined ? undefined : true}><span>{reaction.emoji}</span><span class="reaction-count">{reaction.total}</span></button>
+          {#if preview}
+            <span class="reaction" class:mine={reaction.mine}><span>{reaction.emoji}</span><span class="reaction-count">{reaction.total}</span></span>
+          {:else}
+            <button type="button" class="reaction" class:mine={reaction.mine} data-action="reaction" aria-pressed={Boolean(reaction.mine)}
+              data-emoji={reaction.emoji} aria-disabled={page.joined ? undefined : true}><span>{reaction.emoji}</span><span class="reaction-count">{reaction.total}</span></button>
+          {/if}
         {/each}
       </div>
     {/if}
-    {#if !call && m.replies}
+    {#if !preview && !call && m.replies}
       <button class="replies" data-action="thread" type="button"><i class="icon i-chat" aria-hidden="true"></i><span>{m.replies} {m.replies === 1 ? 'reply' : 'replies'}</span></button>
     {/if}
   </div>
-  <Actions message={m} {page} {call} />
+  {#if !preview}<Actions message={m} {page} {call} />{/if}
 </article>

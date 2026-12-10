@@ -217,6 +217,7 @@ bare_response *message_write(bare_request *);
 bare_response *media_write(bare_request *);
 bare_response *media_read(bare_request *);
 bare_response *workspace_action(bare_request *);
+bare_response *direct_message(bare_request *);
 bare_response *channel_action(bare_request *);
 bare_response *member_list(bare_request *);
 bare_response *insights(bare_request *);

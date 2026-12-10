@@ -31,7 +31,7 @@ function slot() {
 
 export function createPanels(ui) {
   const {
-    $, api, confirmAction, discardJob, getChannel, getState, jumpToActivity, loadDetails, loadTimeline,
+    $, api, confirmAction, discardJob, getChannel, getState, jumpToActivity, loadDetails, loadTimeline, nonce, prepareTimeline,
     openDialog, pageProgress, path, queued, refresh, selectChannel, setAccount, setViewUrl,
     showPanel, switchWorkspace, toast, viewVersion, workspacePath,
   } = ui;
@@ -152,8 +152,22 @@ export function createPanels(ui) {
 
   function composeDM(options) {
     const base = workspacePath();
+    const route = base + "/direct-messages";
+    const findDM = async (users, signal) => {
+      const { id } = await api(route + "/lookup", { users }, { signal });
+      if (!id || signal.aborted) return null;
+      return read(base + "/c/" + id + "/timeline", { read: "0" }, signal);
+    };
+    const sendDM = async (users, body, key) => {
+      const version = viewVersion();
+      const { id } = await api(route + "/send", { users, body, nonce: key });
+      if (base !== workspacePath() || version !== viewVersion()) return;
+      await selectChannel(id, { push: false, force: true });
+      await refresh();
+    };
     return page("dms", Directory, signal => read(base + "/panels/dm", {}, signal), options,
-      data => ({ view: "dm", read, base, key: key(), role: data.role, openDM, toast }),
+      data => ({ view: "dm", read, base, key: key(), role: data.role, openDM, findDM, sendDM, nonce, prepareTimeline, toast,
+        sendOnEnter: getState().data.me.send_enter !== 0 }),
       () => panel.querySelector("input[type=search]")?.focus());
   }
 

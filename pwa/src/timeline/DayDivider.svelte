@@ -1,5 +1,5 @@
 <script>
-  let { day } = $props();
+  let { day, preview = false } = $props();
 
   function label(timestamp) {
     const now = new Date();
@@ -15,4 +15,7 @@
   }
 </script>
 
-<div class="date-rule"><button type="button" data-do="jump-date" title="Jump to date" data-day={day}>{label(day)}</button></div>
+<div class="date-rule">
+  {#if preview}<span>{label(day)}</span>
+  {:else}<button type="button" data-do="jump-date" title="Jump to date" data-day={day}>{label(day)}</button>{/if}
+</div>

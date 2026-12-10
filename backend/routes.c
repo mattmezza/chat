@@ -222,6 +222,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/c/{channel}/details/{action}", BARE_SESSION, channel_action),
     ROUTE(BARE_POST, "/w/{workspace}/settings/{action}", BARE_SESSION, workspace_action),
+    ROUTE(BARE_POST, "/w/{workspace}/direct-messages/{action}", BARE_SESSION, direct_message),
     FILE_UPLOAD("/w/{workspace}/icon", workspace_icon_upload),
     ROUTE(BARE_GET, "/w/{workspace}/icon", BARE_SESSION, workspace_icon_read),
     ROUTE(BARE_GET, "/w/{workspace}/members/{view}", BARE_SESSION, member_list),
