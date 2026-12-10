@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
@@ -15,6 +16,22 @@ const publicPaths = new Map([
   ['offline.html', '/offline'],
 ]);
 const integrity = (bytes) => 'sha256-' + createHash('sha256').update(bytes).digest('base64');
+
+function svelte(generate) {
+  return {
+    name: 'svelte',
+    setup(builder) {
+      builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
+        const result = compile(await readFile(path, 'utf8'), {
+          filename: path,
+          generate,
+          css: 'injected',
+        });
+        return { contents: result.js.code, resolveDir: dirname(path) };
+      });
+    },
+  };
+}
 
 const options = {
   entryPoints: {
@@ -36,24 +53,32 @@ const options = {
   target: 'es2022',
   external: ['/assets/chat/*'],
   minify: true,
-  plugins: [{
-    name: 'svelte',
-    setup(builder) {
-      builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
-        const result = compile(await readFile(path, 'utf8'), {
-          filename: path,
-          generate: 'client',
-          css: 'injected',
-        });
-        return { contents: result.js.code, resolveDir: dirname(path) };
-      });
-    },
-  }],
+  plugins: [svelte('client')],
 };
+
+async function renderOffline(temp) {
+  const entry = join(temp, 'offline-render.mjs');
+  await build({
+    stdin: {
+      contents: `import { render } from 'svelte/server';
+import Offline from './pwa/src/offline/Offline.svelte';
+export default render(Offline);`,
+      resolveDir: process.cwd(),
+    },
+    bundle: true,
+    outfile: entry,
+    format: 'esm',
+    platform: 'node',
+    plugins: [svelte('server')],
+  });
+  const { default: { head, body } } = await import(pathToFileURL(entry));
+  return `<!doctype html>\n<html lang="en">\n<head>${head}</head>\n<body class="offline-screen">${body}</body>\n</html>\n`;
+}
 
 const temp = await mkdtemp(join(dirname(output), '.pwa-'));
 try {
-  const { outputFiles } = await build({ ...options, outdir: temp });
+  const [{ outputFiles }, offline] = await Promise.all([build({ ...options, outdir: temp }), renderOffline(temp)]);
+  const generated = [...outputFiles, { path: join(temp, 'offline.html'), contents: offline }];
   const publicFiles = (await readdir(publicDirectory, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name !== 'sw.js')
     .map((entry) => join(publicDirectory, entry.name))
@@ -63,7 +88,7 @@ try {
     readFile(css),
     readFile(join(publicDirectory, 'sw.js'), 'utf8'),
   ]);
-  const assets = [...outputFiles, ...publicAssets];
+  const assets = [...generated, ...publicAssets];
   const integrityByUrl = Object.fromEntries(assets.map(({ path, contents }) => {
     const name = basename(path);
     return [publicPaths.get(name) || '/assets/chat/' + name, integrity(contents)];
@@ -73,7 +98,7 @@ try {
   const cacheVersion = createHash('sha256').update(manifest).update(worker).digest('hex').slice(0, 24);
   const workerPath = join(temp, 'sw.js');
   await Promise.all([
-    ...outputFiles.map(({ path, contents }) => writeFile(path, contents)),
+    ...generated.map(({ path, contents }) => writeFile(path, contents)),
     writeFile(workerPath, `const SHELL = "supersimplechat-shell-${cacheVersion}";\nconst ASSET_INTEGRITY = ${manifest};\n${worker}`),
   ]);
   const embedded = join(temp, 'chat.assets.c');
