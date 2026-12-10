@@ -90,6 +90,21 @@ static bool contains(bare_str body, const char *needle)
     return body.data && memmem(body.data, body.len, needle, strlen(needle)) != NULL;
 }
 
+/* A raw connection for fixtures that write around the app, like another process would. */
+static sqlite3 *chat_db(const app_state *app)
+{
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(app->database_path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK ||
+        sqlite3_exec(db, "PRAGMA foreign_keys=ON", NULL, NULL, NULL) != SQLITE_OK) {
+        sqlite3_close(db);
+        return NULL;
+    }
+    sqlite3_busy_timeout(db, 4500);
+    return db;
+}
+
+static void chat_close(sqlite3 *db) { sqlite3_close_v2(db); }
+
 /* A write runs a peer's own queries again only when that user's version moved, and publishes
  * the same frame /changes returns. A revoked session still closes the live channel. */
 static void live_scope(const app_state *state)

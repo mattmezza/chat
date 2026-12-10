@@ -11,21 +11,6 @@
 #include <string.h>
 #include <time.h>
 
-/* Remains only for live.c, which keeps one raw connection on its worker thread until it moves onto app->db. */
-sqlite3 *chat_db(const app_state *app)
-{
-    sqlite3 *db = NULL;
-    if (sqlite3_open_v2(app->database_path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK ||
-        sqlite3_exec(db, "PRAGMA foreign_keys=ON", NULL, NULL, NULL) != SQLITE_OK) {
-        sqlite3_close(db);
-        return NULL;
-    }
-    sqlite3_busy_timeout(db, 4500);
-    return db;
-}
-
-void chat_close(sqlite3 *db) { sqlite3_close_v2(db); }
-
 /* The request's transaction on app->db, shared by the guard and the handler, as a raw handle for the helpers below.
  * A write after a read moves to a write on the same connection, so an earlier handle stays valid. NULL when the
  * pool or write admission stays busy. Uncommitted work is rolled back by request_close, or at the end of dispatch

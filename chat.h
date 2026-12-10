@@ -45,8 +45,6 @@ const char *upload_image_type(bare_request *);
 bare_response *workspace_icon_upload(bare_request *);
 bare_response *workspace_icon_read(bare_request *);
 bool write_bytes(int, const char *, size_t);
-sqlite3 *chat_db(const app_state *);
-void chat_close(sqlite3 *);
 sqlite3 *request_db(bare_request *, bool write);
 bool request_commit(bare_request *);
 void request_close(bare_request *);
