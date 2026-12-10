@@ -1172,7 +1172,7 @@ static bare_response *dialog_data(Context *c, const char *view, Id target, Id ch
         add_int(out,"mail_ready",account_mail_ready(app));
     } else if (!strcmp(view,"integration")) {
         add(out,"channels",available_channels(c));
-    } else if (!strncmp(view,"group-",6)) {
+    } else if (!strcmp(view,"group-form") || !strcmp(view,"group-members") || !strcmp(view,"group-channels")) {
         Json *list=rows(c->db,"SELECT name FROM user_groups WHERE id=? AND workspace_id=?","ii",target,c->workspace);
         if ((!target && !strcmp(view,"group-form")) || view_count(list))
             add(out,"record",json_object_get(view_row(list,0)));
@@ -1214,8 +1214,9 @@ static bare_response *dialog_data(Context *c, const char *view, Id target, Id ch
         add(out,"record",record);
         if ((!strcmp(view,"edit-channel") && !manage) || (!strcmp(view,"convert-dm") && (!dm || guest || count<3)))
             status=403;
-    } else if ((!strcmp(view,"new-channel") && !guest) || (!strcmp(view,"new-workspace") && owner && !app->dedicated_workspace) ||
-               !strcmp(view,"new-bot")) {
+    } else if (!strcmp(view,"new-channel")) {
+        if (guest) status=403;
+    } else if ((!strcmp(view,"new-workspace") && owner && !app->dedicated_workspace) || !strcmp(view,"new-bot")) {
         /* These dialogs have no dynamic fields. */
     } else status=404;
     context_close(c);

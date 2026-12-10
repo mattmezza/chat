@@ -673,6 +673,7 @@ bare_response *contact_profile(bare_request *r)
         Json *out = json_object_get(person);
         Buffer bio = {0};
         profile_markup(&bio, str(person,"bio"), &c, prefer);
+        json_object_object_del(out, "bio");
         add_text(out, "bio_html", bio.data ? bio.data : "");
         clear(&bio);
         add_int(out, "self", self);
