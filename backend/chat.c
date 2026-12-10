@@ -319,11 +319,7 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             c->db,
             "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.auto_join,c.name slug,"
             "coalesce(c.last_activity,c.created) activity_at,"
-            "CASE WHEN c.group_dm "
-            "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT " CHAT_USER_NAME("u2","?6") " person FROM channel_members x "
-            "JOIN workspace_people u2 ON u2.id=x.user_id AND u2.workspace_id=c.workspace_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
-            "ORDER BY x.user_id LIMIT 8)), 'Group message') WHEN c.kind='dm' THEN "
-            "coalesce(" CHAT_SCOPED_NAME("u","up","?6") ",'Direct message') ELSE c.name END AS name,"
+            CHAT_CONVERSATION_NAME("c","cm.user_id","?6",CHAT_SCOPED_NAME("u","up","?6")) " AS name,"
             "CASE WHEN coalesce(up.display_name,u.display_name)<>'' AND coalesce(up.display_name,u.display_name)<>coalesce(up.name,u.name) "
             "THEN CASE WHEN ?6 THEN coalesce(up.name,u.name) ELSE '@'||coalesce(up.display_name,u.display_name) END ELSE '' END alternate_name,"
             "c.group_dm,"
@@ -349,8 +345,8 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?2 LIMIT 100)) ELSE 0 END unread,"
             "c.last_message_id latest,"
             "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL AND rr.ready=1) room "
-            "FROM (SELECT *,kind='dm' AND (name LIKE 'group-%' OR name LIKE 'slack-%' OR name LIKE 'retired-%') group_dm "
-            "FROM channels) c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?2 "
+            "FROM (SELECT *," CHAT_GROUP_DM("channels") " group_dm FROM channels) c "
+            "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?2 "
             "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?2 "
             "LEFT JOIN channel_members other ON c.kind='dm' AND other.channel_id=c.id AND "
             "other.user_id=(SELECT min(user_id) FROM channel_members WHERE channel_id=c.id AND user_id<>?2) "
@@ -1182,6 +1178,15 @@ bare_response *timeline(bare_request *r)
     sqlite3_finalize(channel);
     Buffer ids={0};
     Json *pages[]={older,newer};
+    bool auto_read=(!item(prefs,"mark_read") || flag(prefs,"mark_read")) && strcmp(query(r,"read"),"0");
+    Id thread_seen=0;
+    if (thread && auto_read && !before && !after && !day) {
+        if (!bound) thread_seen=latest_thread_reply(&c,thread);
+        else {
+            Json *focused=older && json_object_array_length(older) ? json_object_array_get_idx(older,0) : NULL;
+            if (val(focused,"id")==around && val(focused,"thread_id")==thread) thread_seen=around;
+        }
+    }
     buf(&ids,"[0");
     for (size_t side=0;side<2;side++)
         for (size_t i=0;pages[side] && i<json_object_array_length(pages[side]);i++)
@@ -1211,8 +1216,8 @@ bare_response *timeline(bare_request *r)
     json_object_put(newer);
     json_object_put(prefs);
     json_object_put(c.mentions);
-    if (!thread && latest && (!bound || first_unread) && !day && strcmp(query(r,"read"),"0") &&
-        !number(c.db,"SELECT 1 FROM user_preferences WHERE user_id=? AND workspace_id=? AND mark_read=0","ii",c.actor->id,c.workspace) &&
+    if (thread_seen) mark_thread_seen(&c,thread,thread_seen);
+    if (!thread && latest && (!bound || first_unread) && !day && auto_read &&
         number(c.db,"SELECT coalesce((SELECT last_id FROM channel_reads WHERE channel_id=? AND user_id=?),0)<?",
                "iii",c.channel,c.actor->id,latest) && context_write(&c)) {
         run_sql(c.db,"INSERT INTO channel_reads VALUES(?,?,?) ON CONFLICT(channel_id,user_id) DO UPDATE SET "

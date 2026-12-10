@@ -49,8 +49,8 @@
   });
 </script>
 
-<div class="wide-page" class:search-page={search} class:threads-page={view === "threads"} class:saved-page={view === "saved"}>
-  <div class="page-head"><h1 tabindex="-1">{{ search: "Search messages", saved: "Saved messages", threads: "Threads" }[view]}</h1></div>
+<div class="wide-page" class:search-page={search} class:saved-page={view === "saved"}>
+  <div class="page-head"><h1 tabindex="-1">{search ? "Search messages" : "Saved messages"}</h1></div>
   {#if search}
     <form class="search-page-form" onsubmit={(event) => { event.preventDefault(); void load(); }}>
       <label class="dialog-search"><Icon name="search"/><input type="search" aria-label="Search query" placeholder="Search this workspace…"
@@ -64,7 +64,7 @@
   {/if}
   <div id={search ? "search-result" : "result-feed"} class:data-box={view === "saved" && rows.length > 0} class:feature-list={view !== "saved"} class:saved-empty={view === "saved" && !rows.length} aria-live="polite" aria-busy={busy ? "true" : undefined}>
     {#each rows as row (row.id)}
-      <button type="button" class="result-row" data-result={row.id} data-chat={row.channel_id} data-thread={row.thread_id || 0} onclick={() => jump(row, view)}>
+      <button type="button" class="result-row" data-result={row.id} data-chat={row.channel_id} data-thread={row.thread_id || 0} onclick={() => jump(row)}>
         <Icon name="messages-square"/><span><b>{row.author}</b> <small>#{row.channel} · <time data-local-time={row.created}>{date(row.created)}</time></small>
           <span class="result-body">{row.body || "Attachment"}</span></span>
       </button>
@@ -73,8 +73,7 @@
         <div><span class="saved-empty-icon"><Icon name="bookmark"/></span><h2>No saved messages yet</h2>
           <p>Choose “Save message” from a message’s menu to keep it here.</p></div>
       {:else}
-        <p class="form-caption">{busy ? "Searching…" : view === "threads" ? "Threads you start or reply to appear here."
-          : q.trim() ? "No matching messages." : "Enter a word or phrase to search conversations you can access."}</p>
+        <p class="form-caption">{busy ? "Searching…" : q.trim() ? "No matching messages." : "Enter a word or phrase to search conversations you can access."}</p>
       {/if}
     {/each}
     {#if next}<button type="button" class="secondary" data-more={next} disabled={busy} onclick={() => load(next)}>{search ? "More results" : "Load more"}</button>{/if}

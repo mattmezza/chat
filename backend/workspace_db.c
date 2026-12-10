@@ -23,7 +23,7 @@ static bool snapshot_schema_supported(sqlite3 *db)
         "link_cards", "link_gc", "live_user_versions", "live_workspace_versions", "meeting_remote_closures", "members", "message_links",
         "message_search", "messages", "organizations", "participants", "pinned_messages", "push_subscriptions",
         "reactions", "rooms", "saved", "scheduled_messages", "section_channels", "sections", "sessions",
-        "sidebar_orders", "sign_in_limits", "signals", "signup_emails", "signup_links", "signup_rules", "slash_commands", "slash_responses", "thread_followers",
+        "sidebar_orders", "sign_in_limits", "signals", "signup_emails", "signup_links", "signup_rules", "slash_commands", "slash_responses", "thread_followers", "thread_reads",
         "user_groups", "user_preferences", "users", "workspace_placement", "workspace_profile_versions",
         "workspace_profiles", "workspaces", NULL,
     };
@@ -111,6 +111,7 @@ static bool scope_snapshot(sqlite3 *db, Id workspace)
         run_sql(db,"DELETE FROM activity WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
         prune_digest_jobs(db) &&
         run_sql(db,"DELETE FROM saved WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
+        run_sql(db,"DELETE FROM thread_reads WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
         run_sql(db,"DELETE FROM user_preferences WHERE user_id NOT IN (SELECT id FROM active_accounts)","") &&
         run_sql(db,"DELETE FROM live_user_versions","") &&
         run_sql(db,"UPDATE invitations SET mail_status='failed' WHERE mail_status='queued'","") &&

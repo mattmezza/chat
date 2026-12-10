@@ -75,7 +75,7 @@
 </script>
 
 <div class="wide-page activity-page">
-  <header class="panel-heading activity-heading"><div><h1 tabindex="-1">Activity</h1><p>Mentions, direct messages, and conversations you follow.</p></div>
+  <header class="page-head activity-heading"><h1 tabindex="-1">Activity</h1>
     <div class="activity-actions">
       <button type="button" class="secondary" data-activity-snooze data-snoozed={snoozed ? "" : undefined} onclick={() => snooze(snoozed)}>
         <Icon name={snoozed ? "bell" : "clock"}/><span>{snoozed ? "Resume notifications" : "Snooze notifications"}</span>
@@ -83,23 +83,26 @@
       <button type="button" class="secondary" data-activity-read="0" disabled={busy} onclick={markAll}><Icon name="check"/><span>Mark all as read</span></button>
     </div>
   </header>
-  {#if snoozed}<div class="activity-snoozed"><Icon name="clock"/><span>Push and email are snoozed until <time data-local-time={data.snoozed_until} data-clock>{date(data.snoozed_until, true)}</time>.</span></div>{/if}
-  <div class="feature-filter">
-    <button type="button" class="secondary" aria-pressed={!unread} data-activity-filter="0" onclick={() => toggle(false)}>All activity</button>
-    <button type="button" class="secondary" aria-pressed={unread} data-activity-filter="1" onclick={() => toggle(true)}>Unread</button>
-  </div>
-  <div class="feature-list" data-activity-feed={data.latest + ':' + data.unread_count} data-unread-only={+unread} bind:this={feed}>
-    {#each (data.extended ? data.rows.slice(0, data.next ? -1 : undefined) : data.rows.slice(0, 40)) as row (row.id)}
-      <article class="activity-row" class:unread={!row.read_at}>
-        <a href={conversation(row.workspace_key, row.kind, row.channel_id, row.slug) + '?m=' + row.message_id + '&t=' + (row.thread_id || 0)}
-          data-activity-id={row.id} data-workspace={row.workspace_id} data-chat={row.channel_id} data-result={row.message_id} data-thread={row.thread_id || 0}
-          onclick={(event) => open(event, row)}>
-          <Avatar person={{ ...row, name: row.author }}/><div class="activity-event"><span><strong>{row.author}</strong> {reasons[row.reason] || reasons[0]}</span>
-            <small>{row.workspace} · {row.conversation}</small><p>{row.preview}</p></div><time data-local-time={row.created} data-clock>{date(row.created, true)}</time>
-        </a>
-      </article>
-    {:else}<p class="feature-empty">{unread ? "You’re all caught up." : "New activity will appear here."}</p>
-    {/each}
-    {#if moreCursor}<button type="button" class="secondary" data-activity-more={moreCursor} disabled={loadBusy} onclick={more}>Load more</button>{/if}
+  <div class="directory-card">
+    {#if snoozed}<div class="activity-snoozed"><Icon name="clock"/><span>Push and email are snoozed until <time data-local-time={data.snoozed_until} data-clock>{date(data.snoozed_until, true)}</time>.</span></div>{/if}
+    <div class="feature-filter">
+      <button type="button" class="secondary" aria-pressed={!unread} data-activity-filter="0" onclick={() => toggle(false)}>All activity</button>
+      <button type="button" class="secondary" aria-pressed={unread} data-activity-filter="1" onclick={() => toggle(true)}>Unread</button>
+    </div>
+    <div class="feature-list" data-activity-feed={data.latest + ':' + data.unread_count} data-unread-only={+unread} bind:this={feed}>
+      {#each (data.extended ? data.rows.slice(0, data.next ? -1 : undefined) : data.rows.slice(0, 40)) as row (row.id)}
+        <article class="activity-row" class:unread={!row.read_at}>
+          <a href={conversation(row.workspace_key, row.kind, row.channel_id, row.slug) + '?m=' + row.message_id + '&t=' + (row.thread_id || 0)}
+            data-activity-id={row.id} data-workspace={row.workspace_id} data-chat={row.channel_id} data-result={row.message_id} data-thread={row.thread_id || 0}
+            onclick={(event) => open(event, row)}>
+            <Avatar person={{ ...row, name: row.author }}/><div class="activity-event"><span><strong>{row.author}</strong> {reasons[row.reason] || reasons[0]}</span>
+              <small>{row.workspace} · {row.conversation}</small><p>{row.preview}</p></div><time data-local-time={row.created} data-clock>{date(row.created, true)}</time>
+          </a>
+        </article>
+      {:else}<p class="feature-empty">{unread ? "You’re all caught up." : "New activity will appear here."}</p>
+      {/each}
+    </div>
+    {#if moreCursor}<nav class="directory-pagination" aria-label="Activity pages"><button type="button" class="secondary"
+      data-activity-more={moreCursor} disabled={loadBusy} onclick={more}>Load more</button></nav>{/if}
   </div>
 </div>

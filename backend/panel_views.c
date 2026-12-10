@@ -370,7 +370,6 @@ static void results(Buffer *b, Json *data, const char *view, Id cursor, bool has
     size_t count = view_count(rows);
     if (!count && !cursor)
         caption(b, !strcmp(view, "saved") ? "Save a message with the bookmark button to find it here." :
-                !strcmp(view, "threads") ? "Threads you start or reply to appear here." :
                 has_query ? "No matching messages." : "Enter a word or phrase to search conversations you can access.");
     for (size_t i = 0; i < count; i++) {
         Json *r = view_row(rows, i);
@@ -385,6 +384,53 @@ static void results(Buffer *b, Json *data, const char *view, Id cursor, bool has
     }
     if (count == 40)
         more(b, val(view_row(rows, count - 1), "id"), !strcmp(view, "search") ? "More results" : "Load more");
+}
+
+static void threads_page(Buffer *b, const Context *c, Json *data, bool paginated)
+{
+    const char *filter=query(c->req,"filter");
+    const char *const values[]={"","unread","read"};
+    const char *const labels[]={"All threads","Unread","Read"};
+    Id previous=val(data,"previous"), next=val(data,"next"), through=val(data,"through");
+    Json *list=item(data,"messages");
+    if (strcmp(filter,"unread") && strcmp(filter,"read")) filter="";
+    bare_html_format(b,"<section class=\"wide-page threads-page\">");
+    view_page(b,"Threads",NULL);
+    bare_html_format(b,"<div class=\"directory-card\"><div class=\"feature-filter\" role=\"group\" "
+        "aria-label=\"Thread read status\">");
+    for (size_t i=0;i<sizeof(values)/sizeof(*values);i++)
+        bare_html_format(b,"<a class=\"secondary\" href=\"/app/%s/threads?filter=%s\" aria-current=\"%s\">%s</a>",
+            c->workspace_key,values[i],!strcmp(filter,values[i]) ? "true" : "false",labels[i]);
+    bare_html_format(b,"</div><div id=\"result-feed\" class=\"feature-list\">");
+    for (size_t i=0;i<view_count(list);i++) {
+        Json *row=view_row(list,i);
+        bool unread=flag(row,"unread"), dm=!strcmp(str(row,"kind"),"dm");
+        Id root=val(row,"id"), channel=val(row,"channel_id"), replies=val(row,"replies");
+        bare_html_format(b,"<article class=\"thread-row%s\"><a class=\"result-row\" href=\"",unread?" unread":"");
+        view_conversation_url(b,c->workspace_key,str(row,"kind"),channel,str(row,"slug"));
+        bare_html_format(b,"?m=%lld&amp;t=%lld\" data-result=\"%lld\" data-chat=\"%lld\" data-thread=\"%lld\">"
+            "<span class=\"directory-channel-icon\">",val(row,"latest_reply"),root,root,channel,root);
+        view_icon(b,"messages-square");
+        bare_html_format(b,"</span><span><b>%s</b> <small>%s%s · ",str(row,"author"),dm?"":"#",str(row,"channel"));
+        local_time(b,val(row,"last_reply_at"),true);
+        bare_html_format(b," · %lld %s",replies,replies==1?"reply":"replies");
+        if (unread) bare_html_format(b," · <strong class=\"thread-unread-label\">Unread</strong>");
+        const char *body=str(row,"body");
+        bare_html_format(b,"</small><span class=\"result-body\">%s</span></span></a></article>",*body?body:"Attachment");
+    }
+    if (!view_count(list)) bare_html_format(b,"<p class=\"feature-empty\">%s</p>",!strcmp(filter,"unread") ? "No unread threads." :
+        !strcmp(filter,"read") ? "No read threads." : "Threads appear here after someone replies.");
+    bare_html_format(b,"</div>");
+    if (previous || next || (paginated && !view_count(list))) {
+        bare_html_format(b,"<nav class=\"directory-pagination\" aria-label=\"Threads pages\">");
+        if (previous) bare_html_format(b,"<a class=\"secondary\" href=\"/app/%s/threads?filter=%s&amp;after=%lld&amp;through=%lld\">Previous page</a>",
+            c->workspace_key,filter,previous,through);
+        if (next) bare_html_format(b,"<a class=\"secondary\" href=\"/app/%s/threads?filter=%s&amp;before=%lld&amp;through=%lld\">Next page</a>",
+            c->workspace_key,filter,next,through);
+        if (!view_count(list)) bare_html_format(b,"<a class=\"secondary\" href=\"/app/%s/threads?filter=%s\">First page</a>",c->workspace_key,filter);
+        bare_html_format(b,"</nav>");
+    }
+    bare_html_format(b,"</div></section>");
 }
 
 static void audit_page(Buffer *b, Json *data, Id cursor)
@@ -737,17 +783,15 @@ bare_response *view_insights(Context *c, Json *data, const char *view, Id days)
     bare_request *r = c->req;
     Buffer b = {0};
     Id cursor = integer(query(r, "before"));
-    bool results_view = !strcmp(view, "search") || !strcmp(view, "saved") || !strcmp(view, "threads");
-    if (results_view) {
-        bool page = !cursor && strcmp(view, "search");
-        bool threads = !strcmp(view,"threads");
+    if (!strcmp(view,"threads")) threads_page(&b,c,data,cursor || integer(query(r,"after")));
+    else if (!strcmp(view,"search") || !strcmp(view,"saved")) {
+        bool page = !cursor && !strcmp(view,"saved");
         if (page) {
-            if (threads) bare_html_format(&b,"<div class=\"wide-page threads-page\">");
-            view_page(&b, threads ? "Threads" : "Saved messages", NULL);
-            bare_html_format(&b, "<div class=\"%s\" id=\"result-feed\">",threads ? "feature-list" : "data-box");
+            view_page(&b, "Saved messages", NULL);
+            bare_html_format(&b, "<div class=\"data-box\" id=\"result-feed\">");
         }
         results(&b, data, view, cursor, *query(r, "q") != '\0');
-        if (page) bare_html_format(&b, threads ? "</div></div>" : "</div>");
+        if (page) bare_html_format(&b, "</div>");
     } else if (!strcmp(view, "audit")) audit_page(&b, data, cursor);
     else if (!strcmp(view, "settings")) settings_page(&b, c, data, query(r, "tab"));
     else analytics_page(&b, c, data, view, days);

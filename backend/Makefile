@@ -28,7 +28,7 @@ BARE_LIB_DIR ?= $(BUILD)/libbare
 BARE_LIB = $(BARE_LIB_DIR)/libbare.a
 # Message formatting uses Bare’s HTML builder even in a build without the PWA.
 LIB_PROFILE = native
-OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o onboarding.o seed.o chat.o workspace.o workspace_db.o members.o storage.o conference.o integrations.o archive.o jobs.o profile.o timezone.o search.o activity.o bots.o push.o delivery.o links.o resources.o slack.o live.o)
+OBJECTS = $(BUILD)/routes.o $(BUILD)/support.o $(BUILD)/contracts.gen.o $(addprefix $(BUILD)/,db.o auth.o onboarding.o seed.o chat.o workspace.o workspace_db.o members.o storage.o conference.o integrations.o archive.o jobs.o profile.o timezone.o search.o threads.o activity.o bots.o push.o delivery.o links.o resources.o slack.o live.o)
 override CPPFLAGS += -DCHAT_VERSION='"$(VERSION)"' -DAPP_STARTER='"$(STARTER)"'
 ifeq ($(DATABASE),1)
 override CPPFLAGS += -DAPP_DATABASE

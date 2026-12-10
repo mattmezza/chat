@@ -113,15 +113,30 @@ const char *person_alternate(Json *, bool);
 #define CHAT_SCOPED_NAME(user, profile, preference) \
     "coalesce(CASE WHEN " preference " THEN nullif(coalesce(" profile ".display_name," user ".display_name),'') END," \
     profile ".name," user ".name)"
+#define CHAT_GROUP_DM(channel) \
+    channel ".kind='dm' AND (" channel ".name LIKE 'group-%' OR " channel ".name LIKE 'slack-%' OR " channel ".name LIKE 'retired-%')"
+#define CHAT_CONVERSATION_NAME(channel, actor, preference, peer_name) \
+    "CASE WHEN " CHAT_GROUP_DM(channel) " THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT " \
+    CHAT_USER_NAME("u2",preference) " person FROM channel_members x JOIN workspace_people u2 ON u2.id=x.user_id " \
+    "AND u2.workspace_id=" channel ".workspace_id WHERE x.channel_id=" channel ".id AND x.user_id<>" actor \
+    " ORDER BY x.user_id LIMIT 8)), 'Group message') WHEN " channel ".kind='dm' THEN " \
+    "coalesce(" peer_name ",'Direct message') ELSE " channel ".name END"
 void workspace_url_key(sqlite3 *, Id, char [11]);
 bool channel_access(sqlite3 *, Id, Id, Id *, const char **);
 bool channel_joined(sqlite3 *, Id, Id);
 bool channel_manage(const Context *);
+#define CHAT_CHANNEL_READER(channel, membership, role) \
+    "(" membership ".user_id IS NOT NULL OR (" channel ".kind='public' AND " role "<>'guest') OR " \
+    "(" channel ".kind='private' AND " channel ".members_only=0 AND " role " IN ('owner','admin')))"
 #define CHAT_POSTING_ALLOWED(channel, membership, role) \
     "(" channel ".posting='everyone' OR " role " IN ('owner','admin') OR " membership ".manager=1 OR (" \
     channel ".posting='selected' AND " membership ".may_post=1))"
 bool channel_post_allowed(sqlite3 *, Id channel, Id user);
 bool thread_locked(sqlite3 *, Id channel, Id thread);
+void workspace_threads(const Context *, Json *, Id before, Id after, Id through, const char *filter);
+Id latest_thread_reply(const Context *, Id thread);
+void mark_thread_seen(Context *, Id thread, Id through);
+bare_response *thread_read(bare_request *);
 bool admin(const Context *);
 void audit(sqlite3 *, Id, Id, const char *, const char *);
 void retention(const app_state *, Id);

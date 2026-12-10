@@ -59,6 +59,94 @@ class Client:
     def settings(self, ws, action, data, **kwargs):
         return self.call(f"/w/{ws}/settings/{action}", data, **kwargs)
 
+def thread_directory(owner, member, guest, outsider, ws, general, dm, other, database):
+    endpoint=f"/w/{ws}"
+    feed=endpoint+"/insights/threads"
+    actor=owner.call("/state")["me"]["id"]
+    member_id=member.call("/state")["me"]["id"]
+
+    def pair(channel, title, client=owner):
+        route=endpoint+f"/c/{channel}/messages/send"
+        root=client.call(route,{"body":title})["id"]
+        reply=client.call(route,{"body":"First reply","thread":root})["id"]
+        return root,reply
+
+    def ids(client, query=""):
+        return {row["id"] for row in client.call(feed+query)["messages"]}
+
+    public=owner.settings(ws,"channel",{"name":"thread-directory"})["id"]
+    restricted=owner.settings(ws,"channel",{"name":"thread-directory-private"})["id"]
+    restricted_path=endpoint+f"/c/{restricted}"
+    owner.call(restricted_path+"/details/make-private",{})
+    owner.call(restricted_path+"/details/add",{"user":member_id})
+    owner.call(restricted_path+"/details/leave",{})
+    chat=endpoint+f"/c/{public}"
+    root,first=pair(public,"Public thread")
+    sibling,_=pair(public,"Separate thread")
+    secret,secret_reply=pair(restricted,"Member-only thread",member)
+    direct,_=pair(dm,"Direct thread")
+    outsider.call(feed,code=401)
+    member.call(other+"/insights/threads",code=403)
+    assert {root,sibling,direct} <= ids(member,"?filter=unread")
+    dm_name=member.call(endpoint+f"/state?conversation={dm}")[0]["name"]
+    assert next(row for row in member.call(feed)["messages"] if row["id"]==direct)["channel"]==dm_name
+    assert secret in ids(member,"?filter=read") and secret not in ids(owner)
+    assert not {root,sibling,direct,secret} & ids(guest)
+    owner.call(endpoint+f"/c/{restricted}/thread-read",{"thread":secret,"through":secret_reply},code=404)
+    member.call(chat+"/thread-read",{"thread":root,"through":secret_reply},code=404)
+    assert b'class="thread-row unread"' in member.call(feed+"?filter=unread&fragment=1")
+
+    member.call(chat+"/timeline")
+    member.call(chat+f"/timeline?thread={root}&read=0")
+    assert root in ids(member,"?filter=unread")
+    member.call(chat+f"/timeline?thread={root}")
+    assert root in ids(member,"?filter=read") and sibling in ids(member,"?filter=unread")
+    second=owner.call(chat+"/messages/send",{"body":"A later reply","thread":root})["id"]
+    assert member.call(feed)["messages"][0]["id"]==root
+    member.call(chat+"/thread-read",{"thread":root,"through":first})
+    assert root in ids(member,"?filter=unread")
+    member.call(endpoint+"/account/reading",{"mark_read":False})
+    member.call(chat+f"/timeline?thread={root}")
+    assert root in ids(member,"?filter=unread")
+    member.call(chat+"/thread-read",{"thread":root,"through":second})
+    assert root in ids(member,"?filter=read")
+    member.call(endpoint+"/account/reading",{"mark_read":True})
+    owner.call(chat+"/messages/delete",{"id":second})
+    owner.call(chat+"/messages/delete",{"id":first})
+    assert root not in ids(member)
+
+    legacy,legacy_reply=pair(public,"Legacy thread")
+    with sqlite3.connect(database) as conn:
+        conn.execute("UPDATE workspaces SET thread_read_cutoff=? WHERE id=?",(legacy_reply,ws))
+    assert legacy in ids(member,"?filter=read")
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO activity(user_id,message_id,reason) VALUES(?,?,2)",(member_id,legacy_reply))
+    assert legacy in ids(member,"?filter=unread")
+    member.call(chat+f"/timeline?thread={legacy}")
+    assert legacy in ids(member,"?filter=read")
+
+    created=[]
+    replies=[]
+    with sqlite3.connect(database) as conn:
+        for i in range(81):
+            root=conn.execute("INSERT INTO messages(channel_id,user_id,body) VALUES(?,?,?)",
+                              (general,actor,f"Thread page {i}")).lastrowid
+            replies.append(conn.execute("INSERT INTO messages(channel_id,user_id,body,thread_id) VALUES(?,?,?,?)",
+                                       (general,actor,"Page reply",root)).lastrowid)
+            created.append(root)
+    first_page=member.call(feed+"?filter=unread")
+    assert [row["id"] for row in first_page["messages"]]==created[:40:-1]
+    assert first_page["next"]==replies[41] and first_page["through"]==replies[-1]
+    owner.call(endpoint+f"/c/{general}/messages/send",{"body":"Newest reply on the oldest thread","thread":created[0]})
+    assert member.call(feed+"?filter=unread")["messages"][0]["id"]==created[0]
+    page=feed+f'?filter=unread&through={first_page["through"]}'
+    following=member.call(page+f'&before={first_page["next"]}')
+    assert [row["id"] for row in following["messages"]]==created[40:0:-1]
+    final_page=member.call(page+f'&before={following["next"]}')
+    assert final_page["messages"][0]["id"]==created[0] and not final_page["next"]
+    assert member.call(page+f'&after={final_page["previous"]}')==following
+    assert member.call(page+f'&after={following["previous"]}')==first_page
+
 def cached_image(client, route, image):
     with client.http.open(client.base + route, timeout=15) as response:
         assert response.headers["Cache-Control"] == "private, no-cache"
@@ -947,6 +1035,7 @@ def run(base, database):
     owner_login={"email":"owner@example.test","password":"chat-test-pwd"}
     Client(base).call("/authenticate/login",owner_login,headers={"X-Forwarded-For":"203.0.113.9"},code=429)
     Client(base).call("/authenticate/login",owner_login,headers={"X-Forwarded-For":"198.51.100.4"})
+    thread_directory(owner,member,guest,outsider,ws,general,dm,other,database)
     with sqlite3.connect(database) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()==("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]

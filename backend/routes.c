@@ -212,6 +212,7 @@ static const bare_route routes[] = {
     ROUTE(BARE_GET, "/w/{workspace}/changes", BARE_SESSION, workspace_changes),
     ROUTE(BARE_GET, "/w/{workspace}/live", BARE_SESSION, live_connect),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/timeline", BARE_SESSION, timeline),
+    SESSION_API("/w/{workspace}/c/{channel}/thread-read", thread_read_input, ok_output, thread_read),
     ROUTE(BARE_GET, "/w/{workspace}/c/{channel}/reactions", BARE_SESSION, reaction_people),
     SESSION_API("/w/{workspace}/c/{channel}/command", command_input, command_output, slash_command),
     {.method = BARE_POST,

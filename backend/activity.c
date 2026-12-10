@@ -9,9 +9,6 @@
 #include <string.h>
 #include <time.h>
 
-#define CHANNEL_READER(scope) "(cm.user_id IS NOT NULL OR (" scope ".kind='public' AND " \
-    "m.role<>'guest') OR (" scope ".kind='private' AND " scope ".members_only=0 AND m.role IN('owner','admin')))"
-
 static bool mention_population(sqlite3 *db, Id channel, Id actor, Id message, Id reason,
                                const char *filter, Id target)
 {
@@ -19,7 +16,7 @@ static bool mention_population(sqlite3 *db, Id channel, Id actor, Id message, Id
     buf(&statement, "INSERT INTO activity(user_id,message_id,reason) SELECT m.user_id,?1,?2 FROM channels c "
         "JOIN members m ON m.workspace_id=c.workspace_id LEFT JOIN channel_members cm "
         "ON cm.channel_id=c.id AND cm.user_id=m.user_id WHERE c.id=?3 AND m.user_id<>?4 AND "
-        CHANNEL_READER("c") " AND (%s) "
+        CHAT_CHANNEL_READER("c","cm","m.role") " AND (%s) "
         "ON CONFLICT(user_id,message_id) DO UPDATE SET reason=max(activity.reason,excluded.reason)", filter);
     bool saved = !statement.failed && run_sql(db, statement.data, target ? "iiiii" : "iiii",
         message,reason,channel,actor,target);
@@ -332,7 +329,7 @@ static const char *const activity_join =
     "JOIN users recipient_user ON recipient_user.id=a.user_id "
     "LEFT JOIN workspace_profiles recipient ON recipient.workspace_id=c.workspace_id AND recipient.user_id=a.user_id "
     "LEFT JOIN user_preferences p ON p.workspace_id=c.workspace_id AND p.user_id=a.user_id "
-    "WHERE a.user_id=?1 AND " CHANNEL_READER("c");
+    "WHERE a.user_id=?1 AND " CHAT_CHANNEL_READER("c","cm","m.role");
 
 static Json *read_activity(sqlite3 *db, Id user, Id workspace, Id before, Id after, bool unread, Id limit, Id push_at)
 {
@@ -454,11 +451,12 @@ bare_response *activity_feed(bare_request *r)
     if (!cursor) {
         Id until=val(me,"snoozed_until");
         bool snoozed=until>(Id)time(NULL);
-        bare_html_format(&b,"<div class=\"wide-page activity-page\"><header class=\"panel-heading activity-heading\"><div><h1 tabindex=\"-1\">Activity</h1>"
-            "<p>Mentions, direct messages, and conversations you follow.</p></div><div class=\"activity-actions\">"
+        bare_html_format(&b,"<div class=\"wide-page activity-page\"><header class=\"page-head activity-heading\"><h1 tabindex=\"-1\">Activity</h1>"
+            "<div class=\"activity-actions\">"
             "<button type=\"button\" class=\"secondary\" data-activity-snooze%s>"
             "<i class=\"icon i-%s\" aria-hidden=\"true\"></i><span>%s</span></button>"
-            "<button class=\"secondary\" data-activity-read=\"0\"><i class=\"icon i-check\" aria-hidden=\"true\"></i><span>Mark all as read</span></button></div></header>",
+            "<button class=\"secondary\" data-activity-read=\"0\"><i class=\"icon i-check\" aria-hidden=\"true\"></i><span>Mark all as read</span></button></div></header>"
+            "<div class=\"directory-card\">",
             snoozed?" data-snoozed":"",snoozed?"bell":"clock",snoozed?"Resume notifications":"Snooze notifications");
         if (snoozed) bare_html_format(&b,"<div class=\"activity-snoozed\"><i class=\"icon i-clock\" aria-hidden=\"true\"></i>"
             "<span>Push and email are snoozed until <time data-local-time=\"%lld\" data-clock></time>.</span></div>",until);
@@ -496,7 +494,7 @@ bare_response *activity_feed(bare_request *r)
         val(json_object_array_get_idx(list,39),"id"));
     if (!count && !cursor) bare_html_format(&b,"<p class=\"feature-empty\">%s</p>",
         unread?"You’re all caught up.":"New activity will appear here.");
-    if (!cursor) bare_html_format(&b,"</div></div>");
+    if (!cursor) bare_html_format(&b,"</div></div></div>");
     json_object_put(me);
     json_object_put(list);
     return html(r,&b,200);

@@ -377,8 +377,7 @@ bool channel_access(sqlite3 *db, Id channel, Id user, Id *workspace, const char 
         sql(db,
             "SELECT c.workspace_id,m.role FROM channels c JOIN members m ON m.workspace_id=c.workspace_id "
             "AND m.user_id=? LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id "
-            "WHERE c.id=? AND (cm.user_id IS NOT NULL OR (c.kind='public' AND m.role<>'guest') OR "
-            "(c.kind='private' AND c.members_only=0 AND m.role IN ('owner','admin')))",
+            "WHERE c.id=? AND " CHAT_CHANNEL_READER("c","cm","m.role"),
             "ii", user, channel);
     bool allowed = stmt && sqlite3_step(stmt) == SQLITE_ROW;
     if (allowed) {

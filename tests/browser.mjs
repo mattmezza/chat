@@ -1245,16 +1245,59 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.locator('#activity-button').click();
     const activityBounds=await owner.locator('.activity-page').boundingBox();
     assert.equal(activityBounds.width,1050);
-    for (const [label,selector] of [['Threads','.threads-page'],['Channels','.channels-directory'],['People','.people-directory']]) {
+    for (const [label,selector] of [['Threads','.threads-page'],['Files','.files-page'],['Channels','.channels-directory'],['People','.people-directory']]) {
         await owner.locator('.side-primary').getByRole('button',{name:label,exact:true}).click();
         const bounds=await owner.locator(selector).boundingBox();
         assert.deepEqual([bounds.x,bounds.width],[activityBounds.x,activityBounds.width]);
+        assert.ok(await owner.locator(`${selector} .directory-card`).isVisible());
         if (label==='Threads') {
-            const last=owner.locator('#result-feed .result-row').last();
+            const last=owner.locator('#result-feed .thread-row').last();
             assert.equal(await last.evaluate(row=>getComputedStyle(row).borderBottomWidth),'0px');
         }
     }
     await owner.setViewportSize(viewport);
+    const threadDirectory=(await json(owner,endpoint+'/channel',{name:'browser-threads'})).id;
+    const threadSend=`/w/${ws}/c/${threadDirectory}/messages/send`;
+    const threadRoot=(await json(owner,threadSend,{body:'Workspace thread to read'})).id;
+    await json(owner,threadSend,{body:'Opening the latest reply',thread:threadRoot});
+    const manualRoot=(await json(owner,threadSend,{body:'Workspace thread to mark manually'})).id;
+    await json(owner,threadSend,{body:'Separate unread reply',thread:manualRoot});
+    await member.locator('.side-primary').getByRole('button',{name:'Threads',exact:true}).click();
+    const threads=member.locator('.threads-page');
+    await threads.getByRole('button',{name:'Unread',exact:true}).click();
+    await member.waitForURL(url=>url.searchParams.get('filter')==='unread');
+    const linked=threads.locator(`[data-thread="${threadRoot}"]`);
+    const manual=threads.locator('.thread-row').filter({hasText:'Workspace thread to mark manually'});
+    await manual.getByRole('button',{name:'Mark thread as read'}).click();
+    await manual.waitFor({state:'detached',...timeout});
+    await linked.locator('.thread-unread-label').waitFor(timeout);
+    await linked.click();
+    await member.locator('#thread-timeline').getByText('Opening the latest reply').waitFor(timeout);
+    await member.goBack();
+    await threads.getByRole('button',{name:'Read',exact:true}).click();
+    await member.waitForURL(url=>url.searchParams.get('filter')==='read');
+    await linked.waitFor(timeout);
+    await manual.waitFor(timeout);
+    assert.equal(await linked.locator('.thread-unread-label').count(),0);
+    execFileSync('python3',['-c',`
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    channel, author = map(int, sys.argv[2:])
+    for i in range(81):
+        root = db.execute('INSERT INTO messages(channel_id,user_id,body) VALUES(?,?,?)',
+                          (channel, author, f'Browser thread page {i}')).lastrowid
+        db.execute('INSERT INTO messages(channel_id,user_id,body,thread_id) VALUES(?,?,?,?)',
+                   (channel, author, 'Reply for pagination', root))
+`,env.BARE_DB,String(threadDirectory),String(root.me.id)]);
+    await threads.getByRole('button',{name:'Unread',exact:true}).click();
+    await threads.getByText('Browser thread page 80',{exact:true}).waitFor(timeout);
+    await threads.getByRole('button',{name:'Next page'}).click();
+    await threads.getByText('Browser thread page 40',{exact:true}).waitFor(timeout);
+    await threads.getByRole('button',{name:'Next page'}).click();
+    await threads.getByText('Browser thread page 0',{exact:true}).waitFor(timeout);
+    await threads.getByRole('button',{name:'Previous page'}).click();
+    await threads.getByText('Browser thread page 40',{exact:true}).waitFor(timeout);
+    assert.equal(new URL(member.url()).searchParams.get('filter'),'unread');
     assert.equal(await third.evaluate(async workspace=>{
         const canvas=document.createElement('canvas');
         canvas.width=60;

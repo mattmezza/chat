@@ -2580,7 +2580,11 @@ async function openLocation(params) {
     q: params.get("q") || "", filter: params.get("filter") || "", before: +params.get("before") || 0,
   }, options);
   else if (view === "profile") await panels.profile(params.get("profile") || +params.get("user"), options);
-  else if (view === "saved" || view === "threads") await panels.resultPage(view, options);
+  else if (view === "saved") await panels.resultPage(view, options);
+  else if (view === "threads") await panels.threads({
+    filter: params.get("filter") || "", before: +params.get("before") || 0,
+    after: +params.get("after") || 0, through: +params.get("through") || 0,
+  }, options);
   else if (view === "settings") await panels.settings(params.get("tab") || "general", {
     ...options, filters: { q: params.get("q") || "", after: +params.get("after") || 0 },
   });

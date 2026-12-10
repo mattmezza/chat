@@ -149,8 +149,8 @@ export function createPanels(ui) {
     return remoteDialog(signal => read(profilePath(user), {}, signal), Profile, data => ({ person: data }));
   }
 
-  const jump = safely((row, view) => selectChannel(row.channel_id, {
-    jump: row.id, thread: row.thread_id || (view === "threads" ? row.id : 0),
+  const jump = safely((row) => selectChannel(row.channel_id, {
+    jump: row.id, thread: row.thread_id || 0,
   }));
 
   function search(initial = "", options) {
@@ -163,6 +163,18 @@ export function createPanels(ui) {
   function resultPage(view, options) {
     const base = workspacePath();
     return page(view, import("./ResultPage.svelte"), signal => read(base + "/insights/" + view, {}, signal), options, { view, read, base, jump, toast });
+  }
+
+  function threads(filters = { filter: "" }, options) {
+    const base = workspacePath();
+    const version = viewVersion() + 1;
+    return page("threads", import("./Threads.svelte"), signal => read(base + "/insights/threads", filters, signal),
+      { ...options, params: filters }, {
+        filters, key: key(), toast,
+        load: (next, navigation) => { if (viewVersion() === version) return threads(next, navigation); },
+        jump: safely(row => selectChannel(row.channel_id, { jump: row.latest_reply, thread: row.id })),
+        mark: row => api(base + "/c/" + row.channel_id + "/thread-read", { thread: row.id, through: row.latest_reply }),
+      });
   }
 
   function syncActivity(version = activityVersion) {
@@ -551,12 +563,12 @@ export function createPanels(ui) {
   return {
     clear, clearDetails, clearDialog, clearDrawer, renderDetails, scheduledContent,
     search, preferences, activity, syncActivity, archived, scheduled, directory, groups, files, profile, contact,
-    resultPage, analytics, settings, bots, bookmark, pins,
+    resultPage, threads, analytics, settings, bots, bookmark, pins,
     actions: {
       search: () => search(), activity: () => activity(), archived: () => archived(), scheduled: () => scheduled(),
       people: () => directory("people"), groups: () => groups(), channels: () => directory("channels"), files: () => files(),
       profile: target => profile(+target.dataset.user),
-      saved: () => resultPage("saved"), threads: () => resultPage("threads"),
+      saved: () => resultPage("saved"), threads: () => threads(),
       "new-channel": () => channelForm(false), "edit-channel": () => channelForm(true),
       "new-section": () => sectionForm(0), "section-menu": sectionMenu,
       "move-channel": () => {

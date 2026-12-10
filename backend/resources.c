@@ -326,7 +326,7 @@ bare_response *files_overview(bare_request *r)
     Buffer b={0};
     bare_html_format(&b,"<section class=\"wide-page files-page\">");
     view_page(&b,"Files",NULL);
-    bare_html_format(&b,"<form class=\"files-filters\"><label class=\"dialog-search\">");
+    bare_html_format(&b,"<div class=\"directory-card\"><form class=\"files-filters\"><label class=\"dialog-search\">");
     view_icon(&b,"search");
     bare_html_format(&b, "<input type=\"search\" aria-label=\"Search file names\" name=\"q\" maxlength=\"160\" placeholder=\"Search file names\" value=\"%s"
                          "\"></label><select name=\"filter\" aria-label=\"Who shared the file\">", needle);
@@ -363,7 +363,7 @@ bare_response *files_overview(bare_request *r)
     if (before) bare_html_format(&b,"<button type=\"button\" class=\"secondary\" data-file-before=\"0\">First page</button>");
     if (view_count(files)>40)
         bare_html_format(&b,"<button type=\"button\" class=\"secondary\" data-file-before=\"%lld\">Next page</button>",val(view_row(files,39),"id"));
-    bare_html_format(&b,"</nav></section>");
+    bare_html_format(&b,"</nav></div></section>");
     json_object_put(files);
     return html(r,&b,200);
 }

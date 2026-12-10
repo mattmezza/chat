@@ -789,26 +789,24 @@ bare_response *insights(bare_request *r)
     Json *out = json_object_new_object();
     if (!strcmp(view, "search")) {
         add(out, "messages", search_messages(&c, query(r, "q"), integer(query(r, "before"))));
-    } else if (choice(view, "saved", "threads")) {
+    } else if (!strcmp(view, "threads")) {
+        workspace_threads(&c,out,integer(query(r,"before")),integer(query(r,"after")),
+            integer(query(r,"through")),query(r,"filter"));
+    } else if (!strcmp(view, "saved")) {
         Id before = integer(query(r, "before"));
-        Id mode = !strcmp(view, "saved") ? 1 : !strcmp(view, "threads") ? 2 : 0;
         bool display=prefers_display_names(&c);
         Json *messages=rows(c.db,
                  "SELECT "
                  "m.id,m.channel_id,m.thread_id,CASE WHEN m.deleted_at IS NOT NULL THEN 'Message deleted' ELSE m.body END body,"
-                 "m.created,coalesce(m.original_author," CHAT_USER_NAME("u","?6")
+                 "m.created,coalesce(m.original_author," CHAT_USER_NAME("u","?5")
                  ",'Former teammate') author,"
                  "CASE WHEN c.kind='dm' THEN 'Direct message' ELSE c.name END channel "
                  "FROM messages m JOIN channels c ON c.id=m.channel_id LEFT JOIN users u ON u.id=m.user_id "
                  "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 WHERE c.workspace_id=?2 "
-                 "AND (cm.user_id IS NOT NULL OR (c.kind='public' AND ?3<>'guest') OR (c.kind='private' AND c.members_only=0 AND ?3 "
-                 "IN('owner','admin'))) "
-                 "AND (?4<>1 OR EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?1)) AND "
-                 "(?4<>2 OR (m.thread_id IS NULL AND (EXISTS(SELECT 1 FROM thread_followers tf "
-                 "WHERE tf.message_id=m.id AND tf.user_id=?1 AND tf.enabled=1) OR EXISTS(SELECT 1 FROM messages t "
-                 "WHERE t.thread_id=m.id AND (m.user_id=?1 OR t.user_id=?1))))) "
-                 "AND m.id<?5 ORDER BY m.id DESC LIMIT 40",
-                 "iisiii", actor, ws, c.role, mode, before ? before : (Id)9223372036854775807LL,(Id)display);
+                 "AND " CHAT_CHANNEL_READER("c","cm","?3") " "
+                 "AND EXISTS(SELECT 1 FROM saved s WHERE s.message_id=m.id AND s.user_id=?1) "
+                 "AND m.id<?4 ORDER BY m.id DESC LIMIT 40",
+                 "iisii", actor, ws, c.role, before ? before : (Id)9223372036854775807LL,(Id)display);
         for (size_t i=0;i<json_object_array_length(messages);i++)
             mention_text_preview(json_object_array_get_idx(messages,i),"body",&c,display);
         add(out,"messages",messages);
