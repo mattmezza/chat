@@ -1,0 +1,232 @@
+<script>
+  import { onMount, tick, untrack } from "svelte";
+  import Avatar from "./Avatar.svelte";
+  import Icon from "./Icon.svelte";
+  import { alternate, conversation, date, name, presence, size } from "./presentation.js";
+
+  let { read, base, key, view, target = 0, label, filters, setUrl, picked = [], onPick, onAction } = $props();
+  let channels = $derived(view === "channels");
+  let groupChannels = $derived(view === "group-channels-current" || view === "group-channels-available");
+  let group = $derived(view === "group" || view === "group-add" || groupChannels);
+  let add = $derived(view === "group-add" || view === "group-channels-available");
+  let endpoint = $derived(channels ? base + "/channels" : groupChannels
+    ? base + "/groups/" + target + "/channels/" + view.slice("group-channels-".length) : base + "/members/" + view);
+  let q = $state(untrack(() => filters?.q ?? ""));
+  let filter = $state(untrack(() => filters?.filter || "all"));
+  const first = untrack(() => Number(filters?.after || 0));
+  let cursor = first ? [0, first] : [0];
+  let index = $state(first ? 1 : 0);
+  let rows = $state([]);
+  let data = $state({});
+  let pending = $state(true);
+  let message = $state("");
+  let actionPending = $state(false);
+  let request, timer, results, field;
+  const missing = () => groupChannels ? q ? "No channels match your search." : add ? "No more channels are available."
+    : "No auto-join channels yet. Use Add channels to set one up."
+    : view === "group" && !q && !index ? "No one has joined this group yet."
+    : channels ? "No matching channels."
+    : view === "dm" || view === "people" ? "No teammates found."
+    : view === "channel-add" || add ? "No eligible teammates found."
+    : view === "invites" ? "No matching invitations." : "No matching members.";
+
+  export async function reload(page = index, push = false, backIfEmpty = false) {
+    clearTimeout(timer);
+    request?.abort();
+    const current = new AbortController();
+    request = current;
+    pending = true;
+    message = "";
+    const params = { q: q.trim(), after: cursor[page], ...(target && !groupChannels ? { target } : {}), ...(channels ? { filter } : {}) };
+    try {
+      const next = await read(endpoint, params, current.signal);
+      if (current.signal.aborted) return;
+      if (backIfEmpty && page && !next.members.length) return reload(page - 1, false, true);
+      data = next;
+      rows = next.members;
+      index = page;
+      if (filters) setUrl?.(push, { q: params.q, after: params.after, filter: channels && filter !== "all" ? filter : undefined });
+      if (push) results.scrollTop = 0;
+    } catch (reason) {
+      if (!current.signal.aborted) message = reason.message;
+    } finally {
+      if (request === current) pending = false;
+    }
+  }
+
+  function reset() {
+    request?.abort();
+    clearTimeout(timer);
+    cursor = [0];
+    index = 0;
+    data = {};
+    rows = [];
+    pending = true;
+    timer = setTimeout(reload, 170);
+  }
+
+  function nextPage() {
+    cursor[index + 1] = data.next;
+    void reload(index + 1, true);
+  }
+
+  async function action(event, key, row) {
+    const element = event.currentTarget;
+    const position = rows.indexOf(row);
+    const restore = document.activeElement === element;
+    actionPending = true;
+    try {
+      const outcome = await onAction?.(key, row, element);
+      if (outcome !== false) await reload(index, false, group);
+      if (restore && group) {
+        await tick();
+        const buttons = results.querySelectorAll("[data-group-action]");
+        if (document.activeElement === document.body) (buttons[Math.min(position, buttons.length - 1)] || field)?.focus();
+      }
+    } finally {
+      actionPending = false;
+    }
+  }
+
+  onMount(() => {
+    void reload();
+    return () => { clearTimeout(timer); request?.abort(); };
+  });
+</script>
+
+{#snippet personName(person)}
+  {name(person, data.show_display)}{#if alternate(person, data.show_display)}{" "}<span class="alternate-name">({alternate(person, data.show_display)})</span>{/if}
+{/snippet}
+{#snippet personDetails(person)}
+  {@const status = presence(person)}
+  <Avatar {person} showPresence/>
+  <span><b>{@render personName(person)}</b><small>{person.job_title || person.role}{status === "offline" ? "" : " · " + status}
+    {#if person.status_text && (!person.status_until || person.status_until > Date.now() / 1000)} · {person.status_emoji} {person.status_text}{/if}
+  </small></span>
+{/snippet}
+
+<div data-browser={endpoint} data-target={target || undefined}>
+  <div class={channels ? "directory-filters" : "member-filters"}>
+    <div class="dialog-search"><Icon name="search"/><input type="search" maxlength="80" data-focus aria-label={label} placeholder={label}
+      bind:this={field} bind:value={q} oninput={reset} /></div>
+    {#if channels}
+      <select aria-label="Filter channels" data-directory-filter bind:value={filter} onchange={reset}>
+        <option value="all">All channels</option><option value="joined">My channels</option>
+        <option value="public">Public channels</option><option value="private">Private channels</option>
+      </select>
+    {/if}
+  </div>
+  <div data-member-results aria-live="polite" aria-busy={pending ? "true" : undefined} bind:this={results}>
+    <div data-member-page data-next={data.next || 0}>
+      {#if message}
+        <p class="caption">{message}</p>
+      {:else if !rows.length}
+        <p class="caption" data-pending-placeholder={pending ? "" : undefined}>{pending ? "Loading results…" : missing()}</p>
+      {:else if group}
+        <ul class="group-rows">
+          {#each rows as row (row.id)}
+            {@const label = name(row, data.show_display)}
+            {@const privateChannel = row.kind === "private"}
+            <li>
+              {#if groupChannels}
+                <span class="directory-channel-icon"><Icon name={privateChannel ? "lock" : "hash"}/></span>
+                <div class="group-row-label"><b>{label}</b><small>{privateChannel ? "Private channel" : "Public channel"}{row.archived ? " · Archived, auto-join paused" : ""}</small></div>
+              {:else}
+                <Avatar person={row} showPresence/><div class="group-row-label"><b>{@render personName(row)}</b><small>{row.job_title ? row.job_title + (row.role === "guest" ? " · Guest" : "") : row.role === "guest" ? "Guest" : "Workspace member"}</small></div>
+              {/if}
+              <button type="button" class={add ? "secondary" : "group-remove"} data-group-action={row.id} data-group-name={label}
+                aria-label={(add ? "Add " : "Remove ") + label} disabled={actionPending} onclick={(event) => action(event, add ? "add" : "remove", row)}>
+                <Icon name={add ? groupChannels ? "plus" : "user-plus" : "x"}/><span>{add ? "Add" : "Remove"}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else if channels || view === "people" || view === "dm" || view === "channel-add"}
+        {#each rows as row (row.id)}
+          {@const label = name(row, data.show_display)}
+          {#if channels}
+            {@const privateChannel = row.kind === "private"}
+            <a class="people-row channel-directory-row" href={conversation(key, row.kind, row.id, row.name)} data-channel={row.id}>
+              <span class="directory-channel-icon"><Icon name={privateChannel ? "lock" : "hash"}/></span>
+              <span><b>{row.name}</b><small>{row.topic || (privateChannel ? "Private channel" : "Public channel")}</small></span>
+              {#if row.joined}<span class="directory-membership">Joined</span>{/if}<Icon name="chevron-right"/>
+            </a>
+          {:else if view === "people"}
+            <a class="people-row" href={'/app/' + key + '/profile/' + row.profile_key} data-do="profile" data-user={row.id} data-person={row.id} data-name={label}>
+              {@render personDetails(row)}<Icon name="chevron-right"/>
+            </a>
+          {:else if view === "dm"}
+            {@const selected = picked.some(person => person.id === row.id)}
+            <button type="button" class="people-row" data-pick={row.id} data-name={label} aria-pressed={selected}
+              onclick={() => onPick(row.id, label)}>{@render personDetails(row)}<Icon name={selected ? "check" : "plus"}/></button>
+          {:else}
+            <button type="button" class="people-row" data-add-member={row.id} data-name={label} disabled={actionPending}
+              onclick={(event) => action(event, "add", row)}>{@render personDetails(row)}<Icon name="plus"/></button>
+          {/if}
+        {/each}
+      {:else if view === "channel"}
+        <ul class="channel-member-list">
+          {#each rows as row (row.id)}
+            {@const self = row.id === data.viewer}
+            {@const guest = row.role === "guest"}
+            {@const label = name(row, data.show_display)}
+            <li><Avatar person={row} showPresence/>
+              <span class="channel-member-name"><b>{@render personName(row)}</b><small>{self ? "You" : row.job_title || "Channel member"}</small></span>
+              {#if data.can_manage && !self && !guest}
+                <select data-promote={row.id} aria-label={'Role for ' + label} value={row.manager ? "manager" : "member"}
+                  disabled={actionPending} onchange={(event) => action(event, "manager", row)}>
+                  <option value="member">Member</option><option value="manager">Manager</option>
+                </select>
+              {:else}<span class="member-role">{row.manager ? "Manager" : guest ? "Guest" : "Member"}</span>{/if}
+              {#if data.can_manage && !self}<button type="button" class="icon-button" data-remove={row.id} aria-label={'Remove ' + label}
+                disabled={actionPending} onclick={(event) => action(event, "remove", row)}><Icon name="x"/></button>{/if}
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        {@const headers = view === "invites" ? ["Email", "Role", "Expires", "Delivery", "Actions"] :
+          view === "storage" ? ["Teammate", "Role", "Messages in history", "Files", "Message text", "Total"] : ["Teammate", "Email", "Role", "Action"]}
+        <div class="table-scroll"><table><thead><tr>{#each headers as header}<th scope="col">{header}</th>{/each}</tr></thead>
+          <tbody>
+            {#each rows as row (row.id)}
+              <tr>
+                {#if view === "invites"}
+                  <td>{row.email}</td><td>{row.role}{row.channel ? " · #" + row.channel : ""}</td><td><time>{date(row.expires)}</time></td>
+                  <td>{{ sent: "Emailed", queued: "Email queued", failed: "Email failed" }[row.mail_status] || "Share link"}</td>
+                  <td>{#if row.invite_id && (row.role !== "admin" || data.role === "owner")}
+                    <div class="invite-row-actions">
+                      <button type="button" class="secondary" data-setting="invite-edit" data-invitation={row.invite_id} onclick={(event) => action(event, "invite-edit", row)}>Edit</button>
+                      <button type="button" class="secondary" data-setting="invite-revoke" data-invitation={row.invite_id} onclick={(event) => action(event, "invite-revoke", row)}>Revoke</button>
+                    </div>
+                  {/if}</td>
+                {:else if view === "storage"}
+                  <td>{@render personName(row)}</td><td>{row.role}</td><td class="numeric">{row.messages}</td>
+                  <td class="numeric">{size(row.bytes)}</td><td class="numeric">{size(row.text_bytes)}</td><td class="numeric">{size(row.bytes + row.text_bytes)}</td>
+                {:else}
+                  {@const label = name(row, data.show_display)}
+                  {@const editable = row.id !== data.viewer && row.role !== "owner" && (data.role === "owner" || row.role !== "admin")}
+                  <td>{@render personName(row)}</td><td>{row.email}</td>
+                  {#if editable}
+                    <td><select aria-label={'Role for ' + label} data-member-role={row.id} value={row.role}
+                      disabled={actionPending} onchange={(event) => action(event, "role", row)}>
+                      {#if data.role === "owner"}<option value="admin">admin</option>{/if}
+                      <option value="member">member</option><option value="guest">guest</option>
+                    </select></td>
+                    <td><button type="button" class="icon-button" data-remove-member={row.id} aria-label={'Remove ' + label}
+                      onclick={(event) => action(event, "remove-member", row)}><Icon name="trash"/></button></td>
+                  {:else}<td>{row.role}</td><td></td>{/if}
+                {/if}
+              </tr>
+            {/each}
+          </tbody>
+        </table></div>
+      {/if}
+    </div>
+  </div>
+  <div class="member-pagination" hidden={!index && !data.next}>
+    <button class="secondary" type="button" data-member-prev disabled={pending || !index}
+      onclick={() => reload(index - 1, true)}>{first && index === 1 ? "First page" : "Previous"}</button>
+    <span data-member-page-label>{filters ? "" : "Page " + (index + 1)}</span>
+    <button class="secondary" type="button" data-member-next disabled={pending || !data.next} onclick={nextPage}>Next</button>
+  </div>
+</div>
