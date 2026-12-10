@@ -1287,8 +1287,8 @@ workflows: try {
     await bio.fill('Docs https://example.test/playbook');
     assert.match(await owner.locator('[data-bio-count]').textContent(),/^34 \/ 600$/);
     const avatar=owner.locator('[data-avatar-upload]');
-    await avatar.setInputFiles('pwa/public/icon-192.png');
-    await owner.locator('.profile-photo img').waitFor(timeout);
+    await avatar.setInputFiles('pwa/public/social-preview.jpg');
+    await owner.waitForFunction(()=>document.querySelector('.profile-photo img')?.naturalWidth === 320,null,timeout);
     assert.equal(await displayName.inputValue(),'Studio admin');
     const profileSave=owner.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/account/profile') &&
         response.request().method()==='POST');
