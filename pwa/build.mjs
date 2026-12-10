@@ -88,7 +88,7 @@ try {
     { name: 'offline.html', contents: Buffer.from(offline) },
   ];
   // Hash the complete input graph before expanding its self-references.
-  const buildHash = createHash('sha256');
+  const buildHash = createHash('sha256').update(await readFile(new URL(import.meta.url)));
   for (const asset of assets.slice().sort((a, b) => a.name.localeCompare(b.name, 'en')))
     buildHash.update(asset.name).update('\0').update(integrity(asset.contents)).update('\n');
   const buildId = buildHash.digest('hex').slice(0, 24);

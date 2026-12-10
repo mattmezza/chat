@@ -383,7 +383,7 @@ uv run --no-project --with websockets python tests/write_benchmark.py
 | `tests/` | Browser, HTTP, deployment, and performance tests |
 | `deploy/` | Production deployment configuration |
 
-The running release appears in **Preferences → Advanced → About Super Simple Chat**. A checkout built with Make displays `dev-<commit>`. For a local Docker build, pass `--build-arg CHAT_VERSION=dev-$(git rev-parse --short=12 HEAD)`. Published executables and images display their release tag.
+The running release appears in **Preferences → Advanced → About Super Simple Chat**. A checkout built with Make displays `dev-<commit>`. Run `make image` for a local Docker image with the same revision label. Published executables and images display their release tag.
 
 Public PWA assets use a content-derived URL under `/assets/pwa/` and a one-year immutable cache lifetime. The service worker checks the integrity of the new shell before activation. Keep `/sw.js` and `/manifest.webmanifest` revalidated. When using a CDN, let private sessions, API responses, and attachments bypass the shared cache. A normal deployment switches asset URLs automatically.
 

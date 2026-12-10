@@ -30,7 +30,7 @@ static bare_response *asset(bare_request *r)
         name = "offline.html";
     const char *build = param(r, "build");
     bool versioned = *build != '\0';
-    if (versioned && strcmp(build, app_asset_build))
+    if (versioned && (strcmp(build, app_asset_build) || !strcmp(name, "sw.js")))
         return problem(r, 404, "This asset belongs to a different release.");
     /* Esbuild chunk names also identify their bytes on the older URL scheme. */
     bool immutable = versioned || !strncmp(name, "chunk-", 6);

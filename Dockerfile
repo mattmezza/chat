@@ -25,7 +25,7 @@ RUN curl --fail --silent --show-error --location --retry 3 \
     cmake --build /json-c/build --parallel 4 && cmake --install /json-c/build
 WORKDIR /src
 COPY . .
-ARG CHAT_VERSION=dev
+ARG CHAT_VERSION=dev-source
 RUN PKG_CONFIG_PATH=/usr/local/lib/pkgconfig \
     make -j4 BARE_HOME=/bare BUILD=/work PROFILE=static VERSION="$CHAT_VERSION" LDFLAGS=-static CFLAGS="-O2 -g0" test && \
     ! readelf -l /work/supersimplechat | grep -q INTERP && ! readelf -d /work/supersimplechat | grep -q NEEDED && \
