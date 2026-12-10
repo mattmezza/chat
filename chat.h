@@ -83,7 +83,6 @@ bool slug_ok(const char *);
 #define buf bare_buffer_printf
 /* Trusted markup from another view, the message renderer or an app constant. Never pass request or database data. */
 void html_raw(Buffer *, const char *trusted);
-void escape(Buffer *, const char *);
 void clear(Buffer *);
 bare_response *html(bare_request *, Buffer *, int);
 bare_response *reply(bare_request *, Json *, int);

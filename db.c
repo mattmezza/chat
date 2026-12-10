@@ -390,11 +390,6 @@ void html_raw(Buffer *b, const char *trusted)
     if (trusted) bare_html_raw(b, (bare_str){trusted, strlen(trusted)});
 }
 
-void escape(Buffer *b, const char *s)
-{
-    bare_html_text(b, s);
-}
-
 void clear(Buffer *b)
 {
     free(b->data);
