@@ -294,8 +294,8 @@ static bool persist_payload(sqlite3 *db,Id id,Json *p,const char *text)
         "sssi",text,blocks?json_object_to_json_string_ext(blocks,JSON_C_TO_STRING_PLAIN):"",
         attachments?json_object_to_json_string_ext(attachments,JSON_C_TO_STRING_PLAIN):"",id) &&
         (unfurl || run_sql(db,"DELETE FROM message_links WHERE message_id=?","i",id)) &&
-        run_sql(db,"UPDATE deliveries SET payload=json_set(payload,'$.event.text',?) WHERE message_id=? "
-            "AND integration_id IN(SELECT id FROM integrations WHERE protocol='slack')","si",text,id);
+        run_sql(db,"UPDATE bare_webhook_deliveries SET body=json_set(body,'$.event.text',?) WHERE reference<>'' "
+            "AND reference=printf('message:%lld',?) AND status='pending' AND topic='slack.event_callback'","si",text,id);
 }
 
 static const char *post_message(Context *c,Json *p,const char *method,Json *out)
@@ -670,7 +670,7 @@ bare_response *slash_command(bare_request *r)
         if (callback.data) form_field(&request,"response_url",callback.data);
     }
     chat_close(c.db); /* the connection isn't needed while the endpoint answers */
-    bool sent=!request.failed && slack_request(str(record,"endpoint"),str(record,"token"),request.data,true,&response);
+    bool sent=!request.failed && slack_request(str(record,"endpoint"),str(record,"token"),request.data,&response);
     atomic_fetch_sub(&slash_calls,1);
     if (sent && response.len) {
         Json *data=read_json((bare_str){response.data,response.len});

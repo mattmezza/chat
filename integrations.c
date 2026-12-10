@@ -1,19 +1,26 @@
 #include "chat.h"
 #include "contracts.gen.h"
 #include "bare_http_client.h"
-#include <openssl/hmac.h>
+#include "bare_webhook.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+/* Each outbound integration gets one delivery per message, retried for about an hour: bare's job backoff
+ * doubles from 2 s and caps at 1024 s, so the 13th attempt comes about 68 minutes after the first. */
+enum { WEBHOOK_ATTEMPTS = 13 };
+
+/* ponytail: the message insert runs on a raw chat_db connection, so this writes the rows that
+ * bare_webhook_enqueue would (delivery row plus a job carrying its ID) in that transaction. Once the
+ * callers hold a bare_tx, call bare_webhook_enqueue(tx, ...) for each row instead. */
 bool message_delivery(sqlite3 *db, Id ws, Id id)
 {
-    return run_sql(
+    Json *events = rows(
         db,
-        "INSERT INTO deliveries(integration_id,message_id,payload) "
-        "SELECT "
-        "i.id,m.id,CASE i.protocol WHEN 'slack' THEN json_object('type','event_callback',"
+        "SELECT 'integration:'||i.id subscription,"
+        "CASE i.protocol WHEN 'slack' THEN 'slack.event_callback' ELSE 'message.created' END topic,"
+        "CASE i.protocol WHEN 'slack' THEN json_object('type','event_callback',"
         "'team_id',printf('T%lld',i.workspace_id),'api_app_id',printf('A%lld',i.id),"
         "'event_id',printf('Ev%lld-%lld',i.id,m.id),'event_time',m.created,"
         "'event',json_object('type','message','channel',printf('C%lld',m.channel_id),"
@@ -24,12 +31,28 @@ bool message_delivery(sqlite3 *db, Id ws, Id id)
         "CASE WHEN thread.id IS NOT NULL THEN printf('%lld.%06lld',thread.created,thread.id) END))"
         " ELSE json_object('type','message.created','workspace',i.workspace_id,'channel',m.channel_id,'id',m.id,"
         "'text',coalesce(nullif(m.source_body,''),m.body),'actor',coalesce(m.original_author,u.name),"
-        "'timestamp',m.created) END FROM messages m JOIN channels ch ON ch.id=m.channel_id "
+        "'timestamp',m.created) END body FROM messages m JOIN channels ch ON ch.id=m.channel_id "
         "LEFT JOIN messages thread ON thread.id=m.thread_id "
         "LEFT JOIN users u ON u.id=m.user_id JOIN integrations i ON i.channel_id=m.channel_id "
         "WHERE i.workspace_id=? AND m.id=? AND i.kind='outbound' AND i.enabled=1 "
         "AND NOT EXISTS(SELECT 1 FROM slash_commands sc WHERE sc.integration_id=i.id)",
         "ii", ws, id);
+    char reference[32];
+    snprintf(reference, sizeof(reference), "message:%lld", id);
+    bool queued = events != NULL;
+    for (size_t i = 0; queued && i < json_object_array_length(events); i++) {
+        Json *event = json_object_array_get_idx(events, i);
+        char key[BARE_SECRET_BUFFER];
+        /* bare refuses a larger body; only text made of escaped control characters could reach it. */
+        queued = strlen(str(event, "body")) <= BARE_WEBHOOK_MAX_BODY && bare_secret_generate(key) == BARE_OK &&
+            run_sql(db, "INSERT INTO bare_webhook_deliveries(id,subscription,topic,body,reference,created_at) "
+                "VALUES(?,?,?,?,?,unixepoch())", "sssss", key, str(event, "subscription"), str(event, "topic"),
+                str(event, "body"), reference) &&
+            run_sql(db, "INSERT INTO bare_jobs(kind,payload,locale,available_at,max_attempts) "
+                "VALUES('" BARE_WEBHOOK_DELIVERY_JOB "',?,'en',unixepoch(),?)", "si", key, (Id)WEBHOOK_ATTEMPTS);
+    }
+    json_object_put(events);
+    return queued;
 }
 
 bare_response *webhook(bare_request *r)
@@ -84,95 +107,78 @@ bare_response *webhook(bare_request *r)
     return reply(r, out, 201);
 }
 
-static bool send_hook(const char *endpoint,const char *secret,const char *payload,Id id,bool slack,Buffer *response)
+/* A slash command holds a request worker while the endpoint answers, so it gets short timeouts. */
+bool slack_request(const char *endpoint,const char *secret,const char *body,Buffer *response)
 {
-    unsigned char mac[EVP_MAX_MD_SIZE];
-    unsigned int len = 0;
-    char signature[80], delivery[32];
-    Buffer signed_body={0};
-    if (slack) {
-        Id timestamp=time(NULL);
-        snprintf(delivery,sizeof(delivery),"%lld",timestamp);
-        buf(&signed_body,"v0:%lld:%s",timestamp,payload);
-    } else
-        snprintf(delivery,sizeof(delivery),"%lld",id);
-    const char *signed_value=signed_body.data?signed_body.data:payload;
-    HMAC(EVP_sha256(),secret,(int)strlen(secret),(const unsigned char *)signed_value,strlen(signed_value),mac,&len);
-    clear(&signed_body);
-    size_t offset = (size_t)snprintf(signature,sizeof(signature),slack?"v0=":"sha256=");
-    for (unsigned i = 0; i < len && offset + 2 < sizeof(signature); i++, offset += 2)
-        snprintf(signature + offset, 3, "%02x", mac[i]);
-    const bare_header headers[] = {
-        {"Content-Type", response ? "application/x-www-form-urlencoded" : "application/json"},
-        {slack ? "X-Slack-Signature" : "X-Chat-Signature", signature},
-        {slack ? "X-Slack-Request-Timestamp" : "X-Chat-Delivery", delivery},
-    };
-    /* A slash reply is kept for the channel; a webhook's body only needs reading far enough to finish. */
-    size_t capacity = response ? 64000 : 512;
-    char *body = malloc(capacity);
-    if (!body) return false;
+    static const bare_webhook_signer slack = {.sign = bare_webhook_sign_slack};
+    bare_webhook_headers signed_headers;
+    if (bare_webhook_sign(&slack, &(bare_webhook_message){.body = {body, strlen(body)},
+            .secret = {secret, strlen(secret)}, .timestamp = time(NULL)}, &signed_headers) != BARE_OK)
+        return false;
+    bare_header headers[5] = {{"Content-Type", "application/x-www-form-urlencoded"}};
+    memcpy(headers + 1, signed_headers.items, signed_headers.count * sizeof(*headers));
+    /* The reply is kept for the channel. */
+    char *reply = malloc(64000);
+    if (!reply) return false;
     const char *trust = getenv("CHAT_WEBHOOK_CA_FILE");
     bare_public_request request = {
         .method = BARE_POST, .url = endpoint, .require_https = true, .any_port = true,
-        .headers = headers, .header_count = 3, .body = {payload, strlen(payload)},
-        .buffer = body, .max_bytes = capacity, .truncate = !response,
-        /* A slash command (id 0) holds a request worker while it waits. */
-        .connect_ms = id ? 2200 : 1000, .timeout_ms = id ? 4800 : 3000,
+        .headers = headers, .header_count = signed_headers.count + 1, .body = {body, strlen(body)},
+        .buffer = reply, .max_bytes = 64000, .connect_ms = 1000, .timeout_ms = 3000,
         .ca_file = trust && *trust ? trust : NULL,
     };
     bare_public_response answer = {0};
     bare_status status = bare_public_fetch(&request, &answer);
-    bool delivered = status == BARE_OK && answer.status >= 200 && answer.status < 300 &&
-        !(response && memchr(answer.body.data, 0, answer.body.len));
-    if (delivered && response) {
+    bool answered = status == BARE_OK && answer.status >= 200 && answer.status < 300 &&
+        !memchr(answer.body.data, 0, answer.body.len);
+    if (answered) {
         buf(response, "%.*s", (int)answer.body.len, answer.body.data);
-        delivered = !response->failed;
+        answered = !response->failed;
     }
-    free(body);
-    if (!delivered)
-        fprintf(stderr, "chat webhook delivery %lld: status %d (HTTP %d)\n", id, (int)status, answer.status);
-    return delivered;
+    free(reply);
+    if (!answered) fprintf(stderr, "chat slash command: status %d (HTTP %d)\n", (int)status, answer.status);
+    return answered;
 }
 
-bool slack_request(const char *endpoint,const char *secret,const char *body,bool form,Buffer *response)
+static const bare_webhook_hmac chat_signature = {"X-Chat-Signature", "X-Chat-Delivery"};
+
+static bare_status integration_target(const bare_row *row, void *context)
 {
-    return send_hook(endpoint,secret,body,0,true,form?response:NULL);
+    bare_webhook_target *target = context;
+    bare_str endpoint = bare_row_get(row, 0).bytes, token = bare_row_get(row, 1).bytes;
+    if (endpoint.len >= sizeof(target->url) || token.len >= sizeof(target->secret)) return BARE_INVALID;
+    memcpy(target->url, endpoint.data, endpoint.len);
+    target->url[endpoint.len] = 0;
+    memcpy(target->secret, token.data, token.len);
+    target->secret[token.len] = 0;
+    target->signer = bare_row_get(row, 2).i64 ? (bare_webhook_signer){.sign = bare_webhook_sign_slack}
+                                              : (bare_webhook_signer){&chat_signature, bare_webhook_sign_hmac};
+    return BARE_OK;
 }
 
-static void deliver(sqlite3 *db)
+/* Read at send time, so a disabled integration fails its queued deliveries instead of sending them. */
+static bare_status resolve_integration(void *context, bare_tx *tx, bare_str subscription, bare_webhook_target *target)
 {
-    if (!run_sql(db, "BEGIN IMMEDIATE", ""))
-        return;
-    Json *pending =
-        rows(db,
-             "SELECT d.id,d.payload,d.tries,i.endpoint,i.token,i.protocol FROM deliveries d JOIN integrations i ON "
-             "i.id=d.integration_id "
-             "WHERE d.status='pending' AND d.next<=unixepoch() AND i.enabled=1 ORDER BY d.next,d.id LIMIT 4",
-             "");
-    for (size_t i = 0; i < json_object_array_length(pending); i++)
-        run_sql(db, "UPDATE deliveries SET next=unixepoch()+90 WHERE id=?", "i",
-                val(json_object_array_get_idx(pending, i), "id"));
-    bool claimed = run_sql(db, "COMMIT", "");
-    for (size_t i = 0; claimed && i < json_object_array_length(pending); i++) {
-        Json *d = json_object_array_get_idx(pending, i);
-        Id id = val(d, "id"), tries = val(d, "tries") + 1;
-        bool sent = send_hook(str(d,"endpoint"),str(d,"token"),str(d,"payload"),id,!strcmp(str(d,"protocol"),"slack"),NULL);
-        run_sql(db, "UPDATE deliveries SET tries=?,status=?,next=unixepoch()+? WHERE id=?", "isii", tries,
-                sent         ? "delivered"
-                : tries >= 8 ? "failed"
-                             : "pending",
-                (Id)15 << tries, id);
-    }
-    json_object_put(pending);
+    (void)context;
+    const bare_value name = bare_text(subscription);
+    return bare_tx_row(tx, "SELECT endpoint,token,protocol='slack' FROM integrations "
+        "WHERE id=CAST(substr(?1,13) AS INTEGER) AND 'integration:'||id=?1 AND kind='outbound' AND enabled=1",
+        &name, 1, integration_target, target);
 }
 
-/* Each kind of upkeep runs on its own worker thread: a slow webhook endpoint delays only other webhooks. */
-void chat_deliveries(void *app, const bare_worker_control *control)
+bare_status webhook_job(void *context, const bare_job *job, const bare_worker_control *control)
 {
     (void)control;
-    sqlite3 *db = chat_db(app);
-    if (db) deliver(db);
-    chat_close(db);
+    const app_state *app = context;
+    const char *trust = getenv("CHAT_WEBHOOK_CA_FILE");
+    const bare_webhook_fetch_options fetch = {.ca_file = trust && *trust ? trust : NULL,
+        .connect_ms = 2200, .timeout_ms = 4800, .any_port = true};
+    bare_webhook_outbox outbox = {.db = app->db, .resolve = resolve_integration};
+    bare_status status = bare_webhook_public_transport(&fetch, &outbox.transport);
+    if (status == BARE_OK) status = bare_webhook_deliver(&outbox, job, time(NULL));
+    if (status != BARE_OK)
+        fprintf(stderr, "chat webhook delivery job %lld attempt %u: status %d\n", (Id)job->id, job->attempt, (int)status);
+    return status;
 }
 
 void chat_storage_gc(void *app, const bare_worker_control *control)
