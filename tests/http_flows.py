@@ -133,6 +133,8 @@ def run(base, database):
     owner.call("/app/0000000000/people",code=404)
     endpoint = f"/w/{ws}"
     general = owner.call(endpoint+"/state")["channels"][0]["id"]
+    recent = owner.call("/recent-chats?" + parse.urlencode({"channels": json.dumps([general]), "data": 1}))
+    assert [(row["url_key"], row["channel"]["id"]) for row in recent] == [(workspace_key, general)]
     update_path = endpoint+f"/changes?channel={general}"
     initial = owner.call(update_path)
     assert initial["workspace"] == owner.call(endpoint+"/state")["sync_stamp"]

@@ -321,10 +321,11 @@ bare_response *view_recent_chats(bare_request *r)
         sqlite3_finalize(work);
         json_object_put(channel);
     }
-    if (b.len) bare_html_format(&b, "</ul>");
-    else bare_html_format(&b, "<p class=\"recent-status\">Other conversations you open will appear here.</p>");
     context_close(&c);
     json_object_put(requested);
+    if (data) return reply(r, recent, 200);
+    if (b.len) bare_html_format(&b, "</ul>");
+    else bare_html_format(&b, "<p class=\"recent-status\">Other conversations you open will appear here.</p>");
     return html(r, &b, 200);
 }
 
