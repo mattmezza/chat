@@ -294,6 +294,8 @@ static const char *post_message(Context *c,Json *p,const char *method,Json *out)
     const char *text=str(p,"text"), *ts=str(p,"ts"), *thread_ts=str(p,"thread_ts");
     Id id=0, thread=ts_message(c->db,c->channel,thread_ts);
     if (*thread_ts && !thread) return "thread_not_found";
+    if (!drop && !channel_post_allowed(c->db,c->channel,c->actor->id)) return "restricted_action";
+    if (!edit && !drop && thread_locked(c->db,c->channel,thread)) return "thread_locked";
     if (edit || drop) {
         id=ts_message(c->db,c->channel,ts);
         if (!id) return "message_not_found";
@@ -519,8 +521,8 @@ bare_response *slack_hook(bare_request *r)
     if (!body.len) slack_text(&body,text);
     bool valid=body.len && body.len<=32000 && !body.failed && strspn(body.data," \t\r\n")!=body.len;
     Id channel=val(hook,"channel_id"), ws=val(hook,"workspace_id");
-    bool posted=false;
-    if (hook && valid) {
+    bool posted=false, allowed=!hook || channel_post_allowed(db,channel,0);
+    if (hook && valid && allowed) {
         Buffer resolved={0};
         posted=resolve_mentions(db,ws,0,body.data,&resolved) &&
             run_sql(db,"INSERT INTO messages(channel_id,original_author,body,source_body) VALUES(?,?,?,?)",
@@ -532,13 +534,14 @@ bare_response *slack_hook(bare_request *r)
                 activity_message(db,ws,id,false) && persist_payload(db,id,p,text) && request_commit(r);
         }
     }
-    int status=posted?200:!hook?404:!valid?400:503;
+    int status=posted?200:!hook?404:!valid?400:!allowed?403:503;
     clear(&body);
     json_object_put(webhooks);
     json_object_put(p);
     request_close(r);
     return bare_reply(r,status,"text/plain; charset=utf-8",posted?BARE_STR("ok"):
-        status==404?BARE_STR("no_service"):status==400?BARE_STR("invalid_payload"):BARE_STR("unavailable"));
+        status==404?BARE_STR("no_service"):status==400?BARE_STR("invalid_payload"):
+        status==403?BARE_STR("action_prohibited"):BARE_STR("unavailable"));
 }
 
 static void form_field(Buffer *b,const char *key,const char *value)
@@ -559,7 +562,7 @@ static bool command_post(sqlite3 *db,Id integration,Json *p)
         "WHERE i.id=? AND i.enabled=1 AND c.archived IS NULL","i",integration);
     Json *hook=json_object_array_get_idx(record,0);
     Id channel=val(hook,"channel_id"), ws=val(hook,"workspace_id");
-    bool sent=hook && body.len<=32000 && !body.failed &&
+    bool sent=hook && body.len<=32000 && !body.failed && channel_post_allowed(db,channel,0) &&
         run_sql(db,"INSERT INTO messages(channel_id,original_author,body) VALUES(?,?,?)","iss",channel,str(hook,"name"),body.data);
     if (sent) {
         Id id=sqlite3_last_insert_rowid(db);
@@ -596,6 +599,10 @@ bare_response *slash_command(bare_request *r)
     if (!channel_joined(c.db,c.channel,c.actor->id)) {
         context_close(&c);
         return problem(r,403,"Join the channel to use a command.");
+    }
+    if (!channel_post_allowed(c.db,c.channel,c.actor->id)) {
+        context_close(&c);
+        return problem(r,403,"You do not have permission to post in this channel.");
     }
     char command[82];
     memcpy(command,body,width);

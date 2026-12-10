@@ -25,7 +25,7 @@
 <div class="drawer-cover">
   <span class="channel-badge"><Icon name={icon}/></span>
   <h3>{dm ? "" : "#"}{channel.name}</h3>
-  <p>{dm ? !channel.group_dm && channel.alternate_name ? '(' + channel.alternate_name + ')' : '' : channel.topic || "No topic has been added."}</p>
+  <p>{dm ? !channel.group_dm && channel.alternate_name ? '(' + channel.alternate_name + ')' : '' : channel.topic || "No description has been added."}</p>
   <div class="drawer-meta"><Icon name={dm ? icon : privateChannel ? "lock" : "globe"}/> {kind}</div>
 </div>
 <section class="drawer-block">

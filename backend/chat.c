@@ -316,16 +316,16 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
     Id a = c->actor->id;
     return rows(
             c->db,
-            "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.auto_join,c.name AS slug,"
+            "SELECT c.id,c.kind,c.topic,c.created_by,c.revision,c.archived,c.auto_join,c.name slug,"
             "coalesce(c.last_activity,c.created) activity_at,"
-            "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
-            "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT " CHAT_USER_NAME("u2","?13") " person FROM channel_members x "
+            "CASE WHEN c.group_dm "
+            "THEN coalesce((SELECT group_concat(person, ', ') FROM (SELECT " CHAT_USER_NAME("u2","?6") " person FROM channel_members x "
             "JOIN workspace_people u2 ON u2.id=x.user_id AND u2.workspace_id=c.workspace_id WHERE x.channel_id=c.id AND x.user_id<>cm.user_id "
             "ORDER BY x.user_id LIMIT 8)), 'Group message') WHEN c.kind='dm' THEN "
-            "coalesce(" CHAT_SCOPED_NAME("u","up","?13") ",'Direct message') ELSE c.name END AS name,"
+            "coalesce(" CHAT_SCOPED_NAME("u","up","?6") ",'Direct message') ELSE c.name END AS name,"
             "CASE WHEN coalesce(up.display_name,u.display_name)<>'' AND coalesce(up.display_name,u.display_name)<>coalesce(up.name,u.name) "
-            "THEN CASE WHEN ?13 THEN coalesce(up.name,u.name) ELSE '@'||coalesce(up.display_name,u.display_name) END ELSE '' END alternate_name,"
-            "(c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%')) group_dm,"
+            "THEN CASE WHEN ?6 THEN coalesce(up.name,u.name) ELSE '@'||coalesce(up.display_name,u.display_name) END ELSE '' END alternate_name,"
+            "c.group_dm,"
             "coalesce(up.initials,u.initials,'') initials,coalesce(u.color,'lavender') color,coalesce(m2.seen,0) online,"
             "coalesce(up.presence,u.presence) presence,u.id avatar_user,c.workspace_id profile_ws,coalesce(up.avatar_version,u.avatar_version) avatar_version,coalesce(nullif(p.timezone,''),u.timezone) timezone,"
             "coalesce((SELECT a.status_text FROM active_call_status a WHERE a.workspace_id=c.workspace_id AND a.user_id=u.id),"
@@ -334,33 +334,33 @@ static Json *channel_rows(const Context *c, Id after, Id only, Id limit)
             "up.status_emoji,u.status_emoji) status_emoji,"
             "CASE WHEN EXISTS(SELECT 1 FROM active_call_status a WHERE a.workspace_id=c.workspace_id AND a.user_id=u.id)"
             " THEN NULL WHEN up.status_text IS NULL THEN u.status_until ELSE up.status_until END status_until,"
-            "CASE WHEN c.kind='dm' AND (c.name LIKE 'group-%' OR c.name LIKE 'slack-%' OR c.name LIKE 'retired-%') "
-            "THEN (SELECT json_group_array(json_object('name',name,'zone',timezone)) FROM (SELECT " CHAT_USER_NAME("u2","?13") " name,"
+            "CASE WHEN c.group_dm "
+            "THEN (SELECT json_group_array(json_object('name',name,'zone',timezone)) FROM (SELECT " CHAT_USER_NAME("u2","?6") " name,"
             "coalesce(nullif(p2.timezone,''),u2.timezone) timezone FROM channel_members x JOIN workspace_people u2 ON u2.id=x.user_id AND u2.workspace_id=c.workspace_id "
             "LEFT JOIN user_preferences p2 ON p2.workspace_id=c.workspace_id AND p2.user_id=u2.id "
             "WHERE x.channel_id=c.id AND x.user_id<>cm.user_id AND coalesce(nullif(p2.timezone,''),u2.timezone)<>'' "
             "ORDER BY x.user_id LIMIT 8)) ELSE '[]' END recipient_times,"
             "coalesce(cm.manager,0) manager,coalesce(cm.user_id,0) joined,"
+            "(cm.user_id IS NOT NULL AND c.archived IS NULL AND "
+            CHAT_POSTING_ALLOWED("c","cm","?5") ") can_post,"
             /* ponytail: unread stops at 100 because the sidebar shows 99+; keep per-user counters if exact counts matter. */
             "CASE WHEN ?1=0 THEN (SELECT count(*) FROM (SELECT 1 FROM messages x WHERE x.channel_id=c.id AND x.thread_id IS NULL AND "
             "x.id>coalesce(cr.last_id,0) AND x.user_id IS NOT ?2 LIMIT 100)) ELSE 0 END unread,"
             "c.last_message_id latest,"
             "(SELECT id FROM rooms rr WHERE rr.channel_id=c.id AND rr.ended IS NULL AND rr.ready=1) room "
-            "FROM channels c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?3 "
-            "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?4 "
+            "FROM (SELECT *,kind='dm' AND (name LIKE 'group-%' OR name LIKE 'slack-%' OR name LIKE 'retired-%') group_dm "
+            "FROM channels) c LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?2 "
+            "LEFT JOIN channel_reads cr ON cr.channel_id=c.id AND cr.user_id=?2 "
             "LEFT JOIN channel_members other ON c.kind='dm' AND other.channel_id=c.id AND "
-            "other.user_id=(SELECT min(o.user_id) FROM channel_members o WHERE o.channel_id=c.id AND "
-            "o.user_id<>?5) "
+            "other.user_id=(SELECT min(user_id) FROM channel_members WHERE channel_id=c.id AND user_id<>?2) "
             "LEFT JOIN users u ON u.id=other.user_id LEFT JOIN workspace_profiles up ON up.workspace_id=c.workspace_id AND up.user_id=u.id "
             "LEFT JOIN members m2 ON m2.workspace_id=c.workspace_id "
             "AND m2.user_id=u.id LEFT JOIN user_preferences p ON p.workspace_id=c.workspace_id AND p.user_id=u.id "
-            "WHERE c.workspace_id=?6 AND c.id>?7 AND (?8=0 OR c.id=?9) AND "
-            "(?10<>0 OR (c.archived IS NULL AND NOT EXISTS (SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id "
-            "AND h.user_id=cm.user_id))) AND (cm.user_id IS NOT NULL OR (?10<>0 AND ((c.kind='public' AND ?11<>'guest') "
-            "OR "
-            "(c.kind='private' AND c.members_only=0 AND ?12 IN ('owner','admin'))))) ORDER BY c.id LIMIT ?14",
-            "iiiiiiiiiissii", only, a, a, a, a, c->workspace, after, only, only, only,
-            c->role,c->role,(Id)prefers_display_names(c),limit);
+            "WHERE c.workspace_id=?3 AND c.id>?4 AND (?1=0 OR c.id=?1) AND "
+            "(?1<>0 OR (c.archived IS NULL AND NOT EXISTS(SELECT 1 FROM hidden_dms h WHERE h.channel_id=c.id AND h.user_id=cm.user_id))) "
+            "AND (cm.user_id IS NOT NULL OR (?1<>0 AND ((c.kind='public' AND ?5<>'guest') OR "
+            "(c.kind='private' AND c.members_only=0 AND ?5 IN('owner','admin'))))) ORDER BY c.id LIMIT ?7",
+            "iiiisii",only,a,c->workspace,after,c->role,(Id)prefers_display_names(c),limit);
 }
 
 static uint64_t change_number(uint64_t stamp, Id value)
@@ -643,8 +643,9 @@ bare_response *state_view(bare_request *r)
 
 static const char *const projection =
     "SELECT "
-    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,m.deleted_at,"
-    "CASE WHEN w.message_edit_minutes>0 THEN m.created+60*w.message_edit_minutes ELSE 0 END edit_deadline,"
+    "m.id,m.body,m.source_body IS NULL AS legacy_body,m.created,m.edited,m.user_id,m.thread_id,m.quote_id,m.system_event,m.deleted_at,m.thread_locked,"
+    "CASE WHEN w.message_edit_minutes>0 AND m.system_event NOT IN ('channel_renamed','channel_description_changed') "
+    "THEN m.created+60*w.message_edit_minutes ELSE 0 END edit_deadline,"
     "CASE WHEN m.deleted_at IS NOT NULL THEN coalesce(" CHAT_SCOPED_NAME("du","dp","?1") ",'A former teammate') END deleter,"
     "scope.revision reaction_revision,"
     "CASE WHEN m.user_id=?2 THEN m.nonce END nonce,coalesce(m.original_author,"
@@ -731,14 +732,16 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
     bool deleted=val(m,"deleted_at")>0;
     bool quick = !deleted && joined && (!item(prefs,"quick_reactions") || flag(prefs,"quick_reactions"));
     bool root = !val(m,"thread_id");
-    if (deleted && (!root || !joined || !val(m,"replies"))) return;
+    bool locked=flag(m,"thread_locked"), can_post=flag(prefs,"can_post");
+    bool moderate=root && admin(c) && flag(m,"pinnable");
+    if (deleted && (!root || (!locked && !val(m,"replies")))) return;
     bare_html_format(b,"<div class=\"message-actions\" role=\"group\" aria-label=\"Message actions\">");
     if (quick) quick_reactions(b,prefs,react);
     if (root) {
-        bare_html_format(b,"<button type=\"button\" class=\"icon-button message-reply-action\" data-action=\"thread\" "
-            "title=\"Reply in thread\">");
+        const char *label=locked || !can_post ? "View thread" : "Reply in thread";
+        bare_html_format(b,"<button type=\"button\" class=\"icon-button message-reply-action\" data-action=\"thread\" title=\"%s\">",label);
         icon(b,"chat");
-        bare_html_format(b,"<span class=\"reply-action-label\">Reply in thread</span></button>");
+        bare_html_format(b,"<span class=\"reply-action-label\">%s</span></button>",label);
     }
     bare_html_format(b,"<button type=\"button\" class=\"icon-button message-more\" data-action=\"more\" "
         "title=\"More message actions\" aria-label=\"More message actions\" aria-expanded=\"false\">");
@@ -752,6 +755,7 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
     Id deadline=val(m,"edit_deadline");
     for (size_t i = 0; !deleted && i < sizeof(actions) / sizeof(*actions); i++) {
         if ((!joined && i != 2) || (i >= 3 && call_summary) ||
+            ((i == 1 || i == 3) && !can_post) ||
             (i == 3 && (author != c->actor->id || deadline<=time(NULL))) ||
             (i == 4 && author != c->actor->id && !manage))
             continue;
@@ -779,6 +783,11 @@ static void message_actions(Buffer *b, Json *m, const Context *c, Json *prefs, b
             following ? "marked" : "", following ? "unfollow" : "follow");
         icon(b,"bell");
         bare_html_format(b,"<span>%s</span></button>",label);
+    }
+    if (moderate) {
+        bare_html_format(b,"<button type=\"button\" data-action=\"%s\">",locked ? "unlock" : "lock");
+        icon(b,"lock");
+        bare_html_format(b,"<span>%s</span></button>",locked ? "Unlock thread" : "Lock thread");
     }
     bare_html_format(b,"</div>");
 }
@@ -865,7 +874,9 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         body=resolved.data;
     bool conversion = !strcmp(str(m,"system_event"),"dm_converted");
     bool recording = !strcmp(str(m,"system_event"),"call_recording");
-    bool system = conversion || recording;
+    bool channel_notice = !strcmp(str(m,"system_event"),"channel_renamed") ||
+                          !strcmp(str(m,"system_event"),"channel_description_changed");
+    bool system = conversion || recording || channel_notice;
     bare_html_format(b, "<article class=\"message group%s\" id=\"message-%lld\" data-message=\"%lld\" data-author=\"%s"
                         "\" data-mine=\"%d\"", system?" system-message":"", id, id, who, val(m, "user_id") == c->actor->id);
     reaction_scope(b,c,m);
@@ -914,7 +925,9 @@ static void message_card(Buffer *b, sqlite3 *db, Json *m, const Context *c, Json
         bare_html_format(b, "%s</span></blockquote>", str(m, "quote_body"));
     }
     bare_html_format(b, "<div class=\"message-body\" data-source=\"%s\">", body);
-    if (recording) {
+    if (channel_notice) {
+        bare_html_text(b,body);
+    } else if (recording) {
         bare_html_format(b, "Saved by %s", who);
     } else message_markup(b,conversion ? "New members can see the conversation’s history." : body,c,flag(prefs,"show_display"));
     clear(&resolved);
@@ -1017,8 +1030,9 @@ static bare_response *timeline_html(Context *context, Json *pages[2], Json *pref
         }
         more[side]=total>count[side];
     }
-    bare_html_format(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\" data-first-unread=\"%lld\">",
-         latest,revision,anchored ? around : (Id)0,first_unread);
+    bare_html_format(&b,"<div class=\"message-page\" data-latest=\"%lld\" data-revision=\"%lld\" data-focus-message=\"%lld\" "
+         "data-first-unread=\"%lld\" data-can-post=\"%d\" data-thread-locked=\"%d\">",
+         latest,revision,anchored ? around : (Id)0,first_unread,flag(prefs,"can_post"),flag(prefs,"thread_locked"));
     if (more[0] && count[0]) timeline_cursor(&b,json_object_array_get_idx(pages[0],count[0]-1),false);
     if (!count[0] && !count[1] && !before && !after) {
         bare_html_format(&b,"<div class=\"empty-thread\"><span>");
@@ -1049,7 +1063,7 @@ static bare_response *timeline_html(Context *context, Json *pages[2], Json *pref
 static Json *message_data(const Context *c, Json *m, bool display)
 {
     if (val(m,"deleted_at")) {
-        const char *const keys[]={"id","thread_id","created","deleted_at","deleter","replies","followed"};
+        const char *const keys[]={"id","thread_id","created","deleted_at","deleter","replies","followed","thread_locked","pinnable"};
         Json *out=json_object_new_object();
         for (size_t i=0;i<sizeof(keys)/sizeof(*keys);i++)
             add(out,keys[i],json_object_get(item(m,keys[i])));
@@ -1076,6 +1090,9 @@ static Json *timeline_data(const Context *c, Json *pages[2], Json *prefs, bool j
     add_int(out,"me",c->actor->id);
     add_int(out,"joined",joined);
     add_int(out,"manage",manage);
+    add_int(out,"admin",admin(c));
+    add_int(out,"can_post",flag(prefs,"can_post"));
+    add_int(out,"thread_locked",flag(prefs,"thread_locked"));
     add_int(out,"calls",app->call_control!=NULL);
     add_int(out,"latest",latest);
     add_int(out,"revision",revision);
@@ -1144,6 +1161,9 @@ bare_response *timeline(bare_request *r)
     Id created=bound ? number(c.db,"SELECT created FROM messages WHERE channel_id=? AND id=?","ii",c.channel,bound) : upper;
     if (!created) created=integer(query(r,after ? "after_at" : "before_at"));
     Json *prefs=account_profile(c.db,c.actor->id,c.workspace);
+    add_int(prefs,"can_post",joined && !number(c.db,"SELECT archived FROM channels WHERE id=?","i",c.channel) &&
+        channel_post_allowed(c.db,c.channel,c.actor->id));
+    add_int(prefs,"thread_locked",thread_locked(c.db,c.channel,thread));
     Id display=flag(prefs,"show_display");
     bool anchored=around && !before && !after && created;
     Json *older=after ? NULL : timeline_rows(&c,thread,display,created,anchored ? around+1 : bound ? bound : upper,
@@ -1205,6 +1225,7 @@ bool message_edit_open(const Context *c, Id id)
 {
     return number(c->db,"SELECT 1 FROM messages m JOIN workspaces w ON w.id=?1 "
         "WHERE m.id=?2 AND m.channel_id=?3 AND m.deleted_at IS NULL AND w.message_edit_minutes>0 "
+        "AND m.system_event NOT IN ('channel_renamed','channel_description_changed') "
         "AND m.created+60*w.message_edit_minutes>unixepoch()","iii",c->workspace,id,c->channel)>0;
 }
 
@@ -1297,6 +1318,8 @@ static Id insert_draft(Context *c, const char *body, Draft *d, Id quote, Id thre
                           "coalesce(thread_id,0)=? AND deleted_at IS NULL",
                           "isii", existing, body, quote, thread);
     }
+    if (!channel_post_allowed(c->db,c->channel,c->actor->id) || thread_locked(c->db,c->channel,thread))
+        return 0;
     if (!run_sql(c->db,"INSERT INTO messages(channel_id,user_id,body,quote_id,thread_id,nonce,source_body) "
             "VALUES(?,?,?,nullif(?,0),nullif(?,0),nullif(?,''),?)",
             "iisiiss",c->channel,c->actor->id,d->mentions?d->mentions:body,quote,thread,nonce,d->mentions?body:""))
@@ -1329,6 +1352,7 @@ bare_response *message_write(bare_request *r)
     const char *body = request_string(r, payload.body);
     Id id = payload.id, actor = c.actor->id;
     bool send = !strcmp(action, "send"), edit = !strcmp(action, "edit");
+    bool lock_action=!strcmp(action,"lock") || !strcmp(action,"unlock");
     Draft d;
     Buffer mentions = {0};
     bool drafted = (send || edit) && strlen(body) <= 32000 && strspn(body, " \r\n\t") != strlen(body) &&
@@ -1338,7 +1362,7 @@ bare_response *message_write(bare_request *r)
         context_close(&c);
         return problem(r, 404, "Channel unavailable.");
     }
-    if (strcmp(action,"save") && !channel_joined(c.db,c.channel,actor)) {
+    if (!lock_action && strcmp(action,"save") && !channel_joined(c.db,c.channel,actor)) {
         clear(&mentions);
         context_close(&c);
         return problem(r,403,"Join this channel to participate.");
@@ -1346,16 +1370,46 @@ bare_response *message_write(bare_request *r)
     bool success = false;
     message_action_output result = {0};
     int error = 422;
-    if ((send || edit) && number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
+    if ((send || edit || lock_action) && number(c.db, "SELECT archived FROM channels WHERE id=?", "i", c.channel)) {
         clear(&mentions);
         context_close(&c);
         return problem(r, 409, "This channel is archived.");
     }
-    if (send) {
+    if (edit && !channel_post_allowed(c.db,c.channel,actor)) {
+        clear(&mentions);
+        context_close(&c);
+        return problem(r,403,"You do not have permission to post in this channel.");
+    }
+    if (lock_action) {
+        if (!admin(&c)) {
+            context_close(&c);
+            return problem(r,403,"Only workspace admins can lock or unlock threads.");
+        }
+        Id locked=!strcmp(action,"lock");
+        if (number(c.db,"SELECT 1 FROM messages WHERE id=? AND channel_id=? AND thread_id IS NULL","ii",id,c.channel)) {
+            success=run_sql(c.db,"UPDATE messages SET thread_locked=?1 WHERE id=?2 AND thread_locked<>?1","ii",locked,id);
+            if (success && sqlite3_changes(c.db)) {
+                char detail[96];
+                snprintf(detail,sizeof(detail),"Channel %lld, message %lld",c.channel,id);
+                audit(c.db,c.workspace,actor,locked ? "thread.locked" : "thread.unlocked",detail);
+            }
+        } else {
+            error=404;
+        }
+    } else if (send) {
         const char *nonce = request_string(r, payload.nonce);
         if (drafted && strlen(nonce) <= 80) {
             id = insert_draft(&c, body, &d, payload.quote, payload.thread, nonce);
             success = id > 0;
+        }
+        if (!success) {
+            bool allowed=channel_post_allowed(c.db,c.channel,actor);
+            if (!allowed || thread_locked(c.db,c.channel,payload.thread)) {
+                clear(&mentions);
+                context_close(&c);
+                return problem(r,allowed ? 409 : 403,allowed ? "This thread is locked." :
+                    "You do not have permission to post in this channel.");
+            }
         }
     } else if (belongs(&c, id)) {
         Id author = number(c.db, "SELECT user_id FROM messages WHERE id=?", "i", id);
@@ -1506,6 +1560,11 @@ bare_response *media_write(bare_request *r)
         "EXISTS (SELECT 1 FROM rooms rr WHERE rr.id=?10 AND rr.message_id=m.thread_id)))";
     Id id = *nonce ? number(c.db, same_upload, "iissiissis",
         c.channel, c.actor->id, nonce, caption, quote, thread, name, mime, (Id)length, room) : 0;
+    bool allowed=channel_post_allowed(c.db,c.channel,c.actor->id);
+    if (!id && (!allowed || thread_locked(c.db,c.channel,thread))) {
+        context_close(&c);
+        return problem(r,allowed ? 409 : 403,allowed ? "This thread is locked." : "You do not have permission to post in this channel.");
+    }
     if (recording && !id && !meeting_recording_ticket(&c,room,thread,ticket)) {
         context_close(&c);
         return problem(r,409,"The recording reservation has expired or changed.");
@@ -1541,6 +1600,15 @@ bare_response *media_write(bare_request *r)
             if (stored) audit(c.db,c.workspace,c.actor->id,"meeting.recording_saved",room);
         }
         stored = stored && context_commit(&c);
+        if (!stored) {
+            allowed=channel_post_allowed(c.db,c.channel,c.actor->id);
+            bool locked=thread_locked(c.db,c.channel,thread);
+            if (!allowed || locked) {
+                context_close(&c);
+                return problem(r,allowed ? 409 : 403,allowed ? "This thread is locked." :
+                    "You do not have permission to post in this channel.");
+            }
+        }
         context_close(&c);
         if (!stored)
             return problem(r, 422, "Unable to attach this file.");

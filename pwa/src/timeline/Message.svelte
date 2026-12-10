@@ -6,7 +6,8 @@
   const call = $derived(m.system_event === 'call_started');
   const conversion = $derived(m.system_event === 'dm_converted');
   const recording = $derived(m.system_event === 'call_recording');
-  const system = $derived(call || conversion || recording || Boolean(m.deleted_at));
+  const channelNotice = $derived(['channel_renamed', 'channel_description_changed'].includes(m.system_event));
+  const system = $derived(call || conversion || recording || channelNotice || Boolean(m.deleted_at));
   const contact = $derived(!system && m.user_id && m.workspace_member);
   const active = $derived(call && m.call_room && m.call_ready && !m.call_ended && m.pinnable);
   const voice = $derived(m.call_mode === 'voice' || m.body === 'Voice call started');
@@ -32,7 +33,7 @@
     data-message-nonce={m.nonce || undefined} data-reaction-scope={'/w/' + page.workspace + '/c/' + page.channel}
     data-reaction-revision={m.reaction_revision}>
   {#if system}
-    <span class="system-message-icon" aria-hidden="true"><i class={'icon i-' + (call ? (voice ? 'mic' : 'video') : conversion ? 'lock' : recording ? 'circle-dot' : 'trash')}></i></span>
+    <span class="system-message-icon" aria-hidden="true"><i class={'icon i-' + (call ? (voice ? 'mic' : 'video') : conversion ? 'lock' : m.deleted_at ? 'trash' : 'circle-dot')}></i></span>
   {:else if contact}
     <button type="button" class="author-avatar" data-do="mention-profile" aria-haspopup="dialog" data-user={m.user_id} aria-label={'View profile for ' + m.name}>{@render avatar()}</button>
   {:else}
@@ -54,6 +55,7 @@
         {#if m.edited}<small>(edited)</small>{/if}
       {/if}
       {#if m.pinned}<small class="pinned-label"><i class="icon i-pin" aria-hidden="true"></i> Pinned</small>{/if}
+      {#if m.thread_locked}<small><i class="icon i-lock" aria-hidden="true"></i> Thread locked</small>{/if}
     </div>
     {#if m.deleted_at}
       <div class="message-body">{m.deleter} deleted this message.</div>
@@ -74,7 +76,7 @@
       </div>{/if}
     {:else}
       {#if m.quote_name}<blockquote><b>{m.quote_name}</b><span>{m.quote_body}</span></blockquote>{/if}
-      <div class="message-body" data-source={m.body}>{#if recording}Saved by {m.name}{:else if conversion}New members can see the conversation’s history.{:else}{@html m.body_html}{/if}</div>
+      <div class="message-body" data-source={m.body}>{#if recording}Saved by {m.name}{:else if conversion}New members can see the conversation’s history.{:else if channelNotice}{m.body}{:else}{@html m.body_html}{/if}</div>
       <Attachments message={m} {page} />
     {/if}
     {#if m.reactions?.length}

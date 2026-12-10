@@ -74,6 +74,19 @@ bare_response *scheduled_write(bare_request *r)
     bare_tx *tx = NULL;
     bare_status status = bare_request_tx(r, app->db, true, &tx);
     int64_t changed = 0;
+    if (status==BARE_OK) {
+        sqlite3 *db=bare_tx_sqlite(tx);
+        Id scope=0, thread=edited ? number(db,"SELECT thread_id FROM scheduled_messages WHERE id=? AND channel_id=? AND user_id=?",
+            "iii",edited,channel,actor->id) : p.thread;
+        if (channel_access(db,channel,actor->id,&scope,NULL) && scope==workspace) {
+            bool allowed=channel_post_allowed(db,channel,actor->id);
+            if (!allowed || thread_locked(db,channel,thread)) {
+                request_close(r);
+                return problem(r,allowed ? 409 : 403,allowed ? "This thread is locked." :
+                    "You do not have permission to post in this channel.");
+            }
+        }
+    }
     if (status==BARE_OK && edited) {
         const bare_value update[]={bare_text(bytes(body)),bare_i64(due),bare_i64(edited),bare_i64(generation),
             bare_i64(actor->id),bare_i64(channel),bare_i64(workspace)};
@@ -247,6 +260,7 @@ static bool deliver_scheduled(bare_tx *tx, Id id, Id generation)
         Id quote = val(row, "quote_id"), thread = val(row, "thread_id");
         bool allowed = channel_access(db, channel, actor.id, &workspace, NULL) &&
             channel_joined(db,channel,actor.id) &&
+            channel_post_allowed(db,channel,actor.id) && !thread_locked(db,channel,thread) &&
             !number(db, "SELECT archived FROM channels WHERE id=?", "i", channel) &&
             (!quote || number(db, "SELECT 1 FROM messages WHERE id=? AND channel_id=?", "ii", quote, channel)) &&
             (!thread || number(db, "SELECT 1 FROM messages WHERE id=? AND channel_id=? AND thread_id IS NULL",

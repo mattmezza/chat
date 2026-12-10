@@ -30,7 +30,7 @@ bare_status chat_seed(const app_state *app)
         "(4,1,'engineering','Engineering updates and technical discussions.','public',1,0),"
         "(5,1,'random','Around the studio and off-topic conversations.','public',1,2),"
         "(6,1,'1-2','','dm',1,0),(7,1,'1-3','','dm',1,0),(8,1,'1-4','','dm',1,0);"
-        "INSERT INTO channel_members VALUES(1,1,1),(1,2,1),(3,1,1),(4,1,1),"
+        "INSERT INTO channel_members(channel_id,user_id,manager) VALUES(1,1,1),(1,2,1),(3,1,1),(4,1,1),"
         "(6,1,0),(6,2,0),(7,1,0),(7,3,0),(8,1,0),(8,4,0);"
         "INSERT INTO sections(id,workspace_id,user_id,name,position) VALUES(1,1,1,'Favorites',1);"
         "INSERT INTO section_channels VALUES(1,1),(1,3);"

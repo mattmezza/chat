@@ -72,8 +72,12 @@ bare_response *bot_messages(bare_request *r)
     Context c={.db=db,.req=r,.actor=&actor,.workspace=ws,.channel=channel};
     const char *body=request_string(r,p.text), *nonce=request_string(r,p.nonce);
     Id id=insert_message(&c,body,p.quote,p.thread,nonce);
+    bool allowed=id || channel_post_allowed(db,channel,user);
+    bool locked=!id && thread_locked(db,channel,p.thread);
     bool sent=id && request_commit(r);
     request_close(r);
+    if (!allowed) return problem(r,403,"This bot does not have permission to post in this channel.");
+    if (locked) return problem(r,409,"This thread is locked.");
     if (!sent) return problem(r,422,"The message could not be posted.");
     Json *out=json_object_new_object();
     add_int(out,"id",id);

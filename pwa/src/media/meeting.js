@@ -196,7 +196,11 @@ export function createMeeting(ui) {
         (message) => +message.dataset.message !== current.thread,
       );
       for (const reply of replies) reply.removeAttribute("id");
-      render({ chatEmpty: !replies.length }, current);
+      const page = found.querySelector(".message-page");
+      const locked = page?.dataset.threadLocked === "1";
+      const canPost = !locked && page?.dataset.canPost === "1";
+      render({ chatEmpty: !replies.length, canPost, chatNotice: locked ? "This thread is locked." :
+        canPost ? "" : "Posting is unavailable in this thread." }, current);
       const feed = $(".meeting-chat-feed");
       feed.replaceChildren(...replies);
       prepareTimeline(feed);

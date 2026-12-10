@@ -507,6 +507,33 @@ bare_response *workspace_action(bare_request *r)
     return reply(r, out, 200);
 }
 
+static bool update_channel(Context *c, const channel_action_input *p)
+{
+    Json *list=rows(c->db,"SELECT name,topic,posting FROM channels WHERE id=?","i",c->channel);
+    Json *old=json_object_array_get_idx(list,0);
+    const char *name=p->has_name ? request_string(c->req,p->name) : str(old,"name");
+    const char *topic=p->has_topic ? request_string(c->req,p->topic) : str(old,"topic");
+    const char *posting=p->has_posting ? request_string(c->req,p->posting) : str(old,"posting");
+    bool renamed=strcmp(name,str(old,"name")), described=strcmp(topic,str(old,"topic"));
+    bool changed=renamed || described || strcmp(posting,str(old,"posting"));
+    bool saved=old && slug_ok(name) && (!changed || run_sql(c->db,
+        "UPDATE channels SET name=?,topic=?,posting=?,revision=revision+1 WHERE id=?","sssi",name,topic,posting,c->channel));
+    const char *notice="INSERT INTO messages(channel_id,user_id,body,source_body,system_event) VALUES(?,?,?,'',?)";
+    if (saved && renamed) {
+        char body[220];
+        snprintf(body,sizeof(body),"Renamed #%s to #%s.",str(old,"name"),name);
+        saved=run_sql(c->db,notice,"iiss",c->channel,c->actor->id,body,"channel_renamed");
+    }
+    if (saved && described) {
+        char body[360];
+        if (*topic) snprintf(body,sizeof(body),"Changed the channel description to “%s”.",topic);
+        else snprintf(body,sizeof(body),"Cleared the channel description.");
+        saved=run_sql(c->db,notice,"iiss",c->channel,c->actor->id,body,"channel_description_changed");
+    }
+    json_object_put(list);
+    return saved;
+}
+
 bare_response *channel_action(bare_request *r)
 {
     const char *action = param(r, "action");
@@ -569,7 +596,7 @@ bare_response *channel_action(bare_request *r)
         return reply(r, out, 200);
     }
     Id user = p.user, actor = c.actor->id, ch = c.channel;
-    const char *topic = request_string(r, p.topic), *name = request_string(r, p.name);
+    const char *name = request_string(r, p.name);
     bool success = false, denied = false;
     bool regular = number(c.db, "SELECT id FROM channels WHERE id=? AND kind<>'dm'", "i", ch) > 0;
     bool archived = number(c.db, "SELECT archived FROM channels WHERE id=?", "i", ch) != 0;
@@ -624,8 +651,12 @@ bare_response *channel_action(bare_request *r)
             run_sql(c.db,"INSERT OR IGNORE INTO channel_members(channel_id,user_id,manager) VALUES(?,?,1)","ii",ch,actor);
     } else {
         denied = !regular || !channel_manage(&c);
-        if (!denied && !strcmp(action, "update") && slug_ok(name) && strlen(topic) <= 300) {
-            success = run_sql(c.db, "UPDATE channels SET name=?,topic=? WHERE id=?", "ssi", name, topic, ch);
+        if (!denied && !strcmp(action, "update") && (p.has_name || p.has_topic || p.has_posting)) {
+            success = update_channel(&c,&p);
+        } else if (!denied && !strcmp(action,"member-posting") && p.has_may_post) {
+            success=run_sql(c.db,"UPDATE channel_members SET may_post=? WHERE channel_id=? AND user_id=? "
+                "AND EXISTS(SELECT 1 FROM members WHERE workspace_id=? AND user_id=?)",
+                "iiiii",(Id)p.may_post,ch,user,c.workspace,user) && sqlite3_changes(c.db)>0;
         } else if (!denied && !strcmp(action, "add") && member(&c, user)) {
             success = run_sql(c.db, "INSERT OR IGNORE INTO channel_members(channel_id,user_id) VALUES(?,?)",
                               "ii", ch, user);
@@ -648,7 +679,7 @@ bare_response *channel_action(bare_request *r)
         snprintf(detail, sizeof(detail), "Channel %lld; member %lld", ch, user);
         audit(c.db, c.workspace, actor, event, detail);
     }
-    bool invalid_name = (!strcmp(action,"update") || !strcmp(action,"convert")) && !slug_ok(name);
+    bool invalid_name = ((!strcmp(action,"update") && p.has_name) || !strcmp(action,"convert")) && !slug_ok(name);
     success = success && context_commit(&c);
     context_close(&c);
     return success ? ok(r)
@@ -814,12 +845,18 @@ bare_response *insights(bare_request *r)
                  "iii", org, actor, since));
     } else if (!strcmp(view, "audit") && permitted) {
         Id before = integer(query(r, "before"));
-        add(out, "events",
-            rows(c.db,
-                 "SELECT a.id,a.created,a.action,a.detail,coalesce(" CHAT_USER_NAME("u","?3") ",'System') actor FROM audit a LEFT "
-                 "JOIN users u ON u.id=a.actor "
-                 "WHERE a.workspace_id=?1 AND a.id<?2 ORDER BY a.id DESC LIMIT 60",
-                 "iii",ws,before ? before : (Id)9223372036854775807LL,(Id)prefers_display_names(&c)));
+        enum { audit_page_size=60 };
+        Json *events=rows(c.db,
+            "SELECT a.id,a.created,a.action,a.detail,coalesce(" CHAT_USER_NAME("u","?3") ",'System') actor FROM audit a LEFT "
+            "JOIN users u ON u.id=a.actor WHERE a.workspace_id=?1 AND a.id<?2 ORDER BY a.id DESC LIMIT ?4",
+            "iiii",ws,before>0 ? before : (Id)9223372036854775807LL,(Id)prefers_display_names(&c),(Id)audit_page_size+1);
+        Id next=0;
+        if (events && json_object_array_length(events)>audit_page_size) {
+            next=val(json_object_array_get_idx(events,audit_page_size-1),"id");
+            json_object_array_del_idx(events,audit_page_size,1);
+        }
+        add(out,"events",events);
+        add_int(out,"next",next);
     } else if (!strcmp(view, "settings") && permitted) {
         add(out, "workspace", rows(c.db,
             "SELECT w.id,w.name,w.color,w.retention,w.icon_version,w.message_edit_minutes,w.inactive_member_days,"

@@ -38,7 +38,9 @@
           "unpin",
           "save",
           "follow",
-          "unfollow"
+          "unfollow",
+          "lock",
+          "unlock"
         ]
       },
       "body": {
@@ -235,7 +237,9 @@
       "name": {"type":"text","max":80,"required":false,"nullable":true},
       "topic": {"type":"text","max":300,"required":false,"nullable":true},
       "private": {"type":"bool","required":false},
-      "manager": {"type":"bool","required":false}
+      "manager": {"type":"bool","required":false},
+      "posting": {"type":"text","max":8,"choices":["everyone","managers","selected"],"required":false},
+      "may_post": {"type":"bool","required":false}
     }
   },
   "direct_message_input": {

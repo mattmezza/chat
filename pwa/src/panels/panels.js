@@ -456,6 +456,7 @@ export function createPanels(ui) {
     return dialogView(edit ? "edit-channel" : "new-channel", { channel: id }, async fields => {
       const payload = { name: fields.get("name"), topic: fields.get("topic"), private: fields.has("private") };
       if (edit) {
+        payload.posting = fields.get("posting");
         await api(channel + "/details/update", payload);
         await refresh();
         await loadDetails();
@@ -497,7 +498,10 @@ export function createPanels(ui) {
     return remoteDialog(signal => read(base + "/dialogs/channel-members", { channel }, signal), MembersDialog, {
       view: "channel-members", args: { channel }, base, read, key: key(), toast,
       onAction: async (method, row, element) => {
-        await api(route + "/details/" + method, { user: row.id, manager: method === "manager" && element.value === "manager" });
+        const payload = { user: row.id };
+        if (method === "manager") payload.manager = element.value === "manager";
+        if (method === "member-posting") payload.may_post = element.checked;
+        await api(route + "/details/" + method, payload);
         await refresh();
         await loadDetails();
       },

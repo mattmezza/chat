@@ -13,15 +13,19 @@
   let invites = $state(), permissions = $state(), importInput = $state();
   let saving = $state(false);
   let audit = $state([]);
-  let before = $state(0);
+  let next = $state(0);
+  let page = $state(0);
+  let cursors = [0];
   let auditBusy = $state(false);
 
-  async function loadAudit(cursor = 0) {
+  async function loadAudit(index = 0, cursor = cursors[index]) {
     auditBusy = true;
     try {
-      const { events } = await read(base + "/insights/audit", { before: cursor });
-      audit = cursor ? [...audit, ...events] : events;
-      before = events.length === 60 ? events.at(-1).id : 0;
+      const result = await read(base + "/insights/audit", { before: cursor });
+      audit = result.events;
+      next = result.next;
+      cursors[index] = cursor;
+      page = index;
     } catch (error) { toast(error.message); }
     finally { auditBusy = false; }
   }
@@ -133,7 +137,13 @@
           {#each audit as row (row.id)}<tr><td><time>{date(row.created, true)}</time></td><td>{row.actor}</td><td>{row.action}</td><td>{row.detail}</td></tr>{/each}
         </DataTable>
       {:else if !auditBusy}<p class="form-caption">No events.</p>{/if}
-      {#if before}<button type="button" class="secondary" data-more={before} disabled={auditBusy} onclick={() => loadAudit(before)}>Load older events</button>{/if}
+      {#if page || next}
+        <div class="member-pagination">
+          <button type="button" class="secondary" disabled={auditBusy || !page} onclick={() => loadAudit(page - 1)}>Newer events</button>
+          <span>Page {page + 1}</span>
+          <button type="button" class="secondary" data-more={next || undefined} disabled={auditBusy || !next} onclick={() => loadAudit(page + 1, next)}>Older events</button>
+        </div>
+      {/if}
     </div>
   </DataBox>
 {:else}

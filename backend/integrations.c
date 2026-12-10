@@ -74,8 +74,9 @@ bare_response *webhook(bare_request *r)
     if (valid && *nonce)
         id = number(db, "SELECT message_id FROM hook_receipts WHERE integration_id=? AND nonce=?", "is",
                     integration, nonce);
+    bool allowed=!valid || id || channel_post_allowed(db,channel,0);
     Buffer resolved={0};
-    bool success = valid && (id || (resolve_mentions(db,ws,0,body,&resolved) &&
+    bool success = valid && allowed && (id || (resolve_mentions(db,ws,0,body,&resolved) &&
         run_sql(db, "INSERT INTO messages(channel_id,original_author,body,source_body) VALUES(?,?,?,?)",
             "isss",channel,col(s,2),resolved.data?resolved.data:body,resolved.data?body:"")));
     clear(&resolved);
@@ -90,6 +91,7 @@ bare_response *webhook(bare_request *r)
     if (success)
         success = request_commit(r);
     request_close(r);
+    if (!allowed) return problem(r,403,"This integration does not have permission to post in this channel.");
     if (!success)
         return problem(r, valid ? 500 : 401,
                        valid ? "The message could not be posted." : "Integration token is inactive.");

@@ -3,6 +3,7 @@
   const root = $derived(!message.thread_id);
   const own = $derived(page.me === message.user_id);
   const deleted = $derived(Boolean(message.deleted_at));
+  const replyLabel = $derived(message.thread_locked || !page.can_post ? 'View thread' : 'Reply in thread');
   const pinLabel = $derived((message.pinned ? 'Unpin from ' : 'Pin to ') + (message.direct ? 'conversation' : 'channel'));
 </script>
 
@@ -13,7 +14,7 @@
   </button>
 {/snippet}
 
-{#if !deleted || (root && page.joined && message.replies)}
+{#if !deleted || (root && (message.replies || message.thread_locked))}
   <div class="message-actions" role="group" aria-label="Message actions">
     {#if !deleted && page.joined && page.quick_reactions.length}
       <div class="quick-reactions" role="group" aria-label="Quick reactions">
@@ -25,8 +26,8 @@
       </div>
     {/if}
     {#if root}
-      <button type="button" class="icon-button message-reply-action" data-action="thread" title="Reply in thread">
-        <i class="icon i-chat" aria-hidden="true"></i><span class="reply-action-label">Reply in thread</span>
+      <button type="button" class="icon-button message-reply-action" data-action="thread" title={replyLabel}>
+        <i class="icon i-chat" aria-hidden="true"></i><span class="reply-action-label">{replyLabel}</span>
       </button>
     {/if}
     <button type="button" class="icon-button message-more" data-action="more" title="More message actions"
@@ -36,11 +37,11 @@
     {#if !deleted}
       {#if page.joined}
         {@render item('react', 'smile', 'Add reaction')}
-        {@render item('quote', 'quote', 'Quote message')}
+        {#if page.can_post}{@render item('quote', 'quote', 'Quote message')}{/if}
       {/if}
       {@render item('save', 'bookmark', message.saved ? 'Remove from saved' : 'Save message', Boolean(message.saved))}
       {#if !call && page.joined}
-        {#if own && message.edit_deadline > Date.now() / 1000}
+        {#if page.can_post && own && message.edit_deadline > Date.now() / 1000}
           {@render item('edit', 'edit', 'Edit message')}
         {/if}
         {#if own || page.manage}{@render item('delete', 'trash', 'Delete message')}{/if}
@@ -51,6 +52,9 @@
     {/if}
     {#if page.joined && root}
       {@render item(message.followed ? 'unfollow' : 'follow', 'bell', message.followed ? 'Unfollow thread' : 'Follow thread', Boolean(message.followed))}
+    {/if}
+    {#if root && page.admin && message.pinnable}
+      {@render item(message.thread_locked ? 'unlock' : 'lock', 'lock', message.thread_locked ? 'Unlock thread' : 'Lock thread')}
     {/if}
   </div>
 {/if}

@@ -15,7 +15,8 @@
 
 static const char *const member_query =
     "SELECT " MEMBER_FIELDS
-    "CASE WHEN ?7='permissions' THEN u.email ELSE '' END email,coalesce(cm.manager,0) manager "
+    "CASE WHEN ?7='permissions' THEN u.email ELSE '' END email,coalesce(cm.manager,0) manager,"
+    "CASE WHEN ?7='channel' THEN coalesce(cm.may_post,0) ELSE 0 END may_post "
     "FROM workspace_people u "
     "LEFT JOIN channel_members cm ON cm.channel_id=?5 AND cm.user_id=u.id "
     "WHERE u.workspace_id=?1 AND u.id>?2 "
@@ -115,9 +116,12 @@ bare_response *member_list(bare_request *r)
 #endif
     Json *out = json_object_new_object();
     if (!strcmp(query(r, "data"), "1")) {
+        bool managing=!strcmp(view,"channel") && channel_manage(&c);
         add_int(out, "show_display", prefers_display_names(&c));
-        add_int(out, "can_manage", !strcmp(view, "channel") && channel_manage(&c) &&
+        add_int(out, "can_manage", managing &&
                 number(c.db, "SELECT 1 FROM channels WHERE id=? AND kind<>'dm'", "i", target));
+        add_int(out,"can_grant_posting",managing && number(c.db,
+            "SELECT 1 FROM channels WHERE id=? AND kind<>'dm' AND archived IS NULL AND posting='selected'","i",target));
         add_int(out, "viewer", c.actor->id);
         add_text(out, "role", c.role);
     }

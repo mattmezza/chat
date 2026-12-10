@@ -7,6 +7,7 @@ import {
   markupSelection, replaceMarkup, setMarkupPlaceholder, syncMarkup,
 } from "/assets/chat/markup.js?v=16";
 import { createReactions } from "./reactions.js";
+import { canPost } from "./presentation.js";
 
 export function startWorkspace({
   update, updateMini, createPanels, mountRecent, mountPending, mountThread, mountAttachment,
@@ -360,7 +361,7 @@ function refreshHeader() {
   const channel = selected();
   if (!channel) return;
   const dm = channel.kind === "dm";
-  if ($("#thread-form")) $("#thread-form").hidden = !channel.joined || !!channel.archived;
+  updateThreadPosting(channel);
   let timezone = "";
   if (dm && state.data.me.timezone_warning !== 0) {
     const recipients = channel.group_dm ? JSON.parse(channel.recipient_times || "[]") :
@@ -610,6 +611,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
     else scroller.scrollTop = scrollBefore;
   } else {
     slot.replaceChildren(page);
+    if (section === state.thread) updateThreadPosting(selected());
     renderPending(section);
     if (jump) reveal(jump, slot);
     else if (threadAtBottom && threadBox) threadBox.scrollTop = threadBox.scrollHeight;
@@ -954,8 +956,7 @@ async function refreshTimelines() {
   if (nearBottom && !state.timelineVersion?.anchored && (needsRead || revision !== state.timelineVersion?.revision) &&
       ![...timeline.querySelectorAll("audio,video")].some((el) => !el.paused))
     await loadTimeline({ live: true });
-  if (state.thread && !$("#thread-form textarea")?.value &&
-      Number($("#thread-timeline .message-page")?.dataset.revision) !== selected()?.revision)
+  if (state.thread && Number($("#thread-timeline .message-page")?.dataset.revision) !== selected()?.revision)
     await loadTimeline({ section: state.thread, live: true });
 }
 
@@ -1139,6 +1140,17 @@ async function queueUpdate(ws, channel, update) {
   }
 }
 let clearThread;
+function updateThreadPosting(channel) {
+  const form = $("#thread-form");
+  if (!form) return;
+  const page = $("#thread-timeline .message-page");
+  const locked = page?.dataset.threadLocked === "1";
+  const status = $("#thread-posting-notice");
+  form.hidden = !page || locked || !canPost(channel);
+  status.textContent = locked ? "This thread is locked." :
+    channel?.joined && !channel.archived && !canPost(channel) ? "Posting is restricted in this channel." : "";
+  status.hidden = !status.textContent;
+}
 function disposeThread() {
   if (!clearThread) return;
   destroyMarkup(detailsBody);
@@ -1152,14 +1164,12 @@ async function openThread(id, jump = 0) {
   stopTyping();
   state.thread = id;
   drawerOpen(true);
-  const channel = selected();
   const conversation = $("#thread-conversation").textContent;
   disposeThread();
   panels.clearDrawer?.();
   detailsBody.replaceChildren();
-  clearThread = mountThread(detailsBody, { disabled: !channel?.joined || !!channel?.archived });
+  clearThread = mountThread(detailsBody, { disabled: true });
   const threadForm = $("#thread-form");
-  threadForm.hidden = !channel?.joined || !!channel?.archived;
   bindReplyComposer(threadForm, () => ({ channel: state.channel, workspace: state.workspace, thread: id }), {
     scroll: threadScroll(),
     placeholder: conversation ? `Reply in ${conversation}` : "Reply in thread",
@@ -1645,6 +1655,7 @@ function previewAttachment(target) {
   const scope = { channel: +channel, thread: +thread, workspace: +(target.dataset.workspace || state.workspace) };
   const host = $(".attachment-thread-feed",attachmentViewer), scroller = host.parentElement;
   const form = $("form",attachmentViewer);
+  const status = $(".attachment-posting-notice",attachmentViewer);
   let request;
   const render = () => renderOutbox(host, scope.workspace, scope.channel, scope.thread);
   async function load() {
@@ -1654,10 +1665,8 @@ function previewAttachment(target) {
     const finish = loadingPlaceholder(host, "Loading attachment thread…", true);
     const stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
     try {
-      const [content, [conversation]] = await Promise.all([
-        timelineFragment(path(scope.channel,scope.workspace) + "/timeline?" + new URLSearchParams({ thread: scope.thread, read: "0" }),signal),
-        api(`/w/${scope.workspace}/state?conversation=${scope.channel}`,undefined,{ signal }),
-      ]);
+      const content = await timelineFragment(path(scope.channel,scope.workspace) + "/timeline?" +
+        new URLSearchParams({ thread: scope.thread, read: "0" }),signal);
       if (signal.aborted || controller.signal.aborted) return;
       const replies = [...content.querySelectorAll("article[data-message]")].filter((message) => +message.dataset.message !== scope.thread);
       for (const reply of replies) reply.removeAttribute("id");
@@ -1669,7 +1678,11 @@ function previewAttachment(target) {
         empty.textContent = "No replies yet.";
         host.replaceChildren(empty);
       }
-      form.hidden = !conversation?.joined || !!conversation?.archived;
+      const page = content.querySelector(".message-page");
+      const locked = page?.dataset.threadLocked === "1";
+      form.hidden = locked || page?.dataset.canPost !== "1";
+      status.textContent = locked ? "This thread is locked." : "Posting is unavailable in this thread.";
+      status.hidden = !form.hidden;
       render();
       if (stick) scroller.scrollTop = scroller.scrollHeight;
     } catch (reason) {
@@ -1680,6 +1693,7 @@ function previewAttachment(target) {
     } finally { finish(); }
   }
   form.hidden = true;
+  status.hidden = true;
   bindReplyComposer(form, () => scope, { scroll: scroller, refresh: load });
   watchTyping(form);
   const listen = { signal: controller.signal };
@@ -2268,7 +2282,14 @@ document.addEventListener("click", async (event) => {
           },
         );
       await api(path() + "/messages/" + data.action, { id, emoji: data.emoji });
-      if (data.action === "pin" || data.action === "unpin") {
+      if (data.action === "lock" || data.action === "unlock") {
+        conversationChanged(state.workspace,state.channel);
+        await Promise.all([
+          loadTimeline(state.timelineVersion?.anchored && timeline.contains(article) ? { jump: id } : {}),
+          state.thread && loadTimeline({ section: state.thread }),
+        ]);
+        toast(data.action === "lock" ? "Thread locked." : "Thread unlocked.");
+      } else if (data.action === "pin" || data.action === "unpin") {
         await Promise.all([loadTimeline(), loadDetails()]);
         if (state.thread) await loadTimeline({ section: state.thread });
         toast(data.action === "pin" ? "Message pinned." : "Message unpinned.");

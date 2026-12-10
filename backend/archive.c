@@ -445,9 +445,9 @@ bare_response *archive_import(bare_request *r)
                           "UPDATE messages SET thread_id=(SELECT p.id FROM slack_threads t JOIN messages p "
                           "ON p.channel_id=t.channel AND p.slack_ts=t.parent WHERE t.message=messages.id AND "
                           "p.id<>messages.id "
-                          "AND p.thread_id IS NULL AND NOT EXISTS(SELECT 1 FROM slack_threads nested WHERE "
+                          "AND p.thread_id IS NULL AND p.thread_locked=0 AND NOT EXISTS(SELECT 1 FROM slack_threads nested WHERE "
                           "nested.message=p.id) LIMIT 1) "
-                          "WHERE id IN(SELECT message FROM slack_threads) AND "
+                          "WHERE thread_locked=0 AND id IN(SELECT message FROM slack_threads) AND "
                           "NOT EXISTS(SELECT 1 FROM messages child WHERE child.thread_id=messages.id)",
                           "") &&
                   run_sql(c.db, "DROP TABLE slack_threads", "");

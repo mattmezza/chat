@@ -401,6 +401,20 @@ bool channel_joined(sqlite3 *db, Id channel, Id user)
     return number(db,"SELECT 1 FROM channel_members WHERE channel_id=? AND user_id=?","ii",channel,user)>0;
 }
 
+/* The caller separately checks channel access. A bot or webhook uses the open-channel policy. */
+bool channel_post_allowed(sqlite3 *db, Id channel, Id user)
+{
+    return number(db,"SELECT 1 FROM channels c LEFT JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=?1 "
+        "LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=m.user_id "
+        "WHERE c.id=?2 AND " CHAT_POSTING_ALLOWED("c","cm","m.role"),"ii",user,channel)>0;
+}
+
+bool thread_locked(sqlite3 *db, Id channel, Id thread)
+{
+    return thread && number(db,"SELECT thread_locked FROM messages WHERE id=? AND channel_id=? AND thread_id IS NULL",
+        "ii",thread,channel)>0;
+}
+
 void workspace_url_key(sqlite3 *db, Id id, char out[11])
 {
     sqlite3_stmt *stmt = sql(db, "SELECT url_key FROM workspaces WHERE id=?", "i", id);

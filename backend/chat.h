@@ -110,6 +110,11 @@ void workspace_url_key(sqlite3 *, Id, char [11]);
 bool channel_access(sqlite3 *, Id, Id, Id *, const char **);
 bool channel_joined(sqlite3 *, Id, Id);
 bool channel_manage(const Context *);
+#define CHAT_POSTING_ALLOWED(channel, membership, role) \
+    "(" channel ".posting='everyone' OR " role " IN ('owner','admin') OR " membership ".manager=1 OR (" \
+    channel ".posting='selected' AND " membership ".may_post=1))"
+bool channel_post_allowed(sqlite3 *, Id channel, Id user);
+bool thread_locked(sqlite3 *, Id channel, Id thread);
 bool admin(const Context *);
 void audit(sqlite3 *, Id, Id, const char *, const char *);
 void retention(const app_state *, Id);

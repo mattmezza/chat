@@ -30,6 +30,7 @@
             <aside class="meeting-chat attachment-discussion" aria-label="Attachment thread">
                 <header class="meeting-sidebar-head"><h3>Attachment thread</h3></header>
                 <div class="meeting-chat-messages"><div class="attachment-thread-feed" aria-live="polite"></div></div>
+                <p class="attachment-posting-notice conversation-notice" hidden></p>
                 <form class="composer meeting-chat-form">
                     <ComposerFormat />
                     <div class="composer-input"><textarea rows="2" name="body" placeholder="Reply to attachment…" aria-label="Reply to attachment" maxlength="32000"></textarea></div>

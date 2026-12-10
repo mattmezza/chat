@@ -404,8 +404,8 @@ static void audit_page(Buffer *b, Json *data, Id cursor)
         table_end(b);
     } else if (!cursor)
         caption(b, "No events.");
-    if (count == 60)
-        more(b, val(view_row(events, count - 1), "id"), "Load older events");
+    if (val(data,"next"))
+        more(b,val(data,"next"),"Load older events");
 }
 
 static void metric(Buffer *b, const char *icon, const char *label, Id n, bool bytes)
@@ -1220,7 +1220,7 @@ static bare_response *dialog_data(Context *c, const char *view, Id target, Id ch
         add(out,"record",json_object_get(view_row(list,0)));
         json_object_put(list);
     } else if (!strcmp(view,"edit-channel") || !strcmp(view,"convert-dm") || !strcmp(view,"channel-members")) {
-        Json *record=one(c->db,"SELECT kind,name,topic FROM channels WHERE id=?",channel);
+        Json *record=one(c->db,"SELECT kind,name,topic,posting FROM channels WHERE id=?",channel);
         bool dm=!strcmp(str(record,"kind"),"dm"), manage=!dm && channel_manage(c);
         Id count=number(c->db,"SELECT count(*) FROM channel_members WHERE channel_id=?","i",channel);
         add_int(out,"can_manage",manage);
@@ -1363,7 +1363,7 @@ bare_response *view_dialog(bare_request *r)
         else dialog_sections(&b, &c, view, target, channel, record, builtin);
     } else if (channel_view || !strcmp(view, "new-channel")) {
         bool create = !strcmp(view, "new-channel"), edit = !strcmp(view, "edit-channel");
-        if (!create) record = one(c.db, "SELECT kind,name,topic FROM channels WHERE id=?", channel);
+        if (!create) record = one(c.db, "SELECT kind,name,topic,posting FROM channels WHERE id=?", channel);
         bool dm = !strcmp(str(record, "kind"), "dm"), manage = !create && !dm && channel_manage(&c);
         if (!strcmp(view, "channel-members")) {
             dialog_head(&b, "Channel members", NULL);
@@ -1391,7 +1391,15 @@ bare_response *view_dialog(bare_request *r)
             dialog_form(&b, edit ? "Edit channel" : "Create a channel");
             field(&b, "name", "Channel name", str(record, "name"), slug);
             html_raw(&b,slug_help);
-            field(&b, "topic", "Topic", str(record, "topic"), "maxlength=\"300\" placeholder=\"What is this channel about?\"");
+            field(&b, "topic", "Description", str(record, "topic"), "maxlength=\"300\" placeholder=\"What is this channel about?\"");
+            if (edit) {
+                const char *posting=str(record,"posting");
+                bare_html_format(&b,"<label>Who can post<select name=\"posting\">");
+                view_option(&b,"everyone","Everyone in the channel",!strcmp(posting,"everyone"));
+                view_option(&b,"managers","Workspace admins and channel managers",!strcmp(posting,"managers"));
+                view_option(&b,"selected","Admins, managers, and selected members",!strcmp(posting,"selected"));
+                bare_html_format(&b,"</select></label>");
+            }
             if (create) bare_html_format(&b, "<label class=\"checkbox\"><input type=\"checkbox\" name=\"private\"> Private channel</label>");
             dialog_submit(&b, edit ? "Save changes" : "Create channel");
         } else status = 403;

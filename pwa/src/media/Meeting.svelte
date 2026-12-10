@@ -41,7 +41,8 @@
             <p class="meeting-chat-empty" role="status" hidden={!$view.chatEmpty}>Messages here stay in the conversation’s call thread.</p>
             <div class="meeting-chat-feed" aria-live="polite"></div>
         </div>
-        <form class="composer meeting-chat-form">
+        {#if $view.chatNotice}<p class="conversation-notice">{$view.chatNotice}</p>{/if}
+        <form class="composer meeting-chat-form" hidden={!$view.canPost}>
             <ComposerFormat />
             <div class="composer-input"><textarea rows="2" name="body" placeholder="Message the call…" aria-label="Message the call" maxlength="32000"></textarea></div>
             <ComposerActions />

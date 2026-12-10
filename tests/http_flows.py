@@ -121,6 +121,96 @@ def untrusted_markup(owner, database, ws):
     assert b'href="about:invalid"' in timeline and b"[x](javascript:alert(1))" in timeline
     assert b'href="about:invalid"' in owner.call(chat+"/resources")
 
+def moderation(owner, member, ws, database, bot, outsider):
+    base=f"/w/{ws}"
+    channel=owner.settings(ws,"channel",{"name":"moderation-test"})["id"]
+    route=f"{base}/c/{channel}"
+    person=member.call(base+"/state")["me"]["id"]
+    member.call(route+"/details/join",{})
+    root=owner.call(route+"/messages/send",{"body":"Moderated thread"})["id"]
+    member.call(route+"/messages/lock",{"id":root},code=403)
+    owner.call(route+"/details/manager",{"user":person,"manager":True})
+    member.call(route+"/messages/lock",{"id":root},code=403)
+    owner.call(route+"/details/manager",{"user":person,"manager":False})
+    reply=member.call(route+"/messages/send",{"body":"Before locking","thread":root,"nonce":"existing-reply"})["id"]
+    owner.call(route+"/messages/lock",{"id":reply},code=404)
+    owner.call(route+"/messages/lock",{"id":root})
+    page=member.call(route+f"/timeline?thread={root}&data=1")
+    assert page["thread_locked"] and not page["admin"] and any(row["id"]==reply for row in page["messages"])
+    assert member.call(route+"/messages/send",{"body":"Before locking","thread":root,"nonce":"existing-reply"})["id"]==reply
+    member.call(route+"/messages/send",{"body":"Blocked","thread":root},code=409)
+    owner.call(route+"/messages/send",{"body":"Blocked admin reply","thread":root},code=409)
+    member.call(route+f"/media?thread={root}&name=reply.txt",b"upload",mime="application/octet-stream",code=409)
+    scheduled={"body":"Restricted scheduled reply","thread":root,"due":int(time.time())+600,"nonce":"restricted-schedule"}
+    member.call(route+"/scheduled",scheduled,code=409)
+    owner.call(base+"/bots",{"action":"grant","id":bot["id"],"channel":channel})
+    bot_route=f"/api/v1/workspaces/{ws}/channels/{channel}/messages"
+    bearer={"Authorization":"Bearer "+bot["token"]}
+    outsider.call(bot_route,{"text":"Blocked bot reply","thread":root},headers=bearer,code=409)
+    root_created=next(row["created"] for row in page["messages"] if row["id"]==root)
+    slack={"channel":f"C{channel}","thread_ts":f"{root_created}.{root:06d}","text":"Blocked Slack reply"}
+    assert outsider.call("/api/chat.postMessage",slack,headers=bearer)["error"]=="thread_locked"
+    owner.call(route+"/messages/unlock",{"id":root})
+    assert outsider.call("/api/chat.postMessage",slack,headers=bearer)["ok"]
+    scheduled["due"]=int(time.time())+4
+    queued=member.call(route+"/scheduled",scheduled,code=201)["id"]
+    owner.call(route+"/messages/lock",{"id":root})
+
+    topic="<tag> A channel description"
+    edit={"name":"moderation-updated","topic":topic,"posting":"selected"}
+    member.call(route+"/details/update",edit,code=403)
+    for _ in range(2):
+        owner.call(route+"/details/update",edit)
+    timeline=member.call(route+"/timeline?data=1")
+    system=[row for row in timeline["messages"] if row["system_event"].startswith("channel_")]
+    assert [row["system_event"] for row in system]==["channel_renamed","channel_description_changed"]
+    assert "#moderation-test" in system[0]["body"] and "#moderation-updated" in system[0]["body"]
+    assert topic in system[1]["body"] and b"&lt;tag&gt;" in member.call(route+"/timeline")
+    member.call(route+"/messages/send",{"body":"Read-only member"},code=403)
+    member.call(route+"/media?name=restricted.txt",b"upload",mime="application/octet-stream",code=403)
+    member.call(route+"/scheduled",{**scheduled,"nonce":"denied-scheduling","due":int(time.time())+600},code=403)
+    outsider.call(bot_route,{"text":"Restricted bot"},headers=bearer,code=403)
+    assert outsider.call("/api/chat.postMessage",{"channel":f"C{channel}","text":"Restricted app"},headers=bearer)["error"]=="restricted_action"
+    hook=owner.settings(ws,"integration",{"name":"Restricted Webhook","kind":"inbound","channel":channel})["token"]
+    outsider.call("/hooks/messages",{"text":"Blocked webhook"},headers={"Authorization":"Bearer "+hook},code=403)
+    assert outsider.call("/hooks/slack/"+hook,{"text":"Blocked webhook"},code=403)==b"action_prohibited"
+    assert not member.call(base+f"/state?conversation={channel}")[0]["can_post"]
+    owner.call(route+"/details/member-posting",{"user":person,"may_post":True})
+    assert member.call(base+f"/state?conversation={channel}")[0]["can_post"]
+    granted=member.call(route+"/messages/send",{"body":"Allowed selected member"})["id"]
+    owner.call(route+"/details/update",{"posting":"managers"})
+    member.call(route+"/messages/edit",{"id":granted,"body":"Unavailable edit"},code=403)
+    owner.call(route+"/details/manager",{"user":person,"manager":True})
+    member.call(route+"/messages/send",{"body":"Allowed channel manager"})
+    owner.call(route+"/details/update",{"topic":""})
+    assert b"Cleared the channel description." in member.call(route+"/timeline")
+
+    expires=time.monotonic()+15
+    while True:
+        state=next(row["state"] for row in member.call(route+f"/scheduled?thread={root}") if row["id"]==queued)
+        if state=="failed":
+            break
+        assert time.monotonic()<expires, "Locked scheduled reply did not enter failed state"
+        time.sleep(0.2)
+    with sqlite3.connect(database) as conn:
+        assert not conn.execute("SELECT id FROM messages WHERE channel_id=? AND body=?",(channel,scheduled["body"])).fetchone()
+        count=conn.execute("SELECT count(*) FROM audit WHERE workspace_id=?",(ws,)).fetchone()[0]
+        # An exactly full final page must not offer an empty next page.
+        conn.executemany("INSERT INTO audit(workspace_id,action,detail) VALUES(?,'test.audit','Pagination fixture')",
+                         [(ws,)]*(60-(count%60)+60))
+        expected=[row[0] for row in conn.execute("SELECT id FROM audit WHERE workspace_id=? ORDER BY id DESC",(ws,))]
+    seen, cursor=[], 0
+    while True:
+        result=owner.call(base+f"/insights/audit?before={cursor}")
+        assert len(result["events"])==60
+        seen.extend(row["id"] for row in result["events"])
+        cursor=result["next"]
+        if not cursor:
+            break
+    assert seen==expected
+    member.call(base+"/insights/audit",code=403)
+
+
 def run(base, database):
     owner, member, guest, sso, outsider = (Client(base) for _ in range(5))
     assert owner.call("/health/ready") == {"status":"ready"}
@@ -757,6 +847,7 @@ def run(base, database):
     assert b"A handbook" in owner.call(chat+"/resources")
     guest.call(f"{endpoint}/c/{onboarding_private}/resources",code=404)
     assert b"Files" in member.call(endpoint+"/files")
+    moderation(owner,member,ws,database,bot,outsider)
     owner.call(endpoint+"/bots",{"action":"disable","id":bot["id"]})
     owner.call(bot_route,headers=bearer,code=401)
     assert web_api("auth.test")["error"]=="invalid_auth"

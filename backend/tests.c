@@ -117,7 +117,7 @@ static void live_scope(const app_state *state)
         "INSERT INTO workspaces(id,org_id,name,slug) VALUES(2,2,'Elsewhere','elsewhere');"
         "INSERT INTO members(workspace_id,user_id,role,seen) VALUES(2,6,'member',0);"
         "INSERT INTO channels(id,workspace_id,name,topic,kind,created_by) VALUES(90,2,'lobby','','public',6);"
-        "INSERT INTO channel_members VALUES(90,6,0);"
+        "INSERT INTO channel_members(channel_id,user_id,manager) VALUES(90,6,0);"
         "INSERT INTO sessions VALUES('live-1',1,'x',unixepoch()+60),('live-5',5,'x',unixepoch()+60),"
         "('live-6',6,'x',unixepoch()+60);", NULL, NULL, NULL) == SQLITE_OK);
     /* User 1 watches channel 1; user 5 is in workspace 1 but not channel 1; user 6 is elsewhere. */

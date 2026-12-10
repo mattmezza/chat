@@ -151,7 +151,7 @@ static bool publish_call(Context *c, const char *room)
 {
     if (!context_write(c)) return false;
     bool published=number(c->db,"SELECT 1 FROM rooms WHERE id=? AND ready=1 AND message_id IS NOT NULL","s",room);
-    if (!published && run_sql(c->db,
+    if (!published && channel_post_allowed(c->db,c->channel,c->actor->id) && run_sql(c->db,
         "INSERT INTO messages(channel_id,user_id,body,source_body,system_event) "
         "SELECT r.channel_id,r.host,CASE r.mode WHEN 'voice' THEN 'Voice call started' ELSE 'Video call started' END,"
         "'','call_started' FROM rooms r JOIN channels ch ON ch.id=r.channel_id "
@@ -366,6 +366,8 @@ bare_response *room_action(bare_request *r)
         response=problem(r,409,"This conversation is archived.");
     else if (!app->call_control)
         response=problem(r,503,"Calls are unavailable. Ask your administrator to configure Videocalls.");
+    else if (start && !channel_post_allowed(c.db,c.channel,c.actor->id))
+        response=problem(r,403,"You do not have permission to start calls in this channel.");
     else if (start)
         response=start_call(&c,app,input);
     else if (!room_id(room))
@@ -410,6 +412,10 @@ bare_response *room_action(bare_request *r)
             response=problem(r,403,"Join the call before using its controls.");
         else if (read && !strcmp(action,"events")) response=call_events(&c,room);
         else if (event) response=post_event(&c,room,input);
+        else if (claim && !channel_post_allowed(c.db,c.channel,c.actor->id))
+            response=problem(r,403,"You do not have permission to post recordings in this channel.");
+        else if (claim && thread_locked(c.db,c.channel,val(record,"message_id")))
+            response=problem(r,409,"This thread is locked.");
         else if (claim) response=meeting_recordings_enabled(app) ? claim_recording(&c,room) :
             problem(r,403,"Call recording is disabled on this server.");
         else if (leave) response=run_sql(c.db,"UPDATE participants SET left_at=unixepoch() WHERE room_id=? AND user_id=?",

@@ -178,6 +178,11 @@
                   <option value="member">Member</option><option value="manager">Manager</option>
                 </select>
               {:else}<span class="member-role">{row.manager ? "Manager" : guest ? "Guest" : "Member"}</span>{/if}
+              {#if data.can_grant_posting && !row.manager && !["admin", "owner"].includes(row.role)}
+                <label class="checkbox"><input type="checkbox" aria-label={'Allow ' + label + ' to post'}
+                  checked={Boolean(row.may_post)} disabled={actionPending}
+                  onchange={(event) => action(event, "member-posting", row)}/> Can post</label>
+              {/if}
               {#if data.can_manage && !self}<button type="button" class="icon-button" data-remove={row.id} aria-label={'Remove ' + label}
                 disabled={actionPending} onclick={(event) => action(event, "remove", row)}><Icon name="x"/></button>{/if}
             </li>

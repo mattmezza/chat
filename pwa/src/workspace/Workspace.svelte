@@ -6,7 +6,7 @@
   import Loading from "./Loading.svelte";
   import SidebarGroups from "./SidebarGroups.svelte";
   import WorkspaceIcon from "./WorkspaceIcon.svelte";
-  import { displayName, presence, unreadLabel } from "./presentation.js";
+  import { canPost, displayName, presence, unreadLabel } from "./presentation.js";
 
   let { ui } = $props();
   let profileOpen = $state(false);
@@ -18,7 +18,7 @@
   const channel = $derived($ui.channel);
   const details = $derived($ui.details);
   const dm = $derived(channel?.kind === "dm");
-  const canWrite = $derived(!channel || (channel.joined && !channel.archived));
+  const canWrite = $derived(!channel || canPost(channel));
   const status = $derived.by(() => {
     if (!me || (!me.live_call_status && me.status_until > 0 && me.status_until <= $ui.now)) return {};
     return me.live_call_status
@@ -153,7 +153,7 @@
                             aria-label="Channel members">{details.member_count}</button>{/if}
                     </div>
                     <span class="header-divider"></span>
-                    <button class="call-button" type="button" data-do="call" id="call-button" hidden={!canWrite} aria-label={callLabel}><i class="icon i-video" aria-hidden="true"></i><span>{callLabel}</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
+                    <button class="call-button" type="button" data-do="call" id="call-button" hidden={!canWrite && !(channel?.joined && !channel.archived && channel.room)} aria-label={callLabel}><i class="icon i-video" aria-hidden="true"></i><span>{callLabel}</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
                     <button class="icon-button details-button" class:selected={$ui.drawerOpen} aria-expanded={$ui.drawerOpen} data-do="details" aria-label="Toggle channel details" title="Channel details"><i class="icon i-panel-right" aria-hidden="true"></i></button>
                 </div>
             </header>
@@ -182,6 +182,9 @@
             </div>
             <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>
             <div class="conversation-notice" id="archived-notice" hidden={!channel?.archived}>This channel is archived. Use conversation details to restore it.</div>
+            {#if channel?.joined && !channel.archived && !canWrite}
+                <div class="conversation-notice">Posting is restricted in this channel.</div>
+            {/if}
             <div class="composer-area" id="composer-area" hidden={!canWrite}>
                 <p class="timezone-notice" id="timezone-notice" aria-live="polite" hidden={!$ui.timezone}>{$ui.timezone || ""}</p>
                 <div class="command-reply" id="command-reply" role="status" hidden={!$ui.commandReply}><div><strong>Only visible to you</strong><p>{$ui.commandReply || ""}</p></div>

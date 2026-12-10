@@ -6,6 +6,7 @@
   let record = $derived(data.record || {});
   let builtin = $derived(data.builtin || "");
   let mode = $state(untrack(() => data.record?.mode || "invite"));
+  let posting = $state(untrack(() => data.record?.posting || "everyone"));
   let kind = $state(untrack(() => data.bookmark?.kind || "link"));
   let duration = $state("1800");
   let title = $derived({
@@ -49,7 +50,16 @@
     <label>Channel name<input name="name" value={record.name || ""} data-focus required maxlength="80" pattern={slug}
       aria-describedby="channel-name-rules" title="Use lowercase letters, numbers, hyphens, or underscores. Start with a letter or number."/></label>
     <p class="setting-note" id="channel-name-rules">Use up to 80 lowercase letters, numbers, hyphens, or underscores. Start with a letter or number. For example, <code>product-design</code>.</p>
-    {#if view !== "convert-dm"}<label>Topic<input name="topic" value={record.topic || ""} maxlength="300" placeholder="What is this channel about?"/></label>{/if}
+    {#if view !== "convert-dm"}<label>Description<input name="topic" value={record.topic || ""} maxlength="300" placeholder="What is this channel about?"/></label>{/if}
+    {#if view === "edit-channel"}
+      <label>Who can post<select name="posting" bind:value={posting}>
+        <option value="everyone">Everyone in the channel</option>
+        <option value="managers">Workspace admins and channel managers</option>
+        <option value="selected">Admins, managers, and selected members</option>
+      </select></label>
+      {#if posting === "selected"}<p class="setting-note">Grant posting access under Manage members in the channel details.</p>{/if}
+      {#if posting !== "everyone"}<p class="setting-note">Bots and webhooks can post when “Everyone in the channel” is selected.</p>{/if}
+    {/if}
     {#if view === "new-channel"}<label class="checkbox"><input type="checkbox" name="private"/> Private channel</label>{/if}
   {:else if view === "invite"}
     {#if args.invitation}<p class="form-caption">Saving creates a new seven-day link and revokes the previous link.</p>{/if}

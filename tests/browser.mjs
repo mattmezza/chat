@@ -736,7 +736,7 @@ workflows: try {
     await owner.locator('#dialog').waitFor({state:'hidden',...timeout});
     await owner.locator('[data-do=new-channel]').first().click();
     await owner.getByLabel('Channel name').fill('browser-lab');
-    await owner.getByLabel('Topic').fill('Created by the browser test');
+    await owner.getByLabel('Description').fill('Created by the browser test');
     await owner.locator('#dialog').getByRole('button',{name:'Create channel'}).click();
     await owner.getByRole('heading',{name:'browser-lab',exact:true}).waitFor(timeout);
     await owner.locator('[data-do=new-section]').click();
@@ -777,6 +777,8 @@ workflows: try {
     await owner.locator('#audit-results table').waitFor(timeout);
     await owner.reload();
     await owner.locator('#audit-results table').waitFor(timeout);
+    assert.equal(await owner.locator('#audit-results tbody tr:last-child td').first()
+        .evaluate(cell=>getComputedStyle(cell).borderBottomWidth),'0px');
     await openRole(owner,'Integrations').click();
     const integrationActions=owner.locator('.box-actions');
     await integrationActions.getByRole('button',{name:'Manage bots'}).waitFor(timeout);
@@ -940,7 +942,7 @@ workflows: try {
     await mobile.locator(`#workspace-menu [data-switch="${ws}"][aria-current=true]`).waitFor({state:'attached',...timeout});
     await mobile.locator('#mobile-sidebar').click();
     await mobile.locator('#workspace-sidebar').waitFor(timeout);
-    await mobile.touchscreen.tap(317,120);
+    await mobile.locator('#mobile-sidebar').tap();
     await mobile.locator('#workspace-sidebar').waitFor({state:'hidden',...timeout});
     if (process.env.CHAT_SCREENSHOTS) await mobile.screenshot({path:'build/chat-mobile-dm.png'});
     const convert=owner.getByRole('button',{name:'Convert to private channel',exact:true});
@@ -1580,6 +1582,43 @@ workflows: try {
     await owner.getByText('Message edit window saved.',{exact:true}).waitFor(timeout);
     await owner.reload();
     assert.equal(await editWindow.inputValue(),'45');
+
+    const moderated=(await json(owner,endpoint+'/channel',{name:'browser-moderation'})).id;
+    const moderatedApi=`/w/${ws}/c/${moderated}`;
+    await json(member,moderatedApi+'/details/join',{});
+    const moderatedUrl=base+workspaceHome+`/channel/${moderated}-browser-moderation`;
+    await Promise.all([owner.goto(moderatedUrl),member.goto(moderatedUrl)]);
+    const moderatedRoot=await json(owner,moderatedApi+'/messages/send',{body:'Moderate this thread'});
+    const rootSelector=`#timeline [data-message="${moderatedRoot.id}"]`;
+    const ownerRoot=owner.locator(rootSelector), memberRoot=member.locator(rootSelector);
+    await memberRoot.hover();
+    await memberRoot.getByRole('button',{name:'More message actions'}).click();
+    assert.equal(await memberRoot.getByRole('button',{name:'Lock thread',exact:true}).count(),0);
+    await member.keyboard.press('Escape');
+    await memberRoot.getByRole('button',{name:'Reply in thread',exact:true}).click();
+    await member.locator('#thread-form').waitFor(timeout);
+    await ownerRoot.hover();
+    await ownerRoot.getByRole('button',{name:'More message actions'}).click();
+    await ownerRoot.getByRole('button',{name:'Lock thread',exact:true}).click();
+    await member.getByText('This thread is locked.',{exact:true}).waitFor(timeout);
+    assert.equal(await member.locator('#thread-form').isVisible(),false);
+    await ownerRoot.hover();
+    await ownerRoot.getByRole('button',{name:'More message actions'}).click();
+    await ownerRoot.getByRole('button',{name:'Unlock thread',exact:true}).click();
+    await member.locator('#thread-form').waitFor(timeout);
+    const moderationDetails=owner.getByRole('button',{name:'Toggle channel details'});
+    if (await moderationDetails.getAttribute('aria-expanded')==='false') await moderationDetails.click();
+    await owner.getByRole('button',{name:'Edit channel',exact:true}).click();
+    await owner.getByLabel('Channel name').fill('browser-announcements');
+    await owner.getByLabel('Description').fill('Announcements for the workspace');
+    await owner.getByLabel('Who can post').selectOption('selected');
+    await openRole(owner,'Save changes').click();
+    await member.getByText('Posting is restricted in this channel.',{exact:true}).first().waitFor(timeout);
+    await member.locator('#timeline').getByText('Renamed #browser-moderation to #browser-announcements.',{exact:true}).waitFor(timeout);
+    await member.locator('#timeline').getByText('Changed the channel description to “Announcements for the workspace”.',{exact:true}).waitFor(timeout);
+    await owner.getByRole('button',{name:'Manage members',exact:true}).click();
+    await owner.getByLabel('Allow Browser Member to post').check();
+    await member.locator('#thread-form').waitFor(timeout);
 
     const secondWorkspace=(await json(owner,endpoint+'/workspace',{name:'Notification Lab'})).id;
     const secondPath=`/w/${secondWorkspace}`;
