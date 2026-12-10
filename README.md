@@ -351,21 +351,21 @@ Super Simple Chat renders timelines, the sidebar, directory pages, profiles, set
 
 New messages appear in the conversation while they send. If a send fails, retry it from the message using the same delivery ID. Messages composed while offline stay in the local outbox and send when the app reconnects.
 
-The v0.8.0 loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 22.9 MiB RSS after initial owner setup and peaked at 43.8 MiB. An idle HTTP fallback check took 7.5 ms at p95 with an empty response body. A full workspace snapshot took 11.9 ms at p95 and returned 2,641 bytes in this fixture.
+The v0.9.0 loopback benchmark uses one workspace with 10,001 members, a 10,001-member channel and group, and 100,000 messages. It runs 100 requests per endpoint at eight concurrent clients on an Intel Core Ultra 5 235U Linux host. The server used 21.3 MiB RSS after initial owner setup and peaked at 33.3 MiB. An idle HTTP fallback check took 7.9 ms at p95 with an empty response body. A full workspace snapshot took 15.4 ms at p95 and returned 2,641 bytes in this fixture.
 
-Directory, permissions, and group roster HTML pages took 8.8, 8.2, and 8.7 ms at p95. A group roster search for a teammate near the end of the roster took 17.8 ms at p95. The timeline, indexed mention picker, and selective message search took 12.6, 7.8, and 8.8 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
+Directory, permissions, and group roster HTML pages took 8.4, 8.9, and 8.5 ms at p95. A group roster search for a teammate near the end of the roster took 17.9 ms at p95. The timeline, indexed mention picker, and selective message search took 13.1, 8.1, and 8.8 ms at p95. Message search uses an SQLite FTS5 index maintained when messages change. The tests exercise a synthetic fixture without calls or uploads. Call bandwidth depends on participants and TURN, and full-history searches and exports depend on SQLite, disk, and bucket performance. [Benchmark results](docs/benchmark.json)
 
 ```sh
 python3 tests/benchmark.py
 ```
 
-The write benchmark sent concurrent `@all` messages to 128 members in a busy workspace while sending 40 messages and measuring WebSocket delivery in a quiet workspace. Both had 10,000 historical messages. The two dedicated Super Simple Chat processes ran on the same Linux host as the shared configuration. Each run uses an independent SQLite writer-lock probe in the quiet workspace's database. [Write benchmark results](docs/write-benchmark.json)
+The write benchmark sent concurrent `@all` messages to 128 members in a busy workspace while sending 40 messages and measuring WebSocket delivery in a quiet workspace. Both had 10,000 historical messages. The two dedicated Super Simple Chat processes ran on the same Linux host as the shared configuration. Each run uses an independent SQLite writer-lock probe in the quiet workspace's database. The busy workspace completed 125 sends a second on the shared database and 148 on its own. Writers in the server queue in arrival order, so under that load a typical send waits longer (31 ms at p50) while the slowest wait much less. A writer in another process, such as the lock probe, competes with that queue: 2 of its 10 attempts during the busy run timed out. [Write benchmark results](docs/write-benchmark.json)
 
 | Quiet workspace p95 | Shared, idle | Shared, busy neighbor | Dedicated, busy neighbor |
 | --- | ---: | ---: | ---: |
-| Send response | 4.7 ms | 632.8 ms | 9.0 ms |
-| Writer lock probe | 0.09 ms | 629.74 ms | 0.62 ms |
-| Send to WebSocket update | 211 ms | 800 ms | 211 ms |
+| Send response | 4.2 ms | 193.6 ms | 5.8 ms |
+| Writer lock probe | 1.12 ms | 429.64 ms | 1.18 ms |
+| Send to WebSocket update | 51 ms | 201 ms | 51 ms |
 
 ```sh
 uv run --no-project --with websockets python tests/write_benchmark.py
