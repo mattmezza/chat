@@ -9,36 +9,10 @@ import {
 import { createReactions } from "./reactions.js";
 
 export function startWorkspace({
-  update, createPanels, mountRecent, mountPending, mountThread, mountAttachment, mountScheduleFields, timelineFragment, reactionFragment,
+  update, updateMini, createPanels, mountRecent, mountPending, mountThread, mountAttachment, mountScheduleFields, timelineFragment, reactionFragment,
 }) {
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
-const esc = (value) =>
-  String(value ?? "").replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        char
-      ],
-  );
-const avatar = ({ initials, color, name, id, avatar_user, avatar_version, profile_ws } = {}, presence = false) => {
-  const style = [
-    "lavender",
-    "pink",
-    "violet",
-    "teal",
-    "peach",
-    "blue",
-    "green",
-  ].includes(color)
-    ? color
-    : "lavender";
-  const user = Number(avatar_user || id), version = Number(avatar_version), ws = Number(profile_ws);
-  const inside = user > 0 && version > 0
-    ? `<img src="${ws > 0 ? "/w/" + ws : ""}/avatars/${user}?v=${version}" alt="" loading="lazy">`
-    : esc(initials || "?");
-  return `<span class="avatar-wrap"><span class="avatar ${style}" title="${esc(name)}">${inside}</span>${presence ? '<span class="presence-indicator"></span>' : ""}</span>`;
-};
 const grid = $("#body-grid");
 const detailsBody = $("#drawer-body");
 const threadScroll = () => $(".thread-reader",detailsBody);
@@ -150,52 +124,9 @@ function toast(text) {
 function showError(error) {
   toast(error.message || "Something went wrong.");
 }
-async function fragment(url, signal) {
-  const endpoint = new URL(url, location.origin).pathname;
-  const render = endpoint.endsWith("/timeline") ? timelineFragment
-    : endpoint.endsWith("/reactions") ? reactionFragment : null;
-  if (render) {
-    try {
-      return await render(url, signal);
-    } catch (error) {
-      if (error.status === 401) location.href = "/login?" + new URLSearchParams({ next: location.pathname + location.search });
-      throw error;
-    }
-  }
-  const response = await fetch(url, { signal, headers: { "Accept": "text/html" } });
-  if (!response.ok) {
-    if (response.status === 401) location.href = "/login?" + new URLSearchParams({ next: location.pathname + location.search });
-    const error = Error(response.status === 403 ? "This view requires permission." : "The view could not be loaded.");
-    error.status = response.status;
-    throw error;
-  }
-  const content = document.createElement("template");
-  content.innerHTML = await response.text();
-  for (const el of content.content.querySelectorAll("[data-local-time]")) {
-    const date = new Date(+el.dataset.localTime * 1000);
-    el.dateTime = date.toISOString();
-    el.textContent = date.toLocaleString(undefined, {
-      month: "short", day: "numeric",
-      ...(el.hasAttribute("data-clock") ? { hour: "numeric", minute: "2-digit", ...clockOptions() } : {}),
-    });
-  }
-  return content.content;
-}
-
 function clockOptions() {
   const clock = state.data?.me?.clock;
   return clock === "12" || clock === "24" ? { hour12: clock === "12" } : {};
-}
-
-function fillProfileTime(target) {
-  const clock = $("[data-profile-zone]",target);
-  if (!clock) return;
-  try {
-    clock.textContent = new Intl.DateTimeFormat(undefined, {
-      timeZone: clock.dataset.profileZone, hour: "numeric", minute: "2-digit", timeZoneName: "short",
-      ...clockOptions(),
-    }).format();
-  } catch { /* Leave the named timezone visible. */ }
 }
 
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "long" });
@@ -506,7 +437,7 @@ function refreshHeader() {
     if (!timeline.contains(card) && !detailsBody.contains(card)) continue;
     $("[data-do=join-history-call]", card)?.remove();
     const id = Number(card.dataset.message), thread = detailsBody.contains(card) ? id : 0;
-    fragment(path() + "/timeline?" + new URLSearchParams({ around: id, thread, read: "0" })).then((content) => {
+    timelineFragment(path() + "/timeline?" + new URLSearchParams({ around: id, thread, read: "0" })).then((content) => {
       const summary = $(`[data-message="${id}"]`,content);
       if (summary && card.isConnected) {
         prepareTimeline(content);
@@ -670,7 +601,7 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
   const threadAtBottom = threadBox && threadBox.scrollHeight - threadBox.scrollTop - threadBox.clientHeight < 100;
   let result;
   try {
-    result = await fragment(route + "?" + args);
+    result = await timelineFragment(route + "?" + args);
   } finally {
     clean?.();
     if (slot.chatOrder === order) slot.removeAttribute("aria-busy");
@@ -790,7 +721,7 @@ async function paginate(button) {
   if (thread) args.set("thread", thread);
   buttonPending(button, true);
   try {
-    const result = await fragment(path() + "/timeline?" + args);
+    const result = await timelineFragment(path() + "/timeline?" + args);
     const page = result.firstElementChild;
     if (generation !== selectedGeneration || !host.isConnected || scope.chatOrder !== order ||
         !page?.classList.contains("message-page")) return;
@@ -1732,7 +1663,7 @@ function format(type, field = composer) {
   }
   formatMarkup(field, type);
 }
-const reactions = createReactions({ api, fragment, showError });
+const reactions = createReactions({ api, fragment: reactionFragment, showError });
 async function emojiPicker({ reactionMessage, field = composer, status = false, onPick } = {}) {
   let canceled = false, cleanup;
   const box = popup(reactionMessage ? "Add reaction" : status ? "Choose status emoji" : "Insert emoji",
@@ -1782,7 +1713,7 @@ function previewAttachment(target) {
     const stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
     try {
       const [content, [conversation]] = await Promise.all([
-        fragment(path(scope.channel,scope.workspace) + "/timeline?" + new URLSearchParams({ thread: scope.thread, read: "0" }),signal),
+        timelineFragment(path(scope.channel,scope.workspace) + "/timeline?" + new URLSearchParams({ thread: scope.thread, read: "0" }),signal),
         api(`/w/${scope.workspace}/state?conversation=${scope.channel}`,undefined,{ signal }),
       ]);
       if (signal.aborted || controller.signal.aborted) return;
@@ -1868,8 +1799,8 @@ let meeting;
 async function runMeeting(action, value) {
   const version = selectedGeneration;
   meeting ??= import("/assets/chat/meeting.js?v=8").then(({ createMeeting }) =>
-    createMeeting({ api, path, upload, toast, esc, avatar, getState: () => state, refresh: refreshState,
-      template, fragment, prepareTimeline, nonce, renderOutbox, bindReplyComposer, loadingPlaceholder, watchTyping,
+    createMeeting({ api, path, upload, toast, updateMini, getState: () => state, refresh: refreshState,
+      fragment: timelineFragment, prepareTimeline, nonce, renderOutbox, clearOutbox, bindReplyComposer, loadingPlaceholder, watchTyping,
       openThread: async (ws, channel, thread) => {
         if (ws !== state.workspace) await switchWorkspace(ws, channel);
         if (state.workspace === ws) await selectChannel(channel, { thread });
@@ -1885,14 +1816,8 @@ const panels = createPanels({
   $,
   api,
   toast,
-  popup,
   openDialog,
-  bindForm,
-  fragment,
-  loadingPlaceholder,
   pageProgress,
-  buttonPending,
-  template,
   confirmAction,
   showPanel,
   selectChannel,
@@ -1907,9 +1832,6 @@ const panels = createPanels({
   getChannel: selected,
   viewVersion: () => viewEpoch,
   setViewUrl: setUrl,
-  modalForm,
-  fillProfileTime,
-  csrf,
   jumpToActivity,
   queued,
   discardJob,

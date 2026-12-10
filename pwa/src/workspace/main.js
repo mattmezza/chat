@@ -11,7 +11,9 @@ import ScheduleFields from "./ScheduleFields.svelte";
 import Thread from "./Thread.svelte";
 import Workspace from "./Workspace.svelte";
 
+let meeting = {};
 const ui = writable({
+  meeting,
   online: navigator.onLine,
   view: "chat",
   drawerOpen: true,
@@ -51,6 +53,10 @@ function mountPending(props) {
 flushSync(() => mount(Workspace, { target: document.body, props: { ui } }));
 startWorkspace({
   update, createPanels, mountRecent, mountPending, timelineFragment, reactionFragment,
+  updateMini(fields) {
+    meeting = { ...meeting, ...fields };
+    update({ meeting });
+  },
   mountThread: (target, props) => view(target, Thread, props),
   mountScheduleFields: (target, props) => view(target, ScheduleFields, props),
   mountAttachment: (target, props) => view(target, Attachment, props),

@@ -1,13 +1,17 @@
+import { flushSync, mount, unmount } from "svelte";
+import { writable } from "svelte/store";
+import Meeting from "./Meeting.svelte";
+import ParticipantTile from "./ParticipantTile.svelte";
 import { createVideocalls, preflight, preview } from "/assets/chat/videocalls-v0.1.0.js";
 
 export function createMeeting(ui) {
-  const { api, path, upload, toast, esc, avatar, getState, refresh, template,
+  const { api, path, upload, toast, updateMini, getState, refresh, clearOutbox,
     fragment, prepareTimeline, openThread, nonce, renderOutbox, bindReplyComposer, loadingPlaceholder, watchTyping } = ui;
   const modal = document.querySelector("#meeting");
   const root = document.querySelector("#meeting-body");
   const mini = document.querySelector("#meeting-mini");
   const $ = (name) => root.querySelector(name);
-  let call = null, position, drag;
+  let call = null, mountedCall, position, drag;
   const miniVideo = mini.querySelector("video");
   const viewport = window.visualViewport;
 
@@ -26,7 +30,7 @@ export function createMeeting(ui) {
   function syncMini(current) {
     if (!current.minimized) {
       miniVideo.srcObject = null;
-      miniVideo.hidden = true;
+      updateMini({ hasVideo: false });
       return;
     }
     const participant = [...current.links.values()].find((item) => !item.node.querySelector("video").hidden);
@@ -38,9 +42,7 @@ export function createMeeting(ui) {
       if (track) playable(miniVideo,new MediaStream([track]));
       else miniVideo.srcObject = null;
     }
-    miniVideo.hidden = !track;
-    mini.querySelector(".meeting-mini-signal").hidden = !!track;
-    mini.dataset.screen = String(!!current.screenTrack);
+    updateMini({ hasVideo: !!track, screen: !!current.screenTrack });
   }
   mini.addEventListener("pointerdown", (event) => {
     const grip = event.target.closest("[data-mini-grab]");
@@ -72,7 +74,7 @@ export function createMeeting(ui) {
   viewport?.addEventListener("scroll",fitMini);
 
   function more(open) {
-    $("[data-call=more]").setAttribute("aria-expanded",String(open));
+    render({ more: open });
   }
 
   function pendingChat() {
@@ -85,51 +87,56 @@ export function createMeeting(ui) {
       loadChat(call, true);
   });
 
-  function label(name, text, i, active, action = text) {
-    const element = $(`[data-call="${name}"]`);
-    if (!element) return;
-    element.querySelector(".icon").className = `icon i-${i}`;
-    element.querySelector("span").textContent = text;
-    element.setAttribute("aria-label", action);
-    element.title = action;
-    element.classList.toggle("active", !!active);
-    element.setAttribute("aria-pressed", String(!!active));
+  function render(fields, current = call) {
+    if (mountedCall !== current || !current) return;
+    flushSync(() => current.view.update((previous) => ({ ...previous, ...fields })));
+  }
+  function label(name, text, icon, active, action = text) {
+    if (!call || mountedCall !== call) return;
+    const control = { text, icon, active, action };
+    flushSync(() => call.view.update((previous) => ({
+      ...previous, controls: { ...previous.controls, [name]: control },
+    })));
   }
   function status(text) {
-    const element = $("#meeting-status");
-    if (element) element.textContent = text;
+    render({ status: text });
   }
   function notice(text) {
-    const element = $(".meeting-notice");
-    if (element && modal.open) {
-      element.hidden = !text;
-      element.textContent = text;
-    } else if (text) toast(text);
+    if (modal.open) render({ notice: text });
+    else if (text) toast(text);
   }
-  function recordingStatus(call) {
-    const who = [...call.recorders].map((peer) =>
-      peer === call.peer
-        ? "You"
-        : call.people.get(peer)?.name || "A participant",
-    );
-    const output = $("#recording-status");
-    if (output) {
-      output.hidden = !who.length;
-      output.textContent = who.length ? `● Recording · ${who.join(", ")}` : "";
-    }
-    const control = $("[data-call=record]");
-    if (control && call.recordings) {
-      const reserved = !call.rec && !!who.length && !call.recorders.has(call.peer);
-      control.disabled = reserved || call.rec?.recorder.state === "inactive";
-      control.title = reserved ? "Another participant is recording" : "";
-    }
+  function recordingStatus(current) {
+    const who = [...current.recorders].map((peer) => peer === current.peer
+      ? "You"
+      : current.people.get(peer)?.name || "A participant");
+    const reserved = !current.rec && who.length && !current.recorders.has(current.peer);
+    render({
+      recorders: who.length ? `● Recording · ${who.join(", ")}` : "",
+      recordBusy: !!reserved || current.rec?.recorder.state === "inactive",
+      recordTitle: reserved ? "Another participant is recording" : undefined,
+    }, current);
+  }
+  function disposeView(current) {
+    if (!current?.component) return;
+    if (mountedCall === current) clearOutbox($(".meeting-chat-feed"));
+    current.selfView?.dispose();
+    for (const link of current.links.values()) link.dispose();
+    unmount(current.component);
+    current.component = null;
+    if (mountedCall === current) mountedCall = undefined;
   }
   function markup(current) {
-    root.replaceChildren(template("meeting"));
-    $("#meeting-title").textContent = current.title;
-    mini.querySelector("[data-mini-title]").textContent = current.title;
-    for (const control of root.querySelectorAll(".meeting-actions button:not([data-call=leave])"))
-      control.disabled = true;
+    disposeView(mountedCall);
+    current.view = writable({
+      title: current.title,
+      status: "Connecting…",
+      waiting: true,
+      controls: {},
+      devices: {},
+    });
+    mountedCall = current;
+    current.component = flushSync(() => mount(Meeting, { target: root, props: { view: current.view } }));
+    updateMini({ title: current.title });
     restore(current);
     installDrawing(current);
     installChat(current);
@@ -140,7 +147,7 @@ export function createMeeting(ui) {
     releaseSpace(current, true);
     current.minimized = true;
     modal.close();
-    mini.hidden = false;
+    updateMini({ visible: true });
     fitMini();
     syncMini(current);
     watchTyping();
@@ -149,7 +156,7 @@ export function createMeeting(ui) {
   }
   function restore(current) {
     current.minimized = false;
-    mini.hidden = true;
+    updateMini({ visible: false });
     syncMini(current);
     if (!modal.open) modal.showModal();
     $("#meeting-title")?.focus();
@@ -158,11 +165,7 @@ export function createMeeting(ui) {
   }
   function renderSidebar(current, panel) {
     current.sidebar = current.sidebar === panel ? "" : panel;
-    for (const type of ["chat", "devices"]) {
-      const visible = type === current.sidebar;
-      $(`.meeting-${type}`).hidden = !visible;
-      $(`.meeting-actions [data-call=${type}]`).setAttribute("aria-expanded", String(visible));
-    }
+    render({ sidebar: current.sidebar }, current);
     if (current.sidebar === "chat") {
       watchTyping($(".meeting-chat-form"));
       pendingChat();
@@ -193,8 +196,7 @@ export function createMeeting(ui) {
         (message) => +message.dataset.message !== current.thread,
       );
       for (const reply of replies) reply.removeAttribute("id");
-      $(".meeting-chat-empty").textContent = "Messages here stay in the conversation’s call thread.";
-      $(".meeting-chat-empty").hidden = !!replies.length;
+      render({ chatEmpty: !replies.length }, current);
       const feed = $(".meeting-chat-feed");
       feed.replaceChildren(...replies);
       prepareTimeline(feed);
@@ -220,22 +222,23 @@ export function createMeeting(ui) {
       placeholder: current.title === "Call" ? "Message the call…" : `Message the call in ${current.title}`,
     });
   }
-  function tile(peer, user, isMe) {
-    const node = document.createElement("div");
-    node.className = "meeting-tile";
-    node.dataset.peer = peer;
-    node.innerHTML = `${avatar(user)}<video autoplay playsinline ${isMe ? "muted" : ""} hidden></video><span class="label">${esc(user.name)}${isMe ? " (you)" : ""}</span>`;
-    $("#video-grid").append(node);
-    return node;
+  function tile(peer, user, self, removable = false) {
+    const target = $("#video-grid");
+    const view = writable({});
+    const instance = flushSync(() => mount(ParticipantTile, { target, props: { peer, user, self, removable, view } }));
+    return {
+      node: target.lastElementChild,
+      render: (value) => flushSync(() => view.set(value)),
+      dispose: () => unmount(instance),
+    };
   }
   function playable(element, stream) {
     if (element.srcObject !== stream) element.srcObject = stream;
     if (!element.muted && call?.speaker !== undefined && element.setSinkId && element.sinkId !== call.speaker)
       element.setSinkId(call.speaker).catch(() => {});
     element.play().catch(error => {
-      const prompt = $("[data-call=play]");
-      if (prompt && error.name === "NotAllowedError" && element.isConnected && !element.muted)
-        prompt.hidden = false;
+      if (error.name === "NotAllowedError" && root.contains(element) && !element.muted)
+        render({ playPrompt: true });
     });
   }
   async function connect(intent, mode, roomId) {
@@ -283,8 +286,9 @@ export function createMeeting(ui) {
       current.canEnd = info.can_end;
       current.thread = info.thread;
       current.recordings = info.recordings;
-      $(".meeting-waiting").hidden = true;
-      current.self = tile(current.peer, state.data.me, true);
+      render({ waiting: false }, current);
+      current.selfView = tile(current.peer, state.data.me, true);
+      current.self = current.selfView.node;
       status("Connecting…");
       let mediaNotice;
       try {
@@ -311,10 +315,7 @@ export function createMeeting(ui) {
         return;
       }
       current.local = current.sdk.localStream;
-      for (const control of root.querySelectorAll(".meeting-actions button")) control.disabled = false;
-      $(".meeting-actions [data-call=chat]").disabled = !current.thread;
-      $("[data-call=end]").hidden = !current.canEnd;
-      $("[data-call=record]").hidden = !current.recordings;
+      render({ ready: true, thread: current.thread, canEnd: current.canEnd, canRecord: current.recordings }, current);
       const listen = { signal };
       current.sdk.addEventListener("participants", () => {
         syncMedia(current);
@@ -448,11 +449,9 @@ export function createMeeting(ui) {
     const camera = current.local.getVideoTracks().some(track => track.enabled && track.readyState === "live");
     label("mic", mic ? "Mute" : "Unmute", mic ? "mic" : "mic-off", mic);
     label("camera", "Camera", camera ? "video" : "video-off", camera, camera ? "Camera off" : "Camera on");
-    const miniMic = mini.querySelector("[data-call=mic]");
-    miniMic.setAttribute("aria-label", mic ? "Mute microphone" : "Unmute microphone");
-    miniMic.querySelector(".icon").className = `icon i-${mic ? "mic" : "mic-off"}`;
+    updateMini({ mic });
     const self = current.self.querySelector("video");
-    self.hidden = !camera;
+    current.selfView.render({ camera });
     if (camera) playable(self, current.local);
     addRecordingAudio(current, current.peer, current.local);
     let screen = room.screenStream?.getVideoTracks().length ? { id: current.peer, track: room.screenStream.getVideoTracks()[0] } : null;
@@ -473,33 +472,26 @@ export function createMeeting(ui) {
       const name = user?.name || "Participant";
       let link = current.links.get(id);
       if (!link || link.name !== name) {
-        link?.node.remove();
-        link = { node: tile(id, user || { name, initials: "?", color: "lavender" }, false), name, stream: new MediaStream() };
+        link?.dispose();
+        const participant = tile(id, user || { name, initials: "?", color: "lavender" }, false, !!(current.canEnd && user));
+        link = { ...participant, name, stream: new MediaStream() };
         current.links.set(id, link);
         tilesChanged = true;
-        if (current.canEnd && user) {
-          const remove = document.createElement("button");
-          remove.className = "icon-button meeting-remove";
-          remove.type = "button";
-          remove.dataset.call = "remove";
-          remove.dataset.user = user.id;
-          remove.textContent = "Remove";
-          remove.setAttribute("aria-label", `Remove ${name} from call`);
-          link.node.append(remove);
-        }
       }
       const media = tracks.get(id) || [];
       for (const track of link.stream.getTracks()) if (!media.includes(track)) link.stream.removeTrack(track);
       for (const track of media) if (!link.stream.getTracks().includes(track)) link.stream.addTrack(track);
-      link.node.dataset.connection = connected && member.connected ? "connected" : room.status;
+      link.render({
+        connection: connected && member.connected ? "connected" : room.status,
+        camera: !!(member.camera && link.stream.getVideoTracks().length),
+      });
       const video = link.node.querySelector("video");
-      video.hidden = !member.camera || !link.stream.getVideoTracks().length;
       if (link.stream.getTracks().length) playable(video, link.stream);
       addRecordingAudio(current, id, link.stream);
     }
     for (const [id, link] of current.links) {
       if (room.participants.has(id)) continue;
-      link.node.remove();
+      link.dispose();
       current.links.delete(id);
       current.strokes.delete(id);
       current.recorders.delete(id);
@@ -508,7 +500,7 @@ export function createMeeting(ui) {
       tilesChanged = true;
     }
     if (tilesChanged) reportTiles(current);
-    $("#video-grid").dataset.tiles = current.links.size + 1;
+    render({ tiles: current.links.size + 1 }, current);
     const video = $("#screen-video");
     if (screen?.track !== current.screenTrack) {
       current.screenTrack = screen?.track;
@@ -516,8 +508,7 @@ export function createMeeting(ui) {
       else video.srcObject = null;
     }
     current.activeScreen = screen?.id;
-    $(".meeting-stage").classList.toggle("sharing", !!screen);
-    $("[data-call=draw]").hidden = $("[data-call=clear]").hidden = !screen;
+    render({ sharing: !!screen }, current);
     label("screen", room.screenStream ? "Stop sharing" : "Share screen",
       room.screenStream ? "monitor" : "monitor-up", !!room.screenStream);
     redraw(current);
@@ -608,18 +599,17 @@ export function createMeeting(ui) {
       ["videoinput", "Camera", current.camera ?? current.local.getVideoTracks()[0]?.getSettings().deviceId],
       ["audiooutput", "Speaker", current.speaker],
     ];
-    for (const [kind, label, selection] of choices) {
-      const input = $(`[data-device=${kind}]`);
-      const options = [new Option("System default", "")];
-      for (const device of found.filter((candidate) => candidate.kind === kind && candidate.deviceId && candidate.deviceId !== "default"))
-        options.push(new Option(device.label || `${label} ${options.length}`, device.deviceId));
-      input.replaceChildren(...options);
-      input.value = options.some((option) => option.value === selection) ? selection : "";
-    }
+    const devices = Object.fromEntries(choices.map(([kind, label, selection]) => {
+      const options = found.filter((device) => device.kind === kind && device.deviceId && device.deviceId !== "default")
+        .map((device, index) => ({ label: device.label || label + " " + (index + 1), value: device.deviceId }));
+      return [kind, { options, value: options.some((option) => option.value === selection) ? selection : "" }];
+    }));
     const supportsOutput = typeof HTMLMediaElement.prototype.setSinkId === "function";
-    $("[data-device=audiooutput]").disabled = !supportsOutput;
-    $(".meeting-output-note").hidden = supportsOutput;
-    $("[data-call=pick-output]").hidden = !supportsOutput || !navigator.mediaDevices?.selectAudioOutput;
+    render({
+      devices,
+      speakerUnsupported: !supportsOutput,
+      pickOutput: supportsOutput && !!navigator.mediaDevices?.selectAudioOutput,
+    }, current);
   }
   async function chooseSpeaker(current, value) {
     const outputs = [...root.querySelectorAll(".meeting-tile video:not([muted])")];
@@ -631,9 +621,10 @@ export function createMeeting(ui) {
     const current = call;
     if (!device || !current?.sdk) return;
     const value = event.target.value;
-    const control = device === "audioinput" ? $("[data-call=mic]") : device === "videoinput" ? $("[data-call=camera]") : null;
-    event.target.disabled = true;
-    if (control) control.disabled = true;
+    flushSync(() => current.view.update((previous) => ({
+      ...previous, deviceBusy: device,
+      devices: { ...previous.devices, [device]: { ...previous.devices[device], value } },
+    })));
     try {
       const selection = value || (device === "audiooutput" ? "" : (await navigator.mediaDevices.enumerateDevices()).find(
         (item) => item.kind === device && item.deviceId && item.deviceId !== "default",
@@ -650,8 +641,7 @@ export function createMeeting(ui) {
       notice(reason.message);
       devices(current).catch(() => {});
     } finally {
-      event.target.disabled = false;
-      if (control) control.disabled = false;
+      render({ deviceBusy: "" }, current);
     }
   });
   function installDrawing(current) {
@@ -801,7 +791,7 @@ export function createMeeting(ui) {
           cleanUp();
           if (current === call) {
             label("record", "Saving recording…", "circle-dot", true);
-            $("[data-call=record]").disabled = true;
+            render({ recordBusy: true }, current);
           }
           const recording = new Blob(buffers, { type: recorder.mimeType || "video/webm" });
           const name = `Meeting recording ${new Date().toISOString().slice(0, 19).replaceAll(":", "-")}.${recording.type.includes("mp4") ? "mp4" : "webm"}`;
@@ -831,7 +821,7 @@ export function createMeeting(ui) {
             current.recorders.delete(current.peer);
             if (current === call) {
               label("record", "Record", "circle-dot", false);
-              $("[data-call=record]").disabled = false;
+              render({ recordBusy: false }, current);
               recordingStatus(current);
               reportTiles(current);
             }
@@ -889,10 +879,10 @@ export function createMeeting(ui) {
       miniVideo.srcObject = null;
       if (modal.open) modal.close();
       watchTyping();
-      mini.hidden = true;
+      updateMini({ visible: false });
     }
     if (recording) await recording.finished;
-    if (!call) root.replaceChildren();
+    disposeView(current);
     if (departure) await departure;
     refresh().catch(() => {});
   }
@@ -928,7 +918,7 @@ export function createMeeting(ui) {
         await devices(current);
       }
       else if (command === "play") {
-        button.hidden = true;
+        render({ playPrompt: false }, current);
         for (const video of root.querySelectorAll(".meeting-tile video")) {
           if (!video.muted && video.srcObject) playable(video, video.srcObject);
         }
@@ -945,7 +935,7 @@ export function createMeeting(ui) {
       }
       else if (command === "draw") {
         current.drawing = !current.drawing;
-        $(".screen-stage").classList.toggle("drawing", current.drawing);
+        render({ drawing: current.drawing }, current);
         label(
           "draw",
           current.drawing ? "Stop annotating" : "Annotate",

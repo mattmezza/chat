@@ -4,7 +4,8 @@
   import { displayName } from "./presentation.js";
 
   let { job, key, person, delivery } = $props();
-  const created = job.created || Math.floor(Date.now() / 1000);
+  const fallback = Math.floor(Date.now() / 1000);
+  const created = $derived(job.created || fallback);
   const name = $derived(displayName(person, person.show_display));
   const labels = {
     sending: "Sending…",

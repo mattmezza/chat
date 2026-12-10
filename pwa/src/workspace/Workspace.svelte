@@ -231,16 +231,17 @@
 <dialog id="dialog" class="dialog"><div id="dialog-body"></div></dialog>
 <dialog id="attachment-viewer" class="dialog attachment-viewer" aria-labelledby="attachment-title"></dialog>
 <dialog id="meeting" class="meeting" aria-labelledby="meeting-title"><div id="meeting-body"></div></dialog>
-<section class="meeting-mini" id="meeting-mini" aria-label="Active call" inert={$ui.progressing} hidden>
+<section class="meeting-mini" id="meeting-mini" aria-label="Active call" inert={$ui.progressing} hidden={!$ui.meeting.visible}
+  data-screen={String(Boolean($ui.meeting.screen))}>
     <div class="meeting-mini-preview" data-mini-grab>
-        <video autoplay playsinline muted hidden aria-label="Live call preview"></video>
-        <span class="meeting-mini-signal"><i class="icon i-video" aria-hidden="true"></i><span>Call in progress</span></span>
+        <video autoplay playsinline muted hidden={!$ui.meeting.hasVideo} aria-label="Live call preview"></video>
+        <span class="meeting-mini-signal" hidden={$ui.meeting.hasVideo}><i class="icon i-video" aria-hidden="true"></i><span>Call in progress</span></span>
         <span class="meeting-mini-live" aria-hidden="true"><span></span> Live</span>
     </div>
     <div class="meeting-mini-toolbar">
-        <button type="button" class="meeting-mini-title" data-call="restore"><span data-mini-title></span><small>Return to call</small></button>
+        <button type="button" class="meeting-mini-title" data-call="restore"><span data-mini-title>{$ui.meeting.title || ""}</span><small>Return to call</small></button>
         <button type="button" class="icon-button" data-mini-grab aria-label="Move call preview with arrow keys" title="Drag to move"><i class="icon i-chevrons-up-down" aria-hidden="true"></i></button>
-        <button type="button" class="icon-button" data-call="mic" aria-label="Mute microphone"><i class="icon i-mic" aria-hidden="true"></i></button>
+        <button type="button" class="icon-button" data-call="mic" aria-label={$ui.meeting.mic !== false ? "Mute microphone" : "Unmute microphone"}><i class="icon i-{$ui.meeting.mic !== false ? "mic" : "mic-off"}" aria-hidden="true"></i></button>
         <button type="button" class="icon-button meeting-mini-leave" data-call="leave" aria-label="Leave call"><i class="icon i-phone-off" aria-hidden="true"></i></button>
     </div>
 </section>
