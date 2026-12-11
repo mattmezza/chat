@@ -202,7 +202,9 @@ function applyPreferences(me = {}) {
   for (const [attr, key, fallback] of [
     ["gradient", "gradient", false],
     ["format", "format_toolbar", true], ["compact", "compact", false],
+    ["compactMobileOnly", "compact_mobile_only", false],
     ["messageAvatars", "show_message_avatars", true],
+    ["hideAvatarsOnMobile", "hide_message_avatars_on_mobile", false],
     ["previews", "previews", true], ["unreadOnly", "unread_only", false],
     ["linkPreviews", "link_previews", true],
     ["railLabels", "rail_labels", true], ["motion", "reduced_motion", false],

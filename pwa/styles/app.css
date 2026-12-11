@@ -2631,7 +2631,11 @@ a {
 :root[data-format="false"] .composer-format { display: none; }
 :root[data-previews="false"] .message-image { display: none; }
 :root[data-message-avatars="false"] .message > :is(.author-avatar,.avatar-wrap,.avatar) { display: none; }
-:root[data-compact="true"] .message { padding-block: 4px; }
+:root[data-compact="true"]:not([data-compact-mobile-only="true"]) :is(.message, #drawer-body .message) { padding-block: 4px; }
+@media (max-width: 620px) {
+  :root[data-hide-avatars-on-mobile="true"] .message > :is(.author-avatar,.avatar-wrap,.avatar) { display: none; }
+  :root[data-compact="true"][data-compact-mobile-only="true"] :is(.message, #drawer-body .message) { padding-block: 4px; }
+}
 :root[data-rail-labels="false"] .rail-button > span { display: none; }
 :root[data-unread-only="true"] .side-row:not(.on,.unread) { display: none; }
 :root[data-contrast="true"] { --line: var(--line-strong); --muted-2: var(--text); }
@@ -2674,6 +2678,13 @@ a {
 .preference-card input:not([type="checkbox"],[type="file"]), .preference-card select { width: 100%; background: var(--canvas); }
 .form-stack label.preference-check, .dialog-content label.preference-check { display: flex; align-items: center; gap: 9px; min-height: 27px; cursor: pointer; }
 .preference-check input { accent-color: var(--brand); width: 16px; height: 16px; margin: 0; }
+.preference-dependent { display: grid; gap: 5px; }
+.preference-child {
+  margin-inline-start: 7px;
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--line-strong);
+  color: var(--muted);
+}
 .preference-subform { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .preference-actions, .photo-upload { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .profile-photo { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }

@@ -8,6 +8,8 @@
   const tab = $derived(data.tab);
   const section = $derived(data.sections.find(s => s.id === tab));
   let account = $state(untrack(() => data.account));
+  let showAvatars = $state(untrack(() => Boolean(account.show_message_avatars ?? true)));
+  let compact = $state(untrack(() => Boolean(account.compact)));
   let photo = $state(untrack(() => data.account));
   let busy = $state(false);
   let nav, bio = $state(), bioCount = $state(0);
@@ -222,8 +224,18 @@
             {@render choices("message_size","Message text size",account.message_size,[["standard","Standard"],["small","Small"],["large","Large"],["extra-large","Extra large"]])}
             {@render choices("message_time","Message timestamps",account.message_time,[["clock","Clock time"],["relative","Relative time"]])}
             {@render check("show_display","Prefer display names throughout Super Simple Chat",false)}
-            {@render check("show_message_avatars","Show message avatars",true)}
-            {@render check("compact","Use compact spacing between messages",false)}
+            <div class="preference-dependent">
+              <label class="preference-check"><input name="show_message_avatars" type="checkbox" bind:checked={showAvatars}><span>Show message avatars</span></label>
+              <div class="preference-child" hidden={!showAvatars}>
+                {@render check("hide_message_avatars_on_mobile", "Hide message avatars on mobile", false)}
+              </div>
+            </div>
+            <div class="preference-dependent">
+              <label class="preference-check"><input name="compact" type="checkbox" bind:checked={compact}><span>Use compact spacing between messages</span></label>
+              <div class="preference-child" hidden={!compact}>
+                {@render check("compact_mobile_only", "Use compact spacing only on mobile", false)}
+              </div>
+            </div>
             {@render check("previews","Show image previews in conversations",true)}
             {@render check("link_previews","Automatically preview links in conversations",true)}
             <fieldset class="reaction-preferences"><legend>Quick reactions</legend>
