@@ -2029,7 +2029,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     const quickScheduled=inline.getByText('Quick scheduling fixture',{exact:true});
     await quickScheduled.waitFor(timeout);
     assert.equal(await quickScheduled.count(),1);
-    assert.equal(await owner.locator('#message-body').inputValue(),'');
+    await owner.waitForFunction(()=>document.querySelector('#message-body')?.value==='',null,timeout);
     assert.equal(await owner.getByRole('dialog',{name:'Schedule message'}).isVisible(),false);
     await inline.getByRole('button',{name:'Cancel',exact:true}).click();
     await owner.getByRole('dialog',{name:'Cancel scheduled message'}).getByRole('button',{name:'Cancel message',exact:true}).click();
