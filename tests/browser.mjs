@@ -1538,6 +1538,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     },{times:1});
     await openRole(owner,'Recent chats').click();
     await recent.getByRole('status').getByText('Loading recent chats…',{exact:true}).waitFor(timeout);
+    await recent.evaluate(el=>Promise.all(el.getAnimations().map(animation=>animation.finished)));
     const recentLoading=await recent.boundingBox();
     completeRecent();
     await recent.getByRole('link',{name:/group-browser/}).waitFor(timeout);
@@ -1627,7 +1628,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     const backThread=mobile.getByRole('button',{name:'Back to conversation',exact:true});
     await backThread.waitFor(timeout);
     assert.equal((await mobile.locator('#drawer').boundingBox()).width,390);
-    assert.equal(await editor(mobile).isVisible(),false);
+    assert.equal(await mobile.locator('#content').evaluate(el=>el.inert),true);
     assert.equal(await mobile.locator('#thread-form .cm-content').getAttribute('aria-label'),'Reply in #general');
     assert.ok(await mobile.locator('#thread-form').evaluate(el=>innerHeight-el.getBoundingClientRect().bottom>=16));
     await backThread.click();
@@ -1640,13 +1641,30 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobileMore.click();
     await mobile.touchscreen.tap(170,82);
     await mobileMenu.waitFor({state:'hidden',...timeout});
-    await mobile.locator('#mobile-sidebar').click();
-    assert.equal(await mobile.locator('.sidebar').evaluate(node=>node.getBoundingClientRect().right),390);
+    const mobileNav=mobile.locator('#mobile-sidebar');
+    const sidebarMotion=await mobileNav.evaluate(trigger=>{
+        const sidebar=document.querySelector('#workspace-sidebar');
+        trigger.click();
+        const slide=sidebar.getAnimations().find(animation=>animation.transitionProperty==='translate');
+        return slide?.effect.getKeyframes().map(frame=>frame.translate);
+    });
+    assert.equal(parseFloat(sidebarMotion?.[0]),-390);
+    await mobile.waitForFunction(()=>document.querySelector('#workspace-sidebar').getBoundingClientRect().right===innerWidth);
+    const exitMotion=await mobileNav.evaluate(trigger=>{
+        const sidebar=document.querySelector('#workspace-sidebar');
+        trigger.click();
+        const slide=sidebar.getAnimations().find(animation=>animation.transitionProperty==='translate');
+        return {inert:sidebar.inert,translate:slide?.effect.getKeyframes().at(-1).translate};
+    });
+    assert.equal(exitMotion.inert,true);
+    assert.equal(parseFloat(exitMotion.translate),-390);
+    await mobile.locator('.sidebar').waitFor({state:'hidden',...timeout});
+    await mobileNav.click();
     assert.equal(await mobile.locator('#sidebar-groups button.side-add[data-do=dms]').count(),0);
     assert.equal(await mobile.locator('#sidebar-groups .side-heading [data-do=dms]').count(),1);
     await mobile.locator('.sidebar-activity').click();
     await mobile.getByRole('heading',{name:'Activity',exact:true}).waitFor(timeout);
-    assert.equal(await mobile.locator('.sidebar').isVisible(),false);
+    await mobile.locator('.sidebar').waitFor({state:'hidden',...timeout});
     assert.ok(await mobile.locator('#panel-page').evaluate(el=>el.scrollWidth<=el.clientWidth));
     await openRole(mobile,'Search workspace').click();
     await mobile.getByRole('searchbox').waitFor(timeout);
@@ -1676,6 +1694,21 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobile.getByLabel('Color scheme').selectOption('dark');
     await openRole(mobile,'Save preferences').click();
     await mobile.waitForFunction(()=>document.documentElement.dataset.theme==='dark',{},timeout);
+    await mobile.goto(prefsURL+'accessibility');
+    const reduceAnimation=mobile.getByRole('checkbox',{name:'Reduce animation',exact:true});
+    await reduceAnimation.check();
+    await openRole(mobile,'Save preferences').click();
+    await mobile.waitForFunction(()=>document.documentElement.dataset.motion==='true',{},timeout);
+    await mobile.reload();
+    assert.equal(await reduceAnimation.isChecked(),true);
+    assert.equal(await mobile.locator('#dialog').evaluate(el=>getComputedStyle(el).transitionProperty),'none');
+    await reduceAnimation.uncheck();
+    await openRole(mobile,'Save preferences').click();
+    await mobile.waitForFunction(()=>document.documentElement.dataset.motion==='false',{},timeout);
+    await mobile.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(await mobile.locator('#dialog').evaluate(el=>getComputedStyle(el).transitionProperty),'none');
+    assert.equal(await mobile.locator('.preference-content').evaluate(el=>getComputedStyle(el).animationName),'none');
+    await mobile.emulateMedia({reducedMotion:'no-preference'});
     await mobile.goto(base+`/app/${workspaceKey}/channel/${channel}-general`);
     await openRole(mobile,'general').click();
     await mobile.locator('#drawer').getByText('Public channel',{exact:true}).waitFor(timeout);
@@ -1689,7 +1722,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal(await mobile.locator('.sidebar').isVisible(),true);
     await mobile.locator('.new-chat').click();
     await mobile.locator('#conversation').getByRole('heading',{name:'New direct message'}).waitFor(timeout);
-    assert.equal(await mobile.locator('.sidebar').isVisible(),false);
+    await mobile.locator('.sidebar').waitFor({state:'hidden',...timeout});
     await mobileRecipient.fill('Browser Member');
     await mobile.getByRole('option',{name:/Browser Member/}).tap();
     await message(mobile,'One-to-one history survives closing');
@@ -1702,7 +1735,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobile.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
     await mobile.locator('#mobile-sidebar').click();
     await mobile.getByRole('link',{name:'browser-lab',exact:true}).click();
-    assert.equal(await mobile.locator('.sidebar').isVisible(),false);
+    await mobile.locator('.sidebar').waitFor({state:'hidden',...timeout});
     assert.equal(await mobile.locator('#mobile-sidebar').getAttribute('aria-expanded'),'false');
     assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
     if (process.env.CHAT_SCREENSHOTS) {
@@ -1742,7 +1775,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     const mobileRecent=mobile.getByRole('dialog',{name:'Recent chats'});
     await mobileRecent.getByRole('link',{name:/browser-lab/}).click();
     await mobile.getByRole('heading',{name:'browser-lab',level:1}).waitFor(timeout);
-    assert.equal(await mobile.locator('.sidebar').isVisible(),false);
+    await mobile.locator('.sidebar').waitFor({state:'hidden',...timeout});
     await owner.goto(base+'/?w='+ws+'&c='+channel);
     await owner.getByRole('heading',{name:'general',level:1}).waitFor(timeout);
     await owner.locator('[data-do=channel-members]').click();

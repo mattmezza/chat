@@ -193,7 +193,7 @@
 /* Keep route changes local to the content and keep scrollers stable. */
 :is(.motion-page, .auth-card, .auth-stage-inner, .offline-card, .motion-new-message,
     .pending-recovery, .form-error, .channel-preview-banner, .side-section > [id]:not([hidden]),
-    .attachment-preview[data-image-state="ready"] img, .attachment-image[data-image-state="ready"] img) {
+    .attachment-preview[data-image-state="ready"] img, .motion-reaction) {
   animation: var(--motion-appear, none) var(--motion-surface) var(--motion-enter-ease);
 }
 :is(.auth-stage-inner, .motion-new-message) { --motion-appear-y: 5px; }
@@ -220,7 +220,6 @@
   }
 }
 .message { transition: background-color var(--motion-surface) ease-out, box-shadow var(--motion-surface) ease-out; }
-.reaction.mine > span:first-child { animation: var(--motion-appear, none) var(--motion-menu) var(--motion-enter-ease); }
 
 .loading-spinner, button[aria-busy="true"]::before, .auth-spinner {
   animation: var(--motion-spin, none) .7s linear infinite;

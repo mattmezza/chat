@@ -308,6 +308,7 @@ a {
 }
 .shell {
   height: 100dvh;
+  position: relative;
   display: grid;
   grid-template-rows: 60px minmax(0, 1fr);
   overflow: hidden;
@@ -4251,10 +4252,9 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
 }
 
 @media (max-width: 620px), (max-width: 920px) and (pointer: coarse) {
-  .shell { position: relative; }
   .shell:has(#body-grid.thread-open) .side-dismiss { display: none; }
   .thread-drawer .drawer {
-    inset: 0; width: auto; border: 0; box-shadow: none;
+    inset: 0; width: auto; border: 0; box-shadow: none; z-index: 13;
     padding: 0 var(--chat-inset-right) var(--chat-inset-bottom) var(--chat-inset-left);
   }
   .thread-drawer .drawer-head {

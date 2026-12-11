@@ -45,6 +45,7 @@ export function createReactions({ api, fragment, showError }) {
       pill = document.createElement("button");
       pill.type = "button";
       pill.className = "reaction";
+      if (message.isConnected) pill.classList.add("motion-reaction");
       pill.dataset.action = "reaction";
       pill.dataset.emoji = emoji;
       const symbol = document.createElement("span");

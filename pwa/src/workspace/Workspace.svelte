@@ -264,7 +264,7 @@
     </aside>
 </main>
 <button type="button" class="side-dismiss" data-do="dismiss-side" aria-label="Close side panel" tabindex="-1"></button>
-<div class="pop-menu workspace-menu" id="workspace-menu" hidden={!workspaceOpen} inert={!workspaceOpen}>
+<div class="pop-menu workspace-menu" id="workspace-menu" hidden={!workspaceOpen || fullThread} inert={!workspaceOpen || fullThread}>
     <div class="pop-profile"><b>Workspaces</b></div>
     {#each ($ui.data?.workspaces || []) as workspace (workspace.id)}
         {@const count = $ui.data.unread_by_workspace?.find((row) => row.workspace === workspace.id)?.unread || 0}
