@@ -111,9 +111,7 @@
   border-radius: 50%;
   width: 15px;
   height: 15px;
-  animation: auth-spin .7s linear infinite;
 }
-@keyframes auth-spin { to { transform: rotate(360deg); } }
 .auth-page .login-sso { width: 100%; display: flex; border: 1px solid var(--auth-border); color: var(--auth-ink); background: var(--auth-inset); }
 .auth-page .login-sso:hover { border-color: var(--auth-action); }
 .auth-page .login-sso[href=""] { display: none; }
@@ -171,9 +169,7 @@
 .auth-stage-inner {
   position: relative;
   width: min(100%, 440px);
-  animation: auth-arrive 650ms cubic-bezier(.17,.8,.39,1) both;
 }
-@keyframes auth-arrive { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
 .auth-window {
   border: 1px solid #8eacdb55;
   border-radius: 17px;
@@ -212,13 +208,11 @@
   background: #203d54;
   box-shadow: 0 13px 28px #08152d77;
   padding: 10px 13px;
-  animation: auth-float 5s ease-in-out infinite;
 }
 .auth-window-call .icon { color: #a8e8d5; font-size: 18px; }
 .auth-window-call div { display: grid; gap: 2px; }
 .auth-window-call strong { font-size: 13px; }
 .auth-window-call div span { color: #c3d9ee; font-size: 11px; }
-@keyframes auth-float { 50% { transform: translateY(-7px); } }
 .auth-stage-copy { color: #c3d4ef; margin: 60px 0 0; text-align: center; font-size: 15px; }
 .auth-stage-copy strong { display: block; color: #f0f6ff; font-size: clamp(18px, 2.2vw, 28px); letter-spacing: -.035em; margin-bottom: 5px; }
 @media (max-width: 828px) {
@@ -231,7 +225,4 @@
     background: radial-gradient(ellipse at 100% 0, #7396f91b, transparent 50%);
   }
   .auth-card { margin-top: clamp(36px, 7vh, 70px); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .auth-stage-inner, .auth-window-call { animation: none; }
 }

@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { get, writable } from "svelte/store";
 import Meeting from "./Meeting.svelte";
+import { afterExit } from "../motion.js";
 import { callPreference, rememberCallPreference } from "./device-preferences.js";
 import ParticipantTile from "./ParticipantTile.svelte";
 import { createBackgroundProcessor, supportsBackgroundEffects } from "/assets/chat/background-effects.mjs";
@@ -960,7 +961,7 @@ export function createMeeting(ui) {
       updateMini({ visible: false });
     }
     if (recording) await recording.finished;
-    disposeView(current);
+    afterExit(modal, () => disposeView(current));
     if (departure) await departure;
     refresh().catch(() => {});
   }

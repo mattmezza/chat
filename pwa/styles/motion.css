@@ -1,0 +1,241 @@
+:root {
+  --motion-control: 0ms;
+  --motion-menu: 0ms;
+  --motion-surface: 0ms;
+  --motion-panel: 0ms;
+  --motion-exit: 0ms;
+  --motion-enter-ease: cubic-bezier(.16, 1, .3, 1);
+  --motion-exit-ease: cubic-bezier(.4, 0, 1, 1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="true"]) {
+    --motion-control: 100ms;
+    --motion-menu: 145ms;
+    --motion-surface: 180ms;
+    --motion-panel: 220ms;
+    --motion-exit: 125ms;
+    --motion-press: .97;
+    --motion-appear: chat-appear;
+    --motion-spin: chat-spin;
+    --motion-pulse: chat-pulse;
+  }
+}
+
+/* Cancel a transition already in flight when either setting changes. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, *::backdrop { transition-property: none !important; }
+}
+:root[data-motion="true"] {
+  & *, & *::before, & *::after, & *::backdrop { transition-property: none !important; }
+}
+
+@keyframes chat-appear { from { opacity: var(--motion-start-opacity, .55); translate: 0 var(--motion-appear-y, 0px); } }
+@keyframes chat-spin { to { rotate: 1turn; } }
+@keyframes chat-pulse { to { opacity: .5; } }
+
+/* Feedback is immediate. Only the visual state of a control eases. */
+:where(button, a, summary, input, textarea, select, .message-actions, .participant-tile) {
+  transition-property: background-color, border-color, color, box-shadow, opacity, scale;
+  transition-duration: var(--motion-control);
+  transition-timing-function: ease-out;
+}
+:where(.primary, .secondary, .icon-button, .send-button, .call-button, .meeting-control, .reaction):active:not(:disabled) {
+  scale: var(--motion-press, none);
+}
+:is(.section-toggle, .call-options-trigger, .schedule-trigger) > .icon {
+  transition: rotate var(--motion-menu) var(--motion-enter-ease);
+}
+:is(.section-toggle, .call-options-trigger, .schedule-trigger)[aria-expanded="true"] > .icon { rotate: .5turn; }
+.section-toggle[aria-expanded="true"] > .icon { rotate: .25turn; }
+
+/* Menus move a few pixels away from the control that opened them. */
+:is(.pop-menu, .mention-menu, .message-menu, .reaction-people) {
+  --menu-x: 0px;
+  --menu-y: -6px;
+  --menu-duration: var(--motion-menu);
+  opacity: 1;
+  translate: none;
+  transition: opacity var(--menu-duration) var(--motion-enter-ease),
+    translate var(--menu-duration) var(--motion-enter-ease),
+    display var(--menu-duration) allow-discrete, overlay var(--menu-duration) allow-discrete;
+}
+:is(.schedule-options, .mention-menu:not(.profile-bio *), [data-placement="above"]) { --menu-y: 6px; }
+@media (min-width: 621px) {
+  .pop-menu.workspace-menu { --menu-x: -6px; --menu-y: 0px; }
+}
+:is(.pop-menu, .mention-menu)[hidden], :is(.message-menu, .reaction-people):not(:popover-open) {
+  --menu-duration: var(--motion-exit);
+  opacity: 0;
+  translate: var(--menu-x) var(--menu-y);
+  pointer-events: none;
+  interactivity: inert;
+}
+@starting-style {
+  :is(.pop-menu, .mention-menu):not([hidden]), :is(.message-menu, .reaction-people):popover-open {
+    opacity: 0;
+    translate: var(--menu-x) var(--menu-y);
+  }
+}
+
+/* Let native dialogs close and restore focus before their visual exit ends. */
+:is(.dialog, .meeting) {
+  --dialog-y: 10px;
+  --dialog-scale: .985;
+  --dialog-duration: var(--motion-surface);
+  --dialog-ease: var(--motion-enter-ease);
+  opacity: 1;
+  translate: none;
+  scale: none;
+  transition: opacity var(--dialog-duration) var(--dialog-ease),
+    translate var(--dialog-duration) var(--dialog-ease), scale var(--dialog-duration) var(--dialog-ease),
+    display var(--dialog-duration) allow-discrete, overlay var(--dialog-duration) allow-discrete;
+}
+.dialog:has(.recent-chats) {
+  --dialog-y: var(--recent-motion-y, -6px);
+  --dialog-scale: 1;
+}
+:is(.dialog, .meeting):not([open]) {
+  --dialog-duration: var(--motion-exit);
+  --dialog-ease: var(--motion-exit-ease);
+  opacity: 0;
+  translate: 0 var(--dialog-y);
+  scale: var(--dialog-scale);
+  pointer-events: none;
+  interactivity: inert;
+}
+:is(.dialog, .meeting)::backdrop {
+  opacity: 1;
+  transition: opacity var(--dialog-duration) ease-out, display var(--dialog-duration) allow-discrete,
+    overlay var(--dialog-duration) allow-discrete;
+}
+:is(.dialog, .meeting):not([open])::backdrop { opacity: 0; pointer-events: none; }
+@starting-style {
+  :is(.dialog, .meeting)[open] { opacity: 0; translate: 0 var(--dialog-y); scale: var(--dialog-scale); }
+  :is(.dialog, .meeting)[open]::backdrop { opacity: 0; }
+}
+
+/* Edge panels follow the same path in both directions. */
+:is(.drawer, .meeting-chat, .meeting-devices) {
+  --panel-travel: 36px;
+  --panel-duration: var(--motion-panel);
+  --panel-ease: var(--motion-enter-ease);
+  opacity: 1;
+  translate: none;
+  transition: opacity var(--panel-duration) var(--panel-ease), translate var(--panel-duration) var(--panel-ease),
+    display var(--panel-duration) allow-discrete;
+}
+.no-drawer .drawer, :is(.meeting-chat, .meeting-devices)[hidden] {
+  --panel-duration: var(--motion-surface);
+  --panel-ease: var(--motion-exit-ease);
+  opacity: 0;
+  translate: var(--panel-travel) 0;
+  pointer-events: none;
+}
+:is(.meeting-chat, .meeting-devices)[hidden] { position: absolute; inset: 0 0 0 auto; z-index: 1; }
+@starting-style {
+  .body-grid:not(.no-drawer) .drawer, :is(.meeting-chat, .meeting-devices):not([hidden]) {
+    opacity: 0;
+    translate: var(--panel-travel) 0;
+  }
+}
+@media (min-width: 921px) {
+  /* Release the grid column immediately while the closing drawer still paints at the edge. */
+  .no-drawer .drawer {
+    position: absolute;
+    inset: var(--top-height) var(--chat-inset-right) var(--chat-inset-bottom) auto;
+    width: var(--closing-drawer-width, var(--drawer-width));
+    z-index: 10;
+  }
+}
+@media (max-width: 920px) {
+  .drawer { --panel-travel: 100%; }
+  .side-dismiss {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--motion-surface) ease-out, display var(--motion-surface) allow-discrete;
+  }
+  .shell:has(.side-open, .body-grid:not(.no-drawer)) .side-dismiss { opacity: 1; pointer-events: auto; }
+  @starting-style {
+    .shell:has(.side-open, .body-grid:not(.no-drawer)) .side-dismiss { opacity: 0; }
+  }
+}
+@media (max-width: 620px) {
+  .body-grid > :is(.rail, .sidebar) {
+    translate: none;
+    transition: translate var(--motion-panel) var(--motion-enter-ease), display var(--motion-panel) allow-discrete;
+  }
+  .body-grid:not(.side-open) > :is(.rail, .sidebar) {
+    translate: -100vw 0;
+    transition-timing-function: var(--motion-exit-ease);
+    transition-duration: var(--motion-surface);
+  }
+  @starting-style {
+    .body-grid.side-open > :is(.rail, .sidebar) { translate: -100vw 0; }
+  }
+}
+@media (max-width: 690px), (max-height: 520px) and (pointer: coarse) {
+  .meeting { --dialog-scale: 1; }
+  :is(.meeting-chat, .meeting-devices) { --panel-travel: 100%; }
+  .meeting-more {
+    opacity: 0;
+    translate: 0 6px;
+    interactivity: inert;
+    transition: opacity var(--motion-menu) var(--motion-enter-ease),
+      translate var(--motion-menu) var(--motion-enter-ease), display var(--motion-menu) allow-discrete;
+  }
+  .meeting-more-button[aria-expanded="true"] + .meeting-more { opacity: 1; translate: none; interactivity: auto; }
+  @starting-style {
+    .meeting-more-button[aria-expanded="true"] + .meeting-more { opacity: 0; translate: 0 6px; }
+  }
+}
+
+/* Keep route changes local to the content and keep scrollers stable. */
+:is(.motion-page, .auth-card, .auth-stage-inner, .offline-card, .motion-new-message,
+    .pending-recovery, .form-error, .channel-preview-banner, .side-section > [id]:not([hidden]),
+    .attachment-preview[data-image-state="ready"] img, .attachment-image[data-image-state="ready"] img) {
+  animation: var(--motion-appear, none) var(--motion-surface) var(--motion-enter-ease);
+}
+:is(.auth-stage-inner, .motion-new-message) { --motion-appear-y: 5px; }
+.top-profile .avatar-status-badge { animation: var(--motion-appear, none) var(--motion-menu) var(--motion-enter-ease); }
+:is(.toast, .meeting-mini, .timeline-latest, .network, .call-banner, .page-progress) {
+  --notice-y: 0px;
+  opacity: 1;
+  translate: none;
+  transition: opacity var(--motion-menu) var(--motion-enter-ease),
+    translate var(--motion-menu) var(--motion-enter-ease), display var(--motion-menu) allow-discrete;
+}
+.toast, .timeline-latest { --notice-y: 6px; }
+.meeting-mini { --notice-y: -6px; }
+:is(.toast, .meeting-mini, .timeline-latest, .network, .call-banner, .page-progress)[hidden] {
+  opacity: 0;
+  translate: 0 var(--notice-y);
+  pointer-events: none;
+  interactivity: inert;
+}
+@starting-style {
+  :is(.toast, .meeting-mini, .timeline-latest, .network, .call-banner, .page-progress):not([hidden]) {
+    opacity: 0;
+    translate: 0 var(--notice-y);
+  }
+}
+.message { transition: background-color var(--motion-surface) ease-out, box-shadow var(--motion-surface) ease-out; }
+.reaction.mine > span:first-child { animation: var(--motion-appear, none) var(--motion-menu) var(--motion-enter-ease); }
+
+.loading-spinner, button[aria-busy="true"]::before, .auth-spinner {
+  animation: var(--motion-spin, none) .7s linear infinite;
+}
+.loading-skeleton { animation: var(--motion-pulse, none) 1.6s .35s ease-in-out infinite alternate; }
+:is(.sidebar-skeleton, .meeting-waiting, .recent-status) {
+  --motion-start-opacity: 0;
+  animation: var(--motion-appear, none) var(--motion-control) ease-out both;
+}
+:is(.attachment-image, .attachment-preview)[data-image-state="loading"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--soft-2);
+  opacity: 0;
+  animation: var(--motion-pulse, none) 1.6s .35s ease-in-out infinite alternate;
+}

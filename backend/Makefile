@@ -88,7 +88,7 @@ TAILWIND_STAMP = $(BARE_HOME)/tools/frontend/node_modules/.package-lock.json
 $(TAILWIND_STAMP): $(BARE_HOME)/tools/frontend/package-lock.json
 	npm --prefix $(BARE_HOME)/tools/frontend ci --no-audit --no-fund
 
-$(BUILD)/app.css: $(BUILD)/templates.list $(BUILD)/pwa.list ../pwa/styles/app.css ../pwa/styles/icons.css $(filter %.js,$(PWA_PUBLIC)) $(PWA_SOURCES) $(TEMPLATES) $(TAILWIND_STAMP)
+$(BUILD)/app.css: $(BUILD)/templates.list $(BUILD)/pwa.list $(wildcard ../pwa/styles/*.css) $(filter %.js,$(PWA_PUBLIC)) $(PWA_SOURCES) $(TEMPLATES) $(TAILWIND_STAMP)
 	NODE_PATH=$(abspath $(BARE_HOME)/tools/frontend/node_modules) $(TAILWIND) -i ../pwa/styles/app.css -o $@ --minify
 
 $(BUILD)/dev.o: $(BARE_HOME)/tools/scaffolds/reload/dev.c $(BUILD)/configuration

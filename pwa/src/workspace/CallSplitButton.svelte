@@ -35,7 +35,7 @@
     aria-expanded={open && online} bind:this={trigger} onclick={() => open = !open}>
     <i class="icon i-chevron-down" aria-hidden="true"></i>
   </button>
-  <div class="pop-menu align-right call-options" id="call-options" hidden={!open || !online}>
+  <div class="pop-menu align-right call-options" id="call-options" hidden={!open || !online} inert={!open || !online}>
     <button type="button" data-do="start-call" data-mode={otherMode} disabled={!online}
       onclick={() => { open = false; trigger.focus(); }}><CallIcon mode={otherMode} />{label(otherMode)}</button>
   </div>

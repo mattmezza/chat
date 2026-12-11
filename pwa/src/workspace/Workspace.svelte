@@ -37,6 +37,8 @@
   const canStartCall = $derived(canPost(channel));
   const appleKeyboard = /^(mac|ip)/i.test(navigator.userAgentData?.platform || navigator.platform);
   const sendWithEnter = $derived($ui.sendWithEnter !== false);
+  const fullThread = $derived(Boolean($ui.mobileThread && $ui.drawerOpen && $ui.drawerThread));
+  const navigationHidden = $derived(fullThread || ($ui.mobileSidebar && !$ui.sideOpen));
 
   function closeMenus({ target }) {
     if (!(target instanceof Element)) return;
@@ -49,7 +51,7 @@
   onchat-close-workspace={() => workspaceOpen = false} />
 
 <div id="shell" class="shell" inert={$ui.progressing}>
-<header class="top">
+<header class="top" inert={fullThread}>
     <div class="top-left">
     <button id="mobile-sidebar" type="button" data-do="sidebar" aria-controls="workspace-sidebar" aria-expanded={$ui.sideOpen}><i class="icon i-menu" aria-hidden="true"></i><span id="mobile-workspace-icon" aria-hidden="true">{#if work?.icon_version}<WorkspaceIcon workspace={work} />{/if}</span><span id="mobile-workspace-name">{name}</span><span class="workspace-unread-dot" data-other-workspace-unread hidden={!unreadOther} aria-hidden="true"></span><span class="sr-only"> navigation</span><span id="mobile-workspace-unread-label" class="sr-only" hidden={!unreadOther}>{unreadDescription}</span></button>
     <div class="top-nav">
@@ -69,7 +71,7 @@
                 {#if me}<Avatar person={me} presence={presence(me, "seen", $ui.now)} now={$ui.now} />{:else}<span class="avatar lavender">·</span>{/if}
                 {#if $ui.applyUpdate}<span class="app-update-dot" aria-hidden="true"></span>{/if}
             </button>
-            <div class="pop-menu align-right account-menu" aria-label="Account actions" hidden={!profileOpen}>
+            <div class="pop-menu align-right account-menu" aria-label="Account actions" hidden={!profileOpen} inert={!profileOpen}>
                 <div id="profile-label">
                     {#if me}
                         <div class="account-summary"><Avatar person={me} presence={presence(me, "seen", $ui.now)} now={$ui.now} />
@@ -104,8 +106,9 @@
         </div>
     </div>
 </header>
-<main class="body-grid" id="body-grid" class:side-open={$ui.sideOpen} class:thread-open={$ui.drawerOpen && !!$ui.thread} class:no-drawer={!$ui.drawerOpen}>
-    <nav class="rail" aria-label="Workspace navigation">
+<main class="body-grid" id="body-grid" class:side-open={$ui.sideOpen} class:thread-open={$ui.drawerOpen && !!$ui.drawerThread}
+    class:thread-drawer={!!$ui.drawerThread} class:no-drawer={!$ui.drawerOpen}>
+    <nav class="rail" aria-label="Workspace navigation" inert={navigationHidden}>
         <button class="rail-workspace" id="rail-workspace" type="button"
           title={"Switch workspace" + unreadDescription} aria-label={"Switch workspace" + unreadDescription}
           onclick={() => workspaceOpen = !workspaceOpen} aria-expanded={workspaceOpen}><span id="rail-workspace-icon" aria-hidden="true"><WorkspaceIcon workspace={work} /></span><span class="workspace-unread-dot" data-other-workspace-unread hidden={!unreadOther} aria-hidden="true"></span></button>
@@ -118,7 +121,7 @@
             <button class="rail-button" class:active={$ui.view === "settings" || $ui.view === "bots"} hidden={!admin} type="button" data-do="settings" title="Workspace settings"><i class="icon i-settings" aria-hidden="true"></i><span>Settings</span></button>
         </div>
     </nav>
-    <aside class="sidebar" id="workspace-sidebar" aria-label="Channels and conversations">
+    <aside class="sidebar" id="workspace-sidebar" aria-label="Channels and conversations" inert={navigationHidden}>
         <div class="panel-resizer" data-resize="sidebar" role="separator" tabindex="0" aria-label="Resize channel sidebar" aria-orientation="vertical" aria-controls="workspace-sidebar"></div>
         <div class="workspace-head">
             <button id="workspace-toggle" class="workspace-title" onclick={() => workspaceOpen = !workspaceOpen} aria-expanded={workspaceOpen}><span>{name}</span><i class="icon i-chevron-down" aria-hidden="true"></i></button>
@@ -138,7 +141,7 @@
             <SidebarGroups data={$ui.data} workspace={work} active={!$ui.panel ? channel?.id : undefined} now={$ui.now} collapsed={$ui.collapsed} />
         </div>
     </aside>
-    <section class="content" id="content">
+    <section class="content" id="content" inert={fullThread}>
         <section class="conversation" id="conversation" aria-label="Conversation" hidden={$ui.panel}>
             <header class="channel-header">
                 {#if compose}<div class="channel-heading"><h1>New direct message</h1></div>{/if}
@@ -214,7 +217,7 @@
                     <div class="timeline-placeholder"><EmptyState compact role="status" icon={compose.ready ? "chat-bubble-left-right" : "users"}
                       message={compose.ready ? "This will start a new conversation." : "Choose a recipient to write a message."} /></div>
                 {/if}
-                <button class="secondary timeline-latest" type="button" id="timeline-latest" data-do="latest" hidden={!$ui.anchored}>Jump to newest <i class="icon i-arrow-down" aria-hidden="true"></i></button>
+                <button class="secondary timeline-latest" type="button" id="timeline-latest" data-do="latest" hidden={!$ui.anchored} inert={!$ui.anchored}>Jump to newest <i class="icon i-arrow-down" aria-hidden="true"></i></button>
             </div>
             <section class="scheduled-inline" id="conversation-scheduled" aria-label="Scheduled messages" hidden></section>
             <div class="conversation-notice" id="archived-notice" hidden={!channel?.archived}>This channel is archived. Use conversation details to restore it.</div>
@@ -247,13 +250,13 @@
         </section>
         <section class="panel-page" id="panel-page" hidden={!$ui.panel}></section>
     </section>
-    <aside class="drawer" id="drawer" aria-label={$ui.thread ? "Thread" : "Channel details"}>
+    <aside class="drawer" id="drawer" aria-label={$ui.drawerThread ? "Thread" : "Channel details"} inert={!$ui.drawerOpen}>
         <div class="panel-resizer" data-resize="drawer" role="separator" tabindex="0" aria-label="Resize details panel" aria-orientation="vertical" aria-controls="drawer"></div>
         <div class="drawer-head">
-            <div><h2 id="drawer-title" tabindex="-1">{$ui.thread ? "Thread" : dm && details ? "Conversation details" : "Channel details"}</h2>
-                <p id="thread-conversation" hidden={!$ui.thread || !channel}>{$ui.thread && channel
+            <div><h2 id="drawer-title" tabindex="-1">{$ui.drawerThread ? "Thread" : dm && details ? "Conversation details" : "Channel details"}</h2>
+                <p id="thread-conversation" hidden={!$ui.drawerThread || !channel}>{$ui.drawerThread && channel
                     ? (dm ? "" : "#") + channel.name : ""}</p></div>
-            <button type="button" class="icon-button drawer-close" data-do="close-drawer" aria-label={$ui.thread && $ui.drawerOpen ? ($ui.mobileThread ? "Back to conversation" : "Close thread") : "Close details"}>
+            <button type="button" class="icon-button drawer-close" data-do="close-drawer" aria-label={$ui.drawerThread ? ($ui.mobileThread ? "Back to conversation" : "Close thread") : "Close details"}>
                 <i class="icon i-x" aria-hidden="true"></i><i class="icon i-arrow-left" aria-hidden="true"></i>
             </button>
         </div>
@@ -261,12 +264,12 @@
     </aside>
 </main>
 <button type="button" class="side-dismiss" data-do="dismiss-side" aria-label="Close side panel" tabindex="-1"></button>
-<div class="pop-menu workspace-menu" id="workspace-menu" hidden={!workspaceOpen}>
+<div class="pop-menu workspace-menu" id="workspace-menu" hidden={!workspaceOpen} inert={!workspaceOpen}>
     <div class="pop-profile"><b>Workspaces</b></div>
     {#each ($ui.data?.workspaces || []) as workspace (workspace.id)}
         {@const count = $ui.data.unread_by_workspace?.find((row) => row.workspace === workspace.id)?.unread || 0}
         <button type="button" data-switch={workspace.id} aria-current={workspace.id === work?.id ? "true" : undefined}>
-            {#if workspaceOpen}<WorkspaceIcon {workspace} />{/if}
+            <WorkspaceIcon {workspace} />
             <span class="workspace-menu-name">{workspace.name}</span>
             <span class="workspace-unread-count" data-workspace-unread hidden={!count} aria-hidden="true">{unreadLabel(count)}</span>
             <span class="sr-only" data-workspace-unread-label hidden={!count}>{count ? ", " + unreadLabel(count) + " unread notifications" : ""}</span>
@@ -282,7 +285,7 @@
 <dialog id="dialog" class="dialog"><div id="dialog-body"></div></dialog>
 <dialog id="attachment-viewer" class="dialog attachment-viewer" aria-labelledby="attachment-title"></dialog>
 <dialog id="meeting" class="meeting" aria-labelledby="meeting-title"><div id="meeting-body"></div></dialog>
-<section class="meeting-mini" id="meeting-mini" aria-label="Active call" inert={$ui.progressing} hidden={!$ui.meeting.visible}
+<section class="meeting-mini" id="meeting-mini" aria-label="Active call" inert={$ui.progressing || !$ui.meeting.visible} hidden={!$ui.meeting.visible}
   data-screen={String(Boolean($ui.meeting.screen))}>
     <div class="meeting-mini-preview" data-mini-grab>
         <video autoplay playsinline muted hidden={!$ui.meeting.hasVideo} aria-label="Live call preview"></video>
@@ -296,4 +299,4 @@
         <button type="button" class="icon-button meeting-mini-leave" data-call="leave" aria-label="Leave call"><i class="icon i-phone-off" aria-hidden="true"></i></button>
     </div>
 </section>
-<div id="toast" class="toast" role="status" hidden={!$ui.toast}>{$ui.toast || ""}</div>
+<div id="toast" class="toast" role="status" hidden={!$ui.toastVisible} inert={!$ui.toastVisible}>{$ui.toast || ""}</div>

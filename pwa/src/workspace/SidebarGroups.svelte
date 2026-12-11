@@ -61,7 +61,7 @@
         <div class="side-heading">
           <button type="button" class="section-toggle icon-button" data-collapse={section.key}
             aria-controls="list-{section.key}" aria-expanded={!hidden} aria-label="Toggle {section.name}">
-            <i class="icon i-chevron-{hidden ? 'right' : 'down'}" aria-hidden="true"></i>
+            <i class="icon i-chevron-right" aria-hidden="true"></i>
           </button>
           <button type="button" class="section-name" data-do="section-menu" data-section={section.key} aria-haspopup="dialog"
             aria-label={section.custom ? undefined : section.key === "direct" ? "Direct message section options" : "Channel section options"}>{section.name}</button>

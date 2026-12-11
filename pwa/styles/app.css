@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./icons.css";
+@import "./motion.css";
 @source "../../backend/templates";
 @source "../src";
 @source "../public";
@@ -1833,8 +1834,6 @@ a {
 .dialog::backdrop,
 .meeting::backdrop {
   background-color: rgb(8 19 29 / 54%);
-  transition: none;
-  animation: none;
 }
 .dialog-head {
   padding: 14px 19px;
@@ -2654,11 +2653,6 @@ a {
 :root[data-rail-labels="false"] .rail-button > span { display: none; }
 :root[data-unread-only="true"] .side-row:not(.on,.unread) { display: none; }
 :root[data-contrast="true"] { --line: var(--line-strong); --muted-2: var(--text); }
-:root[data-motion="true"] *, :root[data-motion="true"] *::before, :root[data-motion="true"] *::after {
-  animation-duration: 0.01ms !important;
-  transition-duration: 0.01ms !important;
-  scroll-behavior: auto !important;
-}
 
 .wide-page { width: min(100%, 1050px); margin-inline: auto; }
 .saved-page { display: flex; flex-direction: column; min-height: 100%; }
@@ -3844,7 +3838,6 @@ button.mention:hover { text-decoration: underline; }
   padding: 10px;
   color: var(--muted);
   font-size: 14px;
-  animation: none;
 }
 .loading-spinner, button[aria-busy="true"]::before {
   display: inline-block;
@@ -3854,16 +3847,13 @@ button.mention:hover { text-decoration: underline; }
   border: 2px solid currentColor;
   border-inline-end-color: transparent;
   border-radius: 50%;
-  animation: chat-spin .65s linear infinite;
 }
 button[aria-busy="true"]::before { content: ""; grid-area: 1 / 1; }
 button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none; }
 .loading-skeleton {
   padding: 14px 18px;
-  animation: chat-skeleton-pulse 1.6s .35s ease-in-out infinite alternate;
 }
 .loading-skeleton span { display: block; border-radius: 6px; background: var(--soft-2); }
-.sidebar-skeleton, .meeting-waiting, .recent-status { opacity: 0; animation: chat-show-loading .08s .18s forwards; }
 .sidebar-skeleton span { width: 74%; height: 13px; margin-bottom: 16px; }
 .sidebar-skeleton span:nth-child(even) { width: 54%; }
 .timeline-skeleton > div {
@@ -3877,12 +3867,6 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
 .timeline-skeleton span:nth-child(2) { width: min(140px, 85%); height: 12px; }
 .timeline-skeleton span:nth-child(3) { width: 84%; height: 11px; }
 .timeline-skeleton > div:nth-child(even) span:nth-child(3) { width: 58%; }
-@keyframes chat-show-loading { from { opacity: 0; } to { opacity: 1; } }
-@keyframes chat-skeleton-pulse { to { opacity: .48; } }
-@keyframes chat-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .loading-status, .loading-spinner, .loading-skeleton, .meeting-waiting, .recent-status, button[aria-busy="true"]::before { animation-duration: 1ms; animation-iteration-count: 1; }
-}
 
 .clip-recorder { --clip-level: 0; }
 .clip-stage {
@@ -4117,20 +4101,6 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
   background-color: color-mix(in srgb, var(--image-color, var(--soft-2)) 48%, var(--soft));
 }
 :is(.attachment-image,.attachment-preview)[data-image-state="loading"] img { visibility: hidden; }
-:is(.attachment-image,.attachment-preview)[data-image-state="loading"]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(110deg, transparent 33%, color-mix(in srgb, var(--muted) 23%, transparent) 50%, transparent 67%);
-  background-size: 220% 100%;
-  animation: image-loading 1.7s ease-in-out infinite;
-}
-@keyframes image-loading { from { background-position-x: 100%; } to { background-position-x: -90%; } }
-@media (prefers-reduced-motion: reduce) {
-  :is(.attachment-image,.attachment-preview)[data-image-state="loading"]::before { animation: none; background: none; }
-}
-:root[data-motion="true"] :is(.attachment-image,.attachment-preview)[data-image-state="loading"]::before { animation: none; background: none; }
 .message-attachment .attachment-image:focus-visible::after {
   content: "";
   position: absolute;
@@ -4282,17 +4252,17 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
 
 @media (max-width: 620px), (max-width: 920px) and (pointer: coarse) {
   .shell { position: relative; }
-  .shell:has(.thread-open) :is(.top,.rail,.sidebar,.content,.side-dismiss) { visibility: hidden; }
-  .thread-open .drawer {
+  .shell:has(#body-grid.thread-open) .side-dismiss { display: none; }
+  .thread-drawer .drawer {
     inset: 0; width: auto; border: 0; box-shadow: none;
     padding: 0 var(--chat-inset-right) var(--chat-inset-bottom) var(--chat-inset-left);
   }
-  .thread-open .drawer-head {
+  .thread-drawer .drawer-head {
     height: auto; min-height: calc(58px + var(--chat-inset-top)); padding: var(--chat-inset-top) 12px 0 10px;
   }
-  .thread-open .drawer-head h2 { font-size: 18px; }
-  .thread-open .drawer-close { order: -1; }
-  .thread-open .drawer-close .i-arrow-left { display: inline-grid; }
+  .thread-drawer .drawer-head h2 { font-size: 18px; }
+  .thread-drawer .drawer-close { order: -1; }
+  .thread-drawer .drawer-close .i-arrow-left { display: inline-grid; }
   .thread-open :is(.drawer-close .i-x,.panel-resizer) { display: none; }
   .thread-open .thread-compose { margin-bottom: calc(10px + var(--mobile-composer-lift, 0px)); }
 }

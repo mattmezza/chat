@@ -1,3 +1,5 @@
+import { afterExit } from "../motion.js";
+
 const messageSelector = "article[data-reaction-scope]";
 const pillSelector = "button.reaction[data-emoji]";
 const reactionButtons = (message, emoji) => [...message.querySelectorAll("button[data-emoji]")]
@@ -137,7 +139,12 @@ export function createReactions({ api, fragment, showError }) {
     clearTimeout(showTimer);
     clearTimeout(hideTimer);
     button.removeAttribute("aria-describedby");
-    box?.remove();
+    if (box) {
+      box.inert = true;
+      box.querySelector("ul").removeAttribute("id");
+      if (box.matches(":popover-open")) box.hidePopover();
+      afterExit(box, () => box.remove());
+    }
   }
 
   function placeTooltip({ button, box }) {
@@ -145,9 +152,10 @@ export function createReactions({ api, fragment, showError }) {
     const anchor = button.getBoundingClientRect();
     const { offsetLeft = 0, offsetTop = 0, width = innerWidth, height = innerHeight } = window.visualViewport || {};
     const below = anchor.bottom + 6;
+    const placeBelow = below + box.offsetHeight <= offsetTop + height - 8;
+    box.dataset.placement = placeBelow ? "below" : "above";
     box.style.left = `${Math.max(offsetLeft + 8, Math.min(anchor.left, offsetLeft + width - box.offsetWidth - 8))}px`;
-    box.style.top = `${below + box.offsetHeight <= offsetTop + height - 8
-      ? below : Math.max(offsetTop + 8, anchor.top - box.offsetHeight - 6)}px`;
+    box.style.top = `${placeBelow ? below : Math.max(offsetTop + 8, anchor.top - box.offsetHeight - 6)}px`;
   }
 
   async function loadPeople(current, more) {

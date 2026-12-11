@@ -122,7 +122,9 @@
   <label>{label}<input name={key} value={value || ""} maxlength={max} {...extra}></label>
 {/snippet}
 {#snippet check(key, label, initial)}
-  <label class="preference-check"><input name={key} type="checkbox" checked={Boolean(account[key] ?? initial)}><span>{label}</span></label>
+  <label class="preference-check"><input name={key} type="checkbox" checked={Boolean(account[key] ?? initial)}
+    aria-describedby={key === "reduced_motion" ? "motion-hint" : undefined}><span>{label}</span></label>
+  {#if key === "reduced_motion"}<p class="setting-note" id="motion-hint">Your device’s reduced-motion setting is always respected.</p>{/if}
 {/snippet}
 {#snippet choices(key, label, value, options)}
   <label>{label}<select name={key} aria-label={label} value={value || options[0][0]}>

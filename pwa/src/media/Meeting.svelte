@@ -36,7 +36,7 @@
         <div class="screen-stage" class:drawing={$view.drawing}><video id="screen-video" autoplay playsinline muted></video><canvas id="screen-canvas"></canvas></div>
         <div class="video-grid" id="video-grid" data-tiles={$view.tiles}></div>
     </main>
-    <aside class="meeting-chat" aria-labelledby="meeting-chat-title" hidden={$view.sidebar !== "chat"}>
+    <aside class="meeting-chat" aria-labelledby="meeting-chat-title" hidden={$view.sidebar !== "chat"} inert={$view.sidebar !== "chat"}>
         <div class="meeting-sidebar-head"><h3 id="meeting-chat-title">Call chat</h3><button type="button" class="icon-button" data-call="chat" aria-label="Close call chat"><i class="icon i-x" aria-hidden="true"></i></button></div>
         <div class="meeting-chat-messages">
             <EmptyState class="meeting-chat-empty" compact icon="chat-bubble-left-right" role="status" hidden={!$view.chatEmpty}
@@ -51,7 +51,7 @@
         </form>
         <button type="button" class="meeting-thread-link" data-call="thread"><span>Open conversation thread</span><i class="icon i-arrow-up-right" aria-hidden="true"></i></button>
     </aside>
-    <aside class="meeting-devices" aria-labelledby="meeting-devices-title" hidden={$view.sidebar !== "devices"}>
+    <aside class="meeting-devices" aria-labelledby="meeting-devices-title" hidden={$view.sidebar !== "devices"} inert={$view.sidebar !== "devices"}>
         <div class="meeting-sidebar-head"><h3 id="meeting-devices-title">Audio &amp; video</h3><button type="button" class="icon-button" data-call="devices" aria-label="Close device settings"><i class="icon i-x" aria-hidden="true"></i></button></div>
         <div class="meeting-devices-body">
             <p role="status" hidden={!$view.devicesLoading}>Looking up audio and video devices…</p>

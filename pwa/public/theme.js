@@ -7,6 +7,7 @@ try {
     data.radius = prefs.radius || "medium";
     data.accent = prefs.accent || "harbor";
     data.gradient = prefs.gradient || "false";
+    data.motion = prefs.motion || "false";
     data.themeChoice = prefs.themeChoice || "light";
     data.theme = data.themeChoice === "system"
         ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")

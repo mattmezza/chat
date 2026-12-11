@@ -56,7 +56,7 @@
             aria-controls={optionsId} aria-expanded={open} bind:this={trigger} onclick={toggleSchedule}>
             <i class="icon i-chevron-down" aria-hidden="true"></i>
         </button>
-        <div class="pop-menu schedule-options" role="group" aria-label="Schedule send options" id={optionsId} hidden={!open}>
+        <div class="pop-menu schedule-options" role="group" aria-label="Schedule send options" id={optionsId} hidden={!open} inert={!open}>
             <button type="button" data-do="schedule" data-due={preset?.due} onclick={closeSchedule}>
                 <i class="icon i-clock" aria-hidden="true"></i>{preset?.label}
             </button>

@@ -44,7 +44,6 @@ export function createPanels(ui) {
   }
 
   function clearDialog() {
-    pendingDialog?.abort();
     dialogContent?.();
     dialogContent = undefined;
   }
@@ -565,6 +564,7 @@ export function createPanels(ui) {
 
   return {
     clear, clearDetails, clearDialog, clearDrawer, renderDetails, scheduledContent,
+    cancelDialogRequest: () => pendingDialog?.abort(),
     search, preferences, activity, syncActivity, archived, scheduled, directory, groups, files, profile, contact,
     resultPage, threads, analytics, settings, bots, bookmark, pins,
     actions: {

@@ -2,6 +2,7 @@ import { bindMentions, configurePush, forgetMentions, mentionPayload, preparePus
 import { resizePanels } from "./layout.js";
 import { liveUpdates } from "./live.js";
 import { readLocation, returnLocation, screenLocation } from "../navigation.js";
+import { afterExit } from "../motion.js";
 import {
   bindMarkup, destroyMarkup, formatMarkup, highlightBlocks, markupInput, markupLineBreak,
   markupSelection, replaceMarkup, setMarkupPlaceholder, syncMarkup,
@@ -21,10 +22,12 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
 observeActivity(document.body, ids => api("/activity", { ids }));
 const grid = $("#body-grid");
+const drawer = $("#drawer");
 const detailsBody = $("#drawer-body");
 const threadScroll = () => $(".thread-reader",detailsBody);
 const scroller = $("#chat-scroll");
 const mobileThread = matchMedia("(max-width: 620px), (max-width: 920px) and (pointer: coarse)");
+const mobileSidebar = matchMedia("(max-width: 620px)");
 const touchKeyboard = matchMedia("(pointer: coarse)");
 const timeline = $("#timeline");
 history.scrollRestoration = "manual";
@@ -141,9 +144,9 @@ async function api(url, data, options = {}) {
 }
 
 function toast(text) {
-  update({ toast: text });
+  update({ toast: text, toastVisible: true });
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => update({ toast: "" }), 3850);
+  toastTimer = setTimeout(() => update({ toastVisible: false }), 3850);
 }
 function showError(error) {
   toast(error.message || "Something went wrong.");
@@ -210,8 +213,8 @@ function applyPreferences(me = {}) {
   const key = workspace()?.url_key;
   if (key) {
     local.set("chat-active-workspace", key);
-    const { themeChoice, accent, font, radius, gradient } = root.dataset;
-    local.set("chat-workspace-preferences:" + key, JSON.stringify({ themeChoice, accent, font, radius, gradient }));
+    const { themeChoice, accent, font, radius, gradient, motion } = root.dataset;
+    local.set("chat-workspace-preferences:" + key, JSON.stringify({ themeChoice, accent, font, radius, gradient, motion }));
   }
   for (const toggle of document.querySelectorAll("[data-do=toggle-format]"))
     toggle.setAttribute("aria-pressed", root.dataset.format);
@@ -311,13 +314,19 @@ function observeStatusExpiry() {
 }
 observeStatusExpiry();
 
-function openDialog(content, options = {}) {
-  if (!dialog.open) focused = document.activeElement;
-  /* The previous dialog's cleanup, also when its close event is still queued: it was closed and reopened at once. */
+function releaseDialog() {
   destroyMarkup(dialogBody);
   modalOptions.close?.();
   panels.clearDialog?.();
+}
+function openDialog(content, options = {}) {
+  if (!dialog.open) focused = document.activeElement;
+  /* Release the previous view if the dialog reopened during its exit. */
+  panels.cancelDialogRequest();
+  modalOptions.dismiss?.();
+  releaseDialog();
   modalOptions = options;
+  dialog.inert = false;
   dialogBody.replaceChildren(content);
   const heading = $("h2", dialogBody);
   if (heading) {
@@ -332,6 +341,7 @@ function openDialog(content, options = {}) {
 function popup(title, fields, options, form) {
   const { content, close } = mountPopup({ title, content: fields?.content, ...form });
   return openDialog(content, {
+    dismiss: options?.dismiss,
     close() {
       options?.close?.();
       fields?.close?.();
@@ -392,11 +402,17 @@ dialog.addEventListener("cancel", (event) => {
 });
 dialog.addEventListener("close", () => {
   if (dialog.open) return;
-  destroyMarkup(dialogBody);
-  modalOptions.close?.();
-  panels.clearDialog?.();
-  modalOptions = {};
+  dialog.inert = true;
+  panels.cancelDialogRequest();
+  const closing = modalOptions;
+  closing.dismiss?.();
+  delete closing.dismiss;
   focused?.focus?.();
+  afterExit(dialog, () => {
+    if (modalOptions !== closing || dialog.open) return;
+    releaseDialog();
+    modalOptions = {};
+  });
 });
 let backdropPointer;
 dialog.addEventListener("pointerdown", (event) => {
@@ -431,7 +447,6 @@ function collapseKey(section) {
   return `chat-collapse-${state.data.me.id}-${state.workspace}-${section}`;
 }
 
-let observedStatus = "";
 function syncSidebar() {
   const { data } = state;
   const now = Date.now() / 1000;
@@ -440,15 +455,6 @@ function syncSidebar() {
   const sections = ["channels", "direct", ...(data.sections || []).map(({ id }) => `custom-${id}`)];
   collapsed = new Set(sections.filter((key) => local.get(collapseKey(key)) === "1"));
   update({ data, workspace: workspace(), now, collapsed });
-
-  const badge = $("#profile-toggle .avatar-status-badge");
-  const status = badge ? badge.textContent + badge.title : "";
-  if (status !== observedStatus && !matchMedia("(prefers-reduced-motion: reduce)").matches &&
-      document.documentElement.dataset.motion !== "true")
-    (badge || $(".top-profile")).animate(
-      [{ transform: "scale(0.86)" }, { transform: "scale(1.24)", offset: 0.38 }, { transform: "scale(1)" }],
-      { duration: 360, easing: "ease-out" });
-  observedStatus = status;
 }
 
 function refreshHeader() {
@@ -501,14 +507,29 @@ function sidebarOpen(open) {
   if (!open) window.dispatchEvent(new Event("chat-close-workspace"));
 }
 function drawerOpen(open) {
-  update({ drawerOpen: open, thread: state.thread, mobileThread: mobileThread.matches });
+  if (!open && grid.clientWidth > 920 && !grid.classList.contains("no-drawer"))
+    drawer.style.setProperty("--closing-drawer-width", `${drawer.offsetWidth}px`);
+  update({ drawerOpen: open, ...(open && { drawerThread: state.thread }) });
   fitPanels();
 }
-mobileThread.addEventListener("change", () => update({ mobileThread: mobileThread.matches }));
+function updateMobileLayout() {
+  update({ mobileThread: mobileThread.matches, mobileSidebar: mobileSidebar.matches });
+}
+mobileThread.addEventListener("change", updateMobileLayout);
+mobileSidebar.addEventListener("change", updateMobileLayout);
+updateMobileLayout();
 function renderDetails() {
   if (!state.thread && channelDetails) {
+    if (clearThread && grid.classList.contains("no-drawer")) {
+      const closing = clearThread;
+      panels.renderDetails(channelDetails, { drawer: false });
+      afterExit(drawer, () => {
+        if (clearThread === closing && !state.thread && grid.classList.contains("no-drawer")) disposeThread();
+      });
+      return;
+    }
     disposeThread();
-    update({ thread: 0 });
+    if (!grid.classList.contains("no-drawer")) update({ drawerThread: 0 });
     panels.renderDetails(channelDetails);
   }
 }
@@ -570,12 +591,16 @@ async function showRecent(trigger) {
   const request = new AbortController();
   const options = { signal: request.signal };
   const recent = mountRecent();
-  popup("Recent chats", recent, { close: () => {
-    request.abort();
-    trigger.setAttribute("aria-expanded", "false");
-    for (const name of ["--recent-left", "--recent-top", "--recent-height", "--recent-width"])
-      dialog.style.removeProperty(name);
-  } });
+  popup("Recent chats", recent, {
+    dismiss: () => {
+      request.abort();
+      trigger.setAttribute("aria-expanded", "false");
+    },
+    close: () => {
+      for (const name of ["--recent-left", "--recent-top", "--recent-height", "--recent-width", "--recent-motion-y"])
+        dialog.style.removeProperty(name);
+    },
+  });
   focused = trigger;
   trigger.setAttribute("aria-expanded", "true");
   function position() {
@@ -585,6 +610,7 @@ async function showRecent(trigger) {
     const below = offsetTop + height - bounds.bottom - 2 * gutter;
     const above = bounds.top - offsetTop - 2 * gutter;
     const placeAbove = below < preferredHeight && above > below;
+    dialog.style.setProperty("--recent-motion-y", placeAbove ? "6px" : "-6px");
     const panelHeight = Math.max(gutter, Math.min(preferredHeight, placeAbove ? above : below));
     dialog.style.setProperty("--recent-width", `${panelWidth}px`);
     dialog.style.setProperty("--recent-height", `${panelHeight}px`);
@@ -659,6 +685,14 @@ async function loadTimeline({ scroll = false, jump = 0, day = 0, section = 0, la
     return;
   }
   prepareTimeline(page);
+  if (first && !section && !jump && !day) page.classList.add("motion-page");
+  const following = section ? threadAtBottom : scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
+  if (live && !first && following) {
+    const lastMessage = slot.querySelector(".message-page:not([data-older]) > article[data-message]:last-of-type");
+    const newest = page.querySelector(":scope > article[data-message]:last-of-type");
+    if (newest && (!lastMessage || +newest.dataset.message > +lastMessage.dataset.message) &&
+        !pendingViews.get(slot)?.has(newest.dataset.messageNonce)) newest.classList.add("motion-new-message");
+  }
   if (!section) {
     const scrollBefore = scroller.scrollTop;
     const nearBottom = scroller.scrollHeight - scrollBefore - scroller.clientHeight < 90;
@@ -850,10 +884,16 @@ function showPanel(nav, content, { history: updateHistory = true, params } = {})
   const previous = clearDM();
   if (previous !== undefined) resetConversation(previous);
   ++viewEpoch;
+  const panel = $("#panel-page");
+  const opening = panel.hidden || state.view !== nav;
   state.view = nav;
   update({ panel: true, view: nav });
-  const panel = $("#panel-page");
   if (content) {
+    if (nav === "preferences") {
+      $(".preference-content", content)?.classList.add("motion-page");
+    } else if (opening) {
+      for (const element of content.children) element.classList.add("motion-page");
+    }
     highlightBlocks(content);
     panel.replaceChildren(content);
   }
@@ -1043,14 +1083,14 @@ async function selectChannel(
   renderPending();
   const revealDetails = innerWidth > 920 && local.get(drawerPreference(), local.get("chat-drawer", "1")) === "1";
   if (!change && !jump && !thread) {
+    if (leavingThread) state.thread = 0;
+    if (returning || leavingThread) drawerOpen(revealDetails);
     if (leavingThread) {
       stopTyping();
-      state.thread = 0;
       renderDetails();
       watchTyping();
       if (!channelDetails) await loadDetails();
     }
-    if (returning || leavingThread) drawerOpen(revealDetails);
     if (returning && revealDetails) await loadDetails();
     if (!state.timelineVersion || state.timelineVersion.anchored)
       await loadTimeline({ scroll: true, latest: true });
@@ -1548,6 +1588,7 @@ function renderOutbox(messages, ws, channel, thread) {
     if (!row) {
       const person = job.author || me;
       row = mountPending({ job, key, person: { ...person, id: person.id || me.id } });
+      row.card.classList.add("motion-new-message");
       rendered.set(key, row);
     }
     const busy = sending.has(key);
@@ -1969,12 +2010,16 @@ attachmentViewer.addEventListener("click", (event) => {
 });
 attachmentViewer.addEventListener("close", () => {
   if (attachmentViewer.open) return;
-  attachmentSession?.abort();
-  destroyMarkup(attachmentViewer);
-  clearOutbox($(".attachment-thread-feed", attachmentViewer));
-  clearAttachment?.();
-  clearAttachment = null;
+  const closing = attachmentSession;
+  closing?.abort();
   watchTyping();
+  afterExit(attachmentViewer, () => {
+    if (attachmentSession !== closing || attachmentViewer.open) return;
+    destroyMarkup(attachmentViewer);
+    clearOutbox($(".attachment-thread-feed", attachmentViewer));
+    clearAttachment?.();
+    clearAttachment = null;
+  });
 });
 
 async function recordMessage(mode, form) {
@@ -1986,7 +2031,7 @@ async function recordMessage(mode, form) {
   if ((!target.channel && !draft?.ready) || (form.id !== "composer" && !target.thread)) return;
   let canceled = false, cleanup;
   const box = popup(video ? "Record a video message" : "Record a voice message", undefined, {
-    close: () => {
+    dismiss: () => {
       canceled = true;
       cleanup?.();
     },
@@ -2451,6 +2496,7 @@ function closeMessageMenu(restoreFocus = false) {
   openMessageMenu = undefined;
   listeners.abort();
   trigger.setAttribute("aria-expanded", "false");
+  menu.inert = true;
   if (menu.matches(":popover-open")) menu.hidePopover();
   trigger.before(...moved);
   if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
@@ -2482,9 +2528,11 @@ function showMessageMenu(article, trigger, keyboard) {
     const below = anchor.bottom + 5;
     const above = anchor.top - menu.offsetHeight - 5;
     const maxY = offsetTop + height - menu.offsetHeight - gutter;
+    menu.dataset.placement = below <= maxY ? "below" : "above";
     menu.style.top = `${Math.max(offsetTop + gutter, below <= maxY ? below : above)}px`;
     menu.style.left = `${Math.max(offsetLeft + gutter, Math.min(anchor.right, offsetLeft + width - gutter) - menu.offsetWidth)}px`;
   }
+  menu.inert = false;
   menu.showPopover({ source: trigger });
   position();
   document.addEventListener("scroll", position, { ...options, capture: true });
