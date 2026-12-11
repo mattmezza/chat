@@ -1972,7 +1972,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     // Headless Chromium can deliver the push but has no system notification UI to type into.
     await activeWorker.evaluate(async()=>{
         const [notification]=await self.registration.getNotifications({tag:'chat-activity'});
-        const click=new NotificationEvent('notificationclick',{notification,action:'reply',reply:'Sent from a push'});
+        const click=new NotificationEvent('notificationclick',{notification,action:'reply'});
+        Object.defineProperty(click,'reply',{value:'Sent from a push'});
         let complete;
         click.waitUntil=promise=>{ complete=promise; };
         self.dispatchEvent(click);
