@@ -381,9 +381,9 @@ function buttonPending(button, active) {
   if (active) button.setAttribute("aria-busy", "true");
   else button.removeAttribute("aria-busy");
 }
-function modalForm(title, fields, label, submit) {
+function modalForm(title, fields, label, submit, intro) {
   return popup(title, fields, undefined, {
-    label, submit, onSuccess: () => { if (dialog.open) dialog.close(); },
+    label, submit, intro, onSuccess: () => { if (dialog.open) dialog.close(); },
   });
 }
 dialog.addEventListener("cancel", (event) => {
@@ -2187,6 +2187,13 @@ resources.addEventListener("drop", async (event) => {
 
 const scheduleAttempts = new WeakMap();
 
+function scheduleForm(title, fields, label, submit, focusHeading) {
+  return modalForm(title, fields, label, (data) => {
+    const date = new Date(`${data.get("send_date")}T${data.get("send_time")}`);
+    return submit(Math.round(date.getTime() / 1000));
+  }, { icon: "calendar", description: "Your message will send even if you’re offline.", focusHeading });
+}
+
 function schedule(form, due) {
   const field = form.elements.body, send = $(".send-button", form), trigger = $(".schedule-trigger", form);
   if (send.disabled) return;
@@ -2239,8 +2246,7 @@ function schedule(form, due) {
   };
   if (due !== undefined) return submit(Number(due));
   const fields = mountScheduleFields({ clockOptions: clockOptions() });
-  return modalForm("Schedule message", fields, "Schedule send", (data) =>
-    submit(Math.round(new Date(data.get("send_at")).getTime() / 1000)));
+  return scheduleForm("Schedule message", fields, "Schedule send", submit, true);
 }
 
 async function refreshScheduledView() {
@@ -2256,8 +2262,7 @@ async function editScheduled(target) {
   const field = $("textarea", fields.content);
   const route = base + "/c/" + editor.channel_id;
   restoreMentionPayload(field, field.value);
-  const box = modalForm("Edit scheduled message", fields, "Save scheduled message", async (data) => {
-    const due = Math.round(new Date(data.get("send_at")).getTime() / 1000);
+  const box = scheduleForm("Edit scheduled message", fields, "Save scheduled message", async (due) => {
     await api(route + "/scheduled", { id, generation: editor.generation, due, body: mentionPayload(field).trim() });
     await refreshScheduledView();
     toast("Scheduled message updated.");

@@ -1,5 +1,5 @@
 <script>
-  let { title, content, label, submit, onSuccess } = $props();
+  let { title, intro, content, label, submit, onSuccess } = $props();
   let error = $state("");
   let pending = $state(false);
 
@@ -24,7 +24,15 @@
 </script>
 
 <div class="dialog-head">
-  <h2>{title}</h2>
+  {#if intro}
+    <span class="dialog-intro-icon" aria-hidden="true"><i class="icon i-{intro.icon}"></i></span>
+    <div class="dialog-intro">
+      <h2 tabindex="-1" data-focus={intro.focusHeading ? "" : undefined}>{title}</h2>
+      <p>{intro.description}</p>
+    </div>
+  {:else}
+    <h2>{title}</h2>
+  {/if}
   <button type="button" class="icon-button" data-close-dialog aria-label="Close"><i class="icon i-x" aria-hidden="true"></i></button>
 </div>
 {#if submit}
