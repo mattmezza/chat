@@ -74,6 +74,13 @@ const notificationIcons = {
 
 self.addEventListener("push", (event) => {
   const data = event.data?.json() || {};
+  if (data.test === true) {
+    event.waitUntil(self.registration.showNotification(data.title, {
+      ...notificationIcons, body: data.body, tag: "chat-push-test",
+      data: { test: true },
+    }));
+    return;
+  }
   const count = Number(data.count) || 0;
   const canReply = data.reply === true && Number.isSafeInteger(data.activity) && data.activity > 0 &&
     self.Notification?.maxActions > 0 && self.NotificationEvent && "reply" in self.NotificationEvent.prototype;
@@ -126,10 +133,10 @@ self.addEventListener("notificationclick", (event) => {
     for (const client of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) {
       const existing = new URL(client.url);
       if (existing.origin === self.location.origin && (existing.pathname === "/" || appPath.test(existing.pathname))) {
-        client.postMessage({ type: "chat-open-activity", workspace });
+        if (!data?.test) client.postMessage({ type: "chat-open-activity", workspace });
         return client.focus();
       }
     }
-    return self.clients.openWindow(url);
+    return self.clients.openWindow(data?.test ? "/" : url);
   })());
 });

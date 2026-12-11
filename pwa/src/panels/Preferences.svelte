@@ -66,6 +66,16 @@
     finally { busy = false; }
   }
 
+  async function testPush() {
+    busy = true;
+    try {
+      await api("/notifications/push/test", { endpoint: device.subscription.endpoint });
+      pushStatus = "Test sent. Check this device’s notifications.";
+    } catch (error) {
+      pushStatus = error.message;
+    } finally { busy = false; }
+  }
+
   async function save(action, payload) {
     if (busy) return;
     busy = true;
@@ -293,6 +303,7 @@
           <section class="preference-card"><h3>This device</h3><p>On iPhone or iPad, install Super Simple Chat on your Home Screen first.</p>
             <p data-push-status role="status">{pushStatus}</p>
             <div class="preference-actions">
+              <button type="button" class="secondary" disabled={busy || !device?.bytes || !device?.subscription} onclick={testPush}>Send test push</button>
               <button type="button" class="secondary" data-push="off" disabled={busy || !device?.subscription} onclick={() => updatePush(false)}>Disable push here</button>
               <button type="button" class="primary" data-push="on" disabled={busy || !device?.bytes} onclick={() => updatePush(true)}>Enable push here</button>
             </div>

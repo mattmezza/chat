@@ -149,7 +149,14 @@ def run(temp):
                       "keys": {"p256dh": key, "auth": secret}}
             member.call("/notifications/push", dict(record, endpoint="https://fcm.googleapis.com.attacker.invalid/"), code=422)
             member.call("/notifications/push", record)
+            test = {"endpoint": record["endpoint"]}
+            owner.call("/notifications/push/test", test, code=404)
+            member.call("/notifications/push/test", test, csrf=False, code=403)
+            with sqlite3.connect(directory/"chat.db") as db:
+                db.execute("UPDATE push_subscriptions SET last_test=unixepoch() WHERE user_id=?", (mid,))
+            member.call("/notifications/push/test", test, code=429)
             member.call("/notifications/push", {"remove": True, "endpoint": record["endpoint"]})
+            member.call("/notifications/push/test", test, code=404)
             member.call("/account/notifications", {"notify":"mentions","email_digest":True,"push":True,
                 "digest_time":"00:00","timezone":"UTC","paused_until":0})
             until = int(time.time()) + 35

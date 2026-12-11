@@ -252,7 +252,7 @@ static bool vapid(const char *origin, char out[800])
     return made;
 }
 
-int push_send(const char *endpoint, const char *p256dh, const char *auth, const char *body)
+static int send_push(const char *endpoint, const char *p256dh, const char *auth, const char *body, bool test)
 {
     char origin[128], authorization[800];
     const char *target=push_origin(endpoint,origin);
@@ -264,7 +264,8 @@ int push_send(const char *endpoint, const char *p256dh, const char *auth, const 
     bare_http_client client;
     if (bare_curl_http(&options,&client)!=BARE_OK) return 0;
     const bare_header headers[]={
-        {"Authorization",authorization},{"TTL","900"},{"Urgency","normal"},{"Topic","ChatActivity"},
+        {"Authorization",authorization},{"TTL",test ? "60" : "900"},{"Urgency",test ? "high" : "normal"},
+        {"Topic",test ? "ChatTest" : "ChatActivity"},
         {"Content-Type","application/octet-stream"},{"Content-Encoding","aes128gcm"}
     };
     const bare_http_call call={.method=BARE_POST,.target=target,.headers=headers,.header_count=6,
@@ -273,6 +274,11 @@ int push_send(const char *endpoint, const char *p256dh, const char *auth, const 
     bare_http_buffers buffers={.body=response,.body_capacity=sizeof(response)};
     bare_http_result result;
     return bare_http_send(&client,NULL,&call,buffers,&result)==BARE_OK ? result.status : 0;
+}
+
+int push_send(const char *endpoint, const char *p256dh, const char *auth, const char *body)
+{
+    return send_push(endpoint,p256dh,auth,body,false);
 }
 
 bare_response *push_settings(bare_request *r)
@@ -316,6 +322,41 @@ bare_response *push_settings(bare_request *r)
     saved=saved && context_commit(&c);
     context_close(&c);
     return saved ? ok(r) : problem(r,422,"This device’s push subscription could not be saved.");
+}
+
+bare_response *push_test(bare_request *r)
+{
+    push_test_input p;
+    if (push_test_input_bind(r,&p)!=BARE_OK)
+        return problem(r,422,"Enable push on this device first.");
+    Context c;
+    if (!context_open(&c,r,true)) return problem(r,403,"Please sign in.");
+    const char *endpoint=request_string(r,p.endpoint);
+    Json *targets=rows(c.db,"SELECT id,p256dh,auth,last_test FROM push_subscriptions WHERE user_id=? AND endpoint=?",
+        "is",c.actor->id,endpoint);
+    Json *target=json_object_array_get_idx(targets,0);
+    Id now=time(NULL);
+    int status=0;
+    if (!target) status=404;
+    else if (!push_configured()) status=503;
+    else if (val(target,"last_test")>now-15) status=429;
+    else if (!run_sql(c.db,"UPDATE push_subscriptions SET last_test=? WHERE id=?","ii",now,val(target,"id")) ||
+        !context_commit(&c)) status=503;
+    context_close(&c);
+    bare_response *response;
+    if (status==404) response=problem(r,404,"Enable push on this device first.");
+    else if (status==429) response=problem(r,429,"Wait 15 seconds between push tests.");
+    else if (status==503) response=problem(r,503,"Push is unavailable right now.");
+    else {
+        int sent=send_push(endpoint,str(target,"p256dh"),str(target,"auth"),
+            "{\"test\":true,\"title\":\"Super Simple Chat\",\"body\":\"Push notifications are working on this device.\"}",true);
+        if (sent>=200 && sent<300) response=ok(r);
+        else if (sent==404 || sent==410)
+            response=problem(r,410,"This subscription has expired. Disable and re-enable push on this device.");
+        else response=problem(r,502,"The push service couldn’t deliver the test. Try again shortly.");
+    }
+    json_object_put(targets);
+    return response;
 }
 
 static Id push_reply_thread(Context *c, Id activity)

@@ -177,6 +177,12 @@
       "nonce": {"type":"text","max":80,"nonblank":true}
     }
   },
+  "push_test_input": {
+    "kind": "input",
+    "fields": {
+      "endpoint": {"type":"text","max":2048,"nonblank":true}
+    }
+  },
   "scheduled_message_input": {
     "kind": "input",
     "fields": {

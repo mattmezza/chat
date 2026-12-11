@@ -203,6 +203,7 @@ static const bare_route routes[] = {
      .handler=bot_messages, .source=BARE_SOURCE, .machine=true},
     ROUTE(BARE_GET, "/notifications/push", BARE_SESSION, push_settings),
     SESSION_API("/notifications/push", push_subscription_input, ok_output, push_settings),
+    SESSION_API("/notifications/push/test", push_test_input, ok_output, push_test),
     ROUTE(BARE_GET, "/notifications/push/reply/{activity}", BARE_SESSION, push_reply),
     SESSION_API("/notifications/push/reply/{activity}", push_reply_input, message_id_output, push_reply),
     ROUTE(BARE_GET, "/activity", BARE_SESSION, activity_feed),

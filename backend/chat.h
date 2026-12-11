@@ -158,6 +158,7 @@ bool smtp_workspace_mail(const app_state *, const char *recipient, Json *workspa
                          const bare_template_field *, size_t);
 bool mail_job_active(sqlite3 *, const bare_job *);
 bare_response *push_settings(bare_request *);
+bare_response *push_test(bare_request *);
 bare_response *push_reply(bare_request *);
 void chat_schedule(void *, const bare_worker_control *);
 extern const bare_job_handler chat_job_handlers[];

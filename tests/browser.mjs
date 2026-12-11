@@ -2070,6 +2070,16 @@ with sqlite3.connect(sys.argv[1]) as db:
         return notices.length===1 && notices[0].title==='Chat fixture' && notices[0].body==='One coalesced update' &&
             !notices[0].actions.length;
     },null,timeout);
+    await pushSession.send('ServiceWorker.deliverPushMessage',{
+        origin:base,registrationId:worker.registrationId,
+        data:JSON.stringify({test:true,title:'Super Simple Chat',body:'Push notifications are working on this device.'}),
+    });
+    await member.waitForFunction(async()=>{
+        const registration=await navigator.serviceWorker.ready;
+        const [test]=await registration.getNotifications({tag:'chat-push-test'});
+        return test?.data.test && test.body==='Push notifications are working on this device.' &&
+            (await registration.getNotifications({tag:'chat-activity'})).length===1;
+    },null,timeout);
     const dmRoute=`/w/${ws}/c/${dm}`;
     const replyRoot=(await json(owner,dmRoute+'/messages/send',{body:'Push reply source'})).id;
     const replyActivity=(await json(member,'/activity')).find(row=>row.message_id===replyRoot).id;
