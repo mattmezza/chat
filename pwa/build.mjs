@@ -77,7 +77,19 @@ export default render(Offline);`,
 
 const temp = await mkdtemp(join(dirname(output), '.pwa-'));
 try {
-  const [{ outputFiles }, offline] = await Promise.all([build({ ...options, outdir: temp }), renderOffline(temp)]);
+  const version = (await readFile(join(dirname(output), 'pwa.version'), 'utf8')).trim();
+  const releases = JSON.parse(await readFile(new URL('./src/release-notes.json', import.meta.url), 'utf8'));
+  const notesFor = tag => Object.hasOwn(releases, tag) && releases[tag] ? { ...releases[tag], version: tag } : null;
+  const release = notesFor(version);
+  const releaseTag = /^v\d+\.\d+\.\d+$/;
+  const compareTags = new Intl.Collator('en', { numeric: true }).compare;
+  const changelogTag = Object.keys(releases)
+    .filter(tag => releaseTag.test(tag) && releases[tag] && (!releaseTag.test(version) || compareTags(tag, version) <= 0))
+    .sort(compareTags).at(-1);
+  const [{ outputFiles }, offline] = await Promise.all([
+    build({ ...options, outdir: temp, define: { PWA_CHANGELOG: JSON.stringify(release ?? notesFor(changelogTag)) } }),
+    renderOffline(temp),
+  ]);
   const publicNames = (await readdir(publicDirectory, { withFileTypes: true }))
     .filter(entry => entry.isFile() && !entry.name.startsWith('.') && entry.name !== 'sw.js')
     .map(entry => entry.name).sort();
@@ -90,7 +102,8 @@ try {
   // Hash the complete input graph before expanding its self-references.
   const buildHash = createHash('sha256').update(await readFile(new URL(import.meta.url)));
   const workerSource = await readFile(join(publicDirectory, 'sw.js'), 'utf8');
-  buildHash.update(workerSource).update('\0').update(await readFile(join(dirname(output), 'pwa.version')));
+  const releaseJson = JSON.stringify(release);
+  buildHash.update(workerSource).update('\0').update(version).update('\0').update(releaseJson);
   for (const asset of assets.slice().sort((a, b) => a.name.localeCompare(b.name, 'en')))
     buildHash.update(asset.name).update('\0').update(integrity(asset.contents)).update('\n');
   const buildId = buildHash.digest('hex').slice(0, 24);
@@ -108,7 +121,7 @@ try {
   const manifest = JSON.stringify(integrityByUrl, Object.keys(integrityByUrl).sort());
   const cacheVersion = createHash('sha256').update(manifest).update(worker).digest('hex').slice(0, 24);
   const workerPath = join(temp, 'sw.js');
-  await writeFile(workerPath, `const SHELL = "supersimplechat-shell-${cacheVersion}";\nconst ASSET_INTEGRITY = ${manifest};\nconst PWA_BUILD = "${buildId}";\n${worker}`);
+  await writeFile(workerPath, `const SHELL = "supersimplechat-shell-${cacheVersion}";\nconst ASSET_INTEGRITY = ${manifest};\nconst PWA_BUILD = "${buildId}";\nconst PWA_RELEASE = ${rewrite(releaseJson)};\n${worker}`);
   const embedded = join(temp, 'chat.assets.c');
   await run(python, [...pythonArgs, embedder, embedded, '--assets', ...assets.map(asset => join(temp, asset.name)), workerPath]);
   await appendFile(embedded, `\nconst char app_asset_build[] = "${buildId}";\n`);

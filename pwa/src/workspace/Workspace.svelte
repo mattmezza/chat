@@ -1,4 +1,5 @@
 <script>
+  import { tick } from "svelte";
   import Avatar from "./Avatar.svelte";
   import CallIcon from "./CallIcon.svelte";
   import CallSplitButton from "./CallSplitButton.svelte";
@@ -9,12 +10,18 @@
   import Loading from "./Loading.svelte";
   import IncomingCall from "./IncomingCall.svelte";
   import SidebarGroups from "./SidebarGroups.svelte";
+  import UpdateNotes from "./UpdateNotes.svelte";
   import WorkspaceIcon from "./WorkspaceIcon.svelte";
   import { avatarStatus, canPost, displayName, presence, unreadLabel } from "./presentation.js";
 
-  let { ui } = $props();
+  let { ui, changelog } = $props();
   let profileOpen = $state(false);
   let workspaceOpen = $state(false);
+  let updateMenuOpen = $state(false);
+  let profileButton = $state();
+  let updateButton = $state();
+  let refreshButton = $state();
+  let updateNotes;
   const work = $derived($ui.workspace);
   const name = $derived(work?.name || ($ui.data ? "Super Simple Chat" : "Workspace"));
   const me = $derived($ui.data?.me);
@@ -40,11 +47,45 @@
   const sendWithEnter = $derived($ui.sendWithEnter !== false);
   const fullThread = $derived(Boolean($ui.mobileThread && $ui.drawerOpen && $ui.drawerThread));
   const navigationHidden = $derived(fullThread || ($ui.mobileSidebar && !$ui.sideOpen));
+  const appUpdate = $derived($ui.appUpdate);
+
+  $effect(() => {
+    if (!appUpdate || appUpdate.release || navigationHidden) updateMenuOpen = false;
+  });
+
+  async function openUpdate() {
+    if (appUpdate.release) updateNotes.show(updateButton);
+    else {
+      updateMenuOpen = !updateMenuOpen;
+      if (updateMenuOpen) {
+        await tick();
+        refreshButton?.focus();
+      }
+    }
+  }
+
+  function openChangelog() {
+    profileOpen = false;
+    updateNotes.show(profileButton, "changelog");
+  }
+
+  function dismissUpdateMenu(event) {
+    if (event.key !== "Escape" || !updateMenuOpen) return;
+    event.preventDefault();
+    event.stopPropagation();
+    updateMenuOpen = false;
+    updateButton.focus();
+  }
+
+  export function navigateUpdate(state) {
+    return updateNotes.navigate(state);
+  }
 
   function closeMenus({ target }) {
     if (!(target instanceof Element)) return;
     if (!target.closest("#profile-toggle")) profileOpen = false;
     if (!target.closest("#rail-workspace, #workspace-toggle")) workspaceOpen = false;
+    if (!target.closest(".rail-update")) updateMenuOpen = false;
   }
 </script>
 
@@ -68,9 +109,8 @@
         <button class="icon-button top-button" data-do="help" title="Workspace help" aria-label="Workspace help"><i class="icon i-circle-help" aria-hidden="true"></i></button>
         <button id="activity-button" class="icon-button activity-trigger" type="button" data-do="activity" title={snoozing ? "Activity · Notifications snoozed" : "Activity"} aria-label={activityLabel} class:snoozed={snoozing}><i class="icon i-bell" aria-hidden="true"></i><span data-activity-count hidden={!$ui.unread}>{unreadLabel($ui.unread || 0)}</span></button>
         <div class="profile-wrap">
-            <button class="top-profile" type="button" aria-label={$ui.applyUpdate ? "Profile menu · Update available" : "Profile menu"} onclick={() => profileOpen = !profileOpen} aria-expanded={profileOpen} id="profile-toggle">
+            <button class="top-profile" type="button" aria-label="Profile menu" bind:this={profileButton} onclick={() => profileOpen = !profileOpen} aria-expanded={profileOpen} id="profile-toggle">
                 {#if me}<Avatar person={me} presence={presence(me, "seen", $ui.now)} now={$ui.now} />{:else}<span class="avatar lavender">·</span>{/if}
-                {#if $ui.applyUpdate}<span class="app-update-dot" aria-hidden="true"></span>{/if}
             </button>
             <div class="pop-menu align-right account-menu" aria-label="Account actions" hidden={!profileOpen} inert={!profileOpen}>
                 <div id="profile-label">
@@ -96,9 +136,7 @@
                     <button type="button" data-do="archived"><i class="icon i-folder-open" aria-hidden="true"></i> Archived conversations</button>
                 </div>
                 <div class="account-menu-group account-menu-footer">
-                    {#if $ui.applyUpdate}
-                        <button type="button" onclick={$ui.applyUpdate}><i class="icon i-rotate-ccw" aria-hidden="true"></i> Update and reload</button>
-                    {/if}
+                    <button type="button" onclick={openChangelog} aria-haspopup="dialog" aria-controls="app-update-notes"><i class="icon i-newspaper" aria-hidden="true"></i> What’s new</button>
                     <button type="button" data-do="install"><i class="icon i-download" aria-hidden="true"></i> Install Super Simple Chat</button>
                     <button type="button" data-do="help" class="mobile-profile-action"><i class="icon i-circle-help" aria-hidden="true"></i> Help</button>
                     <button type="button" data-do="signout"><i class="icon i-log-out" aria-hidden="true"></i> Sign out</button>
@@ -110,15 +148,36 @@
 <main class="body-grid" id="body-grid" class:side-open={$ui.sideOpen} class:thread-open={$ui.drawerOpen && !!$ui.drawerThread}
     class:thread-drawer={!!$ui.drawerThread} class:no-drawer={!$ui.drawerOpen}>
     <nav class="rail" aria-label="Workspace navigation" inert={navigationHidden}>
-        <button class="rail-workspace" id="rail-workspace" type="button"
-          title={"Switch workspace" + unreadDescription} aria-label={"Switch workspace" + unreadDescription}
-          onclick={() => workspaceOpen = !workspaceOpen} aria-expanded={workspaceOpen}><span id="rail-workspace-icon" aria-hidden="true"><WorkspaceIcon workspace={work} /></span><span class="workspace-unread-dot" data-other-workspace-unread hidden={!unreadOther} aria-hidden="true"></span></button>
-        <div class="rail-rule"></div>
-        <button class="rail-button" class:active={$ui.view === "chat"} type="button" data-do="chat" title="Home"><i class="icon i-house" aria-hidden="true"></i><span>Home</span></button>
-        <button class="rail-button" class:active={$ui.view === "dms"} type="button" data-do="dms" title="Direct messages"><i class="icon i-messages-square" aria-hidden="true"></i><span>DMs</span></button>
-        <button class="rail-button" class:active={$ui.view === "saved"} type="button" data-do="saved" title="Saved messages"><i class="icon i-bookmark" aria-hidden="true"></i><span>Saved</span></button>
-        <button class="rail-button" class:active={$ui.view === "analytics"} hidden={!admin} type="button" data-do="analytics" title="Workspace analytics"><i class="icon i-chart-no-axes-column" aria-hidden="true"></i><span>Insights</span></button>
+        <div class="rail-top">
+            <button class="rail-workspace" id="rail-workspace" type="button"
+              title={"Switch workspace" + unreadDescription} aria-label={"Switch workspace" + unreadDescription}
+              onclick={() => workspaceOpen = !workspaceOpen} aria-expanded={workspaceOpen}><span id="rail-workspace-icon" aria-hidden="true"><WorkspaceIcon workspace={work} /></span><span class="workspace-unread-dot" data-other-workspace-unread hidden={!unreadOther} aria-hidden="true"></span></button>
+            <div class="rail-rule"></div>
+            <button class="rail-button" class:active={$ui.view === "chat"} type="button" data-do="chat" title="Home"><i class="icon i-house" aria-hidden="true"></i><span>Home</span></button>
+            <button class="rail-button" class:active={$ui.view === "dms"} type="button" data-do="dms" title="Direct messages"><i class="icon i-messages-square" aria-hidden="true"></i><span>DMs</span></button>
+            <button class="rail-button" class:active={$ui.view === "saved"} type="button" data-do="saved" title="Saved messages"><i class="icon i-bookmark" aria-hidden="true"></i><span>Saved</span></button>
+            <button class="rail-button" class:active={$ui.view === "analytics"} hidden={!admin} type="button" data-do="analytics" title="Workspace analytics"><i class="icon i-chart-no-axes-column" aria-hidden="true"></i><span>Insights</span></button>
+        </div>
         <div class="rail-bottom">
+            {#if appUpdate}
+                <div class="rail-update" onfocusout={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) updateMenuOpen = false;
+                }}>
+                    <button class="rail-button" type="button" title="Update available" aria-label="Update available"
+                      aria-haspopup={appUpdate.release ? "dialog" : undefined}
+                      aria-controls={appUpdate.release ? "app-update-notes" : "app-update-menu"}
+                      aria-expanded={appUpdate.release ? undefined : updateMenuOpen} bind:this={updateButton}
+                      onclick={openUpdate} onkeydown={dismissUpdateMenu}><i class="icon i-newspaper" aria-hidden="true"></i><span>Updates</span></button>
+                    {#if !appUpdate.release}
+                        <div class="pop-menu app-update-menu" id="app-update-menu" hidden={!updateMenuOpen} inert={!updateMenuOpen}>
+                            <button type="button" bind:this={refreshButton} onclick={() => $ui.online && appUpdate.apply()} onkeydown={dismissUpdateMenu}
+                              aria-disabled={!$ui.online}>
+                                <i class="icon i-rotate-ccw" aria-hidden="true"></i> {$ui.online ? "Refresh to update now" : "Reconnect to update"}
+                            </button>
+                        </div>
+                    {/if}
+                </div>
+            {/if}
             <button class="rail-button" class:active={$ui.view === "settings" || $ui.view === "bots"} hidden={!admin} type="button" data-do="settings" title="Workspace settings"><i class="icon i-settings" aria-hidden="true"></i><span>Settings</span></button>
         </div>
     </nav>
@@ -284,6 +343,7 @@
 </div>
 <div class="page-progress" id="page-progress" role="status" tabindex="-1" hidden={!$ui.progressVisible}><div class="loading-status"><span class="loading-spinner" aria-hidden="true"></span><span>{$ui.progressLabel || "Loading…"}</span></div></div>
 <dialog id="dialog" class="dialog"><div id="dialog-body"></div></dialog>
+<UpdateNotes bind:this={updateNotes} update={appUpdate} {changelog} mobile={$ui.mobileThread} online={$ui.online} />
 <dialog id="attachment-viewer" class="dialog attachment-viewer" aria-labelledby="attachment-title"></dialog>
 <dialog id="meeting" class="meeting" aria-labelledby="meeting-title"><div id="meeting-body"></div></dialog>
 <section class="meeting-mini" id="meeting-mini" aria-label="Active call" inert={$ui.progressing || !$ui.meeting.visible} hidden={!$ui.meeting.visible}

@@ -15,13 +15,17 @@ export async function watchAppUpdate(scriptPath, showUpdate) {
 
     workers.addEventListener("message", ({ data, source }) => {
       if (data?.type !== "chat-worker-build" || source !== updateWorker()) return;
-      showUpdate(data.build === pageBuild ? null : () => {
-        if (source === workers.controller) {
-          location.reload();
-        } else if (source === registration.waiting) {
-          activating = source;
-          source.postMessage({ type: "chat-activate-update" });
-        }
+      showUpdate(data.build === pageBuild ? null : {
+        build: data.build,
+        release: data.release,
+        apply() {
+          if (source === workers.controller) {
+            location.reload();
+          } else if (source === registration.waiting) {
+            activating = source;
+            source.postMessage({ type: "chat-activate-update" });
+          } else checkWorker();
+        },
       });
     });
     workers.addEventListener("controllerchange", () => {

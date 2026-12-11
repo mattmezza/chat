@@ -69,10 +69,11 @@ function mountPending(props) {
   };
 }
 
-flushSync(() => mount(Workspace, { target: document.body, props: { ui } }));
-watchAppUpdate(new URL(import.meta.url).pathname, (applyUpdate) => update({ applyUpdate }));
+const workspace = flushSync(() => mount(Workspace, { target: document.body, props: { ui, changelog: PWA_CHANGELOG } }));
+watchAppUpdate(new URL(import.meta.url).pathname, (appUpdate) => update({ appUpdate }));
 startWorkspace({
   update, createPanels, mountRecent, mountPending, timelineFragment, reactionFragment,
+  navigateUpdate: workspace.navigateUpdate,
   updateMini(fields) {
     meeting = { ...meeting, ...fields };
     update({ meeting });

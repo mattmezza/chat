@@ -31,6 +31,7 @@ const env = {
     CHAT_BLOB_DIR:join(temp, 'objects'),
 };
 const timeout = {timeout:15_000};
+const useUpdateHint = process.env.SSC_TEST_UPDATE_HINT === '1';
 let server, browser;
 
 async function until(test, message) {
@@ -74,6 +75,75 @@ async function publicAsset(path, policy) {
     return bytes;
 }
 
+const updateButton = page => page.getByRole('button', {name:'Update available', exact:true});
+const releaseDialog = page => page.getByRole('dialog', {name:'What’s new', exact:true});
+const quickRefresh = page => page.getByRole('button', {name:'Refresh to update now', exact:true});
+const refresh = page => releaseDialog(page).getByRole('button', {name:'Refresh to update', exact:true});
+const workerRelease = source => JSON.parse(/^const PWA_RELEASE = (.*);$/m.exec(source)?.[1] ?? 'null');
+
+async function checkChangelog(page, notes, pending = false) {
+    const profile = page.getByRole('button', {name:'Profile menu', exact:true});
+    const changelog = page.getByRole('button', {name:'What’s new', exact:true});
+    const dialog = releaseDialog(page);
+    await profile.click(timeout);
+    await changelog.waitFor(timeout);
+    assert.ok(await changelog.evaluate(button => button.nextElementSibling.matches('[data-do="install"]')));
+    await changelog.click(timeout);
+    await dialog.waitFor(timeout);
+    assert.equal(await profile.getAttribute('aria-expanded'), 'false');
+    if (notes) await dialog.getByRole('heading', {name:notes.title, exact:true}).waitFor(timeout);
+    assert.equal(await refresh(page).count(), pending ? 1 : 0);
+    await dialog.getByRole('button', {name:pending ? 'Later' : 'Done', exact:true}).click(timeout);
+    await dialog.waitFor({state:'hidden', ...timeout});
+    assert.equal(await profile.evaluate(button => button === document.activeElement), true);
+}
+
+async function checkUpdateHint(page, notes, mobile = false) {
+    if (mobile && (await page.locator('#mobile-sidebar').getAttribute('aria-expanded')) === 'false')
+        await page.locator('#mobile-sidebar').click(timeout);
+    const trigger = updateButton(page);
+    const full = releaseDialog(page);
+    await trigger.waitFor(timeout);
+    assert.equal(await page.getByRole('button', {name:'Profile menu', exact:true}).count(), 1);
+    assert.equal(await page.locator('.rail-bottom > button[data-do="settings"]').isVisible(), !mobile);
+    await trigger.click(timeout);
+    if (!notes) {
+        await quickRefresh(page).waitFor(timeout);
+        assert.equal(await full.count(), 0);
+        await quickRefresh(page).press('Escape');
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+        assert.equal(await trigger.evaluate(button => button === document.activeElement), true);
+        return;
+    }
+    await full.getByRole('heading', {name:notes.title, exact:true}).waitFor(timeout);
+    assert.ok((await full.locator('.update-notes-version').innerText()).endsWith(notes.version));
+    assert.equal(await quickRefresh(page).count(), 0);
+    const reader = full.getByRole('region', {name:'Release notes'});
+    if (mobile) {
+        assert.deepEqual(await full.evaluate(dialog => [dialog.offsetWidth, dialog.offsetHeight]),
+            await page.evaluate(() => [innerWidth, innerHeight]));
+        const path = page.url();
+        await page.goBack();
+        await full.waitFor({state:'hidden', ...timeout});
+        assert.equal(page.url(), path);
+        assert.equal(await trigger.isVisible(), true);
+        await page.goForward();
+        await full.waitFor(timeout);
+        await full.getByRole('button', {name:'Back', exact:true}).click(timeout);
+    } else {
+        await page.setViewportSize({width:1200, height:525});
+        const {scrollTop, clientHeight, scrollHeight} = await reader.evaluate(region => {
+            region.scrollTop = region.scrollHeight;
+            return {scrollTop:region.scrollTop, clientHeight:region.clientHeight, scrollHeight:region.scrollHeight};
+        });
+        assert.ok(Math.abs(scrollTop - (scrollHeight - clientHeight)) <= 1);
+        assert.equal(await refresh(page).isVisible(), true);
+        await full.getByRole('button', {name:'Later', exact:true}).click(timeout);
+    }
+    await full.waitFor({state:'hidden', ...timeout});
+    assert.equal(await trigger.evaluate(button => button === document.activeElement), true);
+}
+
 try {
     await start(legacy);
     browser = await chromium.launch({channel:'chromium', args:['--no-sandbox']});
@@ -103,10 +173,31 @@ try {
     await original.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, timeout);
     const [legacyCache] = await original.evaluate(() => caches.keys());
     assert.match(legacyCache, previous.svelte ? /^supersimplechat-shell-[a-f0-9]{24}$/ : /^supersimplechat-shell-v\d+$/);
+    const previousNotes = workerRelease(await (await fetch(base + '/sw.js')).text());
+    const hasRailUpdate = await original.locator('#app-update-notes').count() === 1;
+    let mobile;
+    if (useUpdateHint && hasRailUpdate) {
+        const email = 'upgrade-member@example.test';
+        const invitation = await original.request.post(base + workspaceApi + '/settings/invite', {
+            headers:{Origin:base, 'X-CSRF-Token':csrf}, data:{email, role:'member'},
+        });
+        assert.equal(invitation.status(), 200);
+        const {url} = await invitation.json();
+        const invite = new URL(url, base).searchParams.get('invite');
+        mobile = await browser.newPage({viewport:{width:390, height:680}, isMobile:true, hasTouch:true});
+        const joined = await mobile.request.post(base + '/authenticate/register', {
+            headers:{Origin:base}, data:{email, invite, name:'Upgrade Member', password:'upgrade-test-password'},
+        });
+        assert.equal(joined.status(), 200);
+        await mobile.goto(base + conversation);
+        await mobile.getByText(body, {exact:true}).waitFor(timeout);
+        await mobile.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, timeout);
+    }
 
     await stop();
     await start(current);
     const worker = (await publicAsset('/sw.js', /no-cache/)).toString('utf8');
+    const notes = workerRelease(worker);
     const cache = /^const SHELL = "(supersimplechat-shell-[a-f0-9]{24})"/m.exec(worker)[1];
     const assets = JSON.parse(/^const ASSET_INTEGRITY = (.*);$/m.exec(worker)[1]);
     await publicAsset('/manifest.webmanifest', /no-cache/);
@@ -140,9 +231,24 @@ try {
     await warm.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.update());
     await warm.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.waiting?.state === 'installed',
         undefined, timeout);
+    assert.equal(await updateButton(warm).count(), 0);
     const installed = context.serviceWorkers().at(-1);
     assert.ok(installed);
-    if (process.env.SSC_TEST_UPDATE_HINT === '1') {
+    if (useUpdateHint && hasRailUpdate) {
+        await mobile.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.update());
+        await checkUpdateHint(original, notes);
+        await checkUpdateHint(mobile, notes, true);
+        if (notes && await original.locator('#profile-toggle ~ .account-menu [aria-controls="app-update-notes"]').count())
+            await checkChangelog(original, notes, true);
+        for (const page of [original, mobile]) {
+            await updateButton(page).click(timeout);
+            await (notes ? refresh(page) : quickRefresh(page)).click(timeout);
+        }
+        await until(async () => (await mobile.locator('meta[name="application-version"]').getAttribute('content')) === release.supersimplechat,
+            'The mobile tab did not load the new application version');
+        await checkChangelog(mobile, notes ?? previousNotes);
+        await mobile.close();
+    } else if (useUpdateHint) {
         await original.getByRole('button', {name:'Profile menu · Update available', exact:true}).click(timeout);
         await original.getByRole('button', {name:'Update and reload', exact:true}).click(timeout);
     } else {
@@ -152,6 +258,8 @@ try {
     await until(async () => (await original.locator('meta[name="application-version"]').getAttribute('content')) === release.supersimplechat,
         'The existing tab did not load the new application version');
     assert.equal(await original.getByRole('button', {name:'Profile menu · Update available', exact:true}).count(), 0);
+    assert.equal(await updateButton(original).count(), 0);
+    await checkChangelog(original, notes ?? previousNotes);
     await Promise.all([original.close(), warm.close()]);
     await until(() => installed.evaluate(async oldCache => !(await caches.has(oldCache)), legacyCache).catch(() => false),
         'The previous cache was not removed after the old tabs closed');

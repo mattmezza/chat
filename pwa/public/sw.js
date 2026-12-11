@@ -27,7 +27,8 @@ async function installShell() {
 
 self.addEventListener("install", (event) => event.waitUntil(installShell()));
 self.addEventListener("message", (event) => {
-  if (event.data?.type === "chat-check-build") event.source?.postMessage({ type: "chat-worker-build", build: PWA_BUILD });
+  if (event.data?.type === "chat-check-build")
+    event.source?.postMessage({ type: "chat-worker-build", build: PWA_BUILD, release: PWA_RELEASE });
   if (event.data?.type === "chat-activate-update") event.waitUntil(self.skipWaiting());
 });
 self.addEventListener("activate", (event) =>

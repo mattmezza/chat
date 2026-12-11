@@ -1,0 +1,36 @@
+{
+  "v0.16.0": {
+    "title": "Hear what matters",
+    "summary": "Choose which messages make a sound, pick up incoming calls, and see what changed whenever a new version is ready.",
+    "new": [
+      {
+        "title": "Notification sounds you can tune",
+        "description": "Choose when chat plays a sound in Preferences. You can also send a test push notification to check that alerts reach this device."
+      },
+      {
+        "title": "Incoming call alerts",
+        "description": "When someone calls, you can answer or dismiss the alert from wherever you are in the workspace."
+      },
+      {
+        "title": "What’s new, right in the workspace",
+        "description": "Look for Updates in the left rail when a new version is ready. You can read the highlights and refresh when you’re ready."
+      }
+    ],
+    "improved": [
+      {
+        "title": "Schedule from the Send button",
+        "description": "Open the menu next to Send to pick a suggested time or choose your own."
+      },
+      {
+        "title": "A more comfortable mobile conversation",
+        "description": "Adjust message spacing and choose when to show avatars on your phone in Preferences."
+      }
+    ],
+    "fixed": [
+      {
+        "title": "Web Push in Helium",
+        "description": "Devices using Helium can subscribe to Web Push notifications."
+      }
+    ]
+  }
+}

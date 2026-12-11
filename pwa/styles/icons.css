@@ -60,6 +60,9 @@
 .i-maximize::before{content:"\e112"}
 .i-minimize::before{content:"\e11a"}
 .i-rotate-ccw::before{content:"\e148"}
+.i-newspaper::before{content:"\e348"}
+.i-sparkles::before{content:"\e412"}
+.i-trending-up::before{content:"\e191"}
 .i-command::before{content:"\e09a"}
 .i-layout-grid::before{content:"\e0ff"}
 .i-clock::before{content:"\e087"}

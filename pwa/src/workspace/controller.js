@@ -19,7 +19,7 @@ import { bindSlashCommands, isSlashCommand, watchSlashReplies } from "./slash-co
 export function startWorkspace({
   update, updateMini, createPanels, mountRecent, mountPending, mountThread, mountAttachment,
   mountScheduleFields, mountPopup, mountPromptFields, mountNotice, mountPlaceholder, dayDivider,
-  timelineFragment, reactionFragment,
+  timelineFragment, reactionFragment, navigateUpdate,
 }) {
 const $ = (selector, root = document) => root.querySelector(selector);
 const csrf = $("meta[name=csrf-token]").content;
@@ -51,6 +51,7 @@ timelineResize.observe(scroller);
 const composer = $("#message-body");
 const dialog = $("#dialog");
 const dialogBody = $("#dialog-body");
+const updateNotes = $("#app-update-notes");
 const attachmentViewer = $("#attachment-viewer");
 const local = {
   get(key, fallback = "") {
@@ -2705,7 +2706,7 @@ document.addEventListener("click", async (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (progressToken) return;
+  if (progressToken || updateNotes.open) return;
   if (event.key === "Escape") {
     if (attachmentViewer.open && !dialog.open) return;
     if (!dialog.open && state.view === "search" && state.channel) {
@@ -2762,8 +2763,9 @@ async function openLocation(params) {
     else if (dmSession) showEmptyWorkspace("empty-workspace");
   }
 }
-window.addEventListener("popstate", () => {
-  if (initialized) openLocation(readLocation(location.pathname + location.search, state.data.workspaces)).catch(showError);
+window.addEventListener("popstate", (event) => {
+  if (!navigateUpdate(event.state) && initialized)
+    openLocation(readLocation(location.pathname + location.search, state.data.workspaces)).catch(showError);
 });
 let reconnectingOutbox = false;
 async function retryOfflineQueue() {

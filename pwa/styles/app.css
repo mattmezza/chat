@@ -424,16 +424,6 @@ a {
 .profile-wrap {
   position: relative;
 }
-.app-update-dot {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #f4d6a6;
-  box-shadow: 0 0 0 2px var(--rail-solid);
-}
 .top-profile {
   position: relative;
   display: grid;
@@ -579,7 +569,35 @@ a {
 }
 .rail-bottom {
   margin-top: auto;
+  display: grid;
+  gap: 6px;
 }
+.rail-top { display: contents; }
+@media (max-height: 480px) {
+  .rail-top {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-height: 0;
+    width: 100%;
+    padding-block: 4px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .rail-top > * { flex-shrink: 0; }
+}
+.rail-update { position: relative; }
+.rail-update > .rail-button { background: var(--rail-tint); color: #fff; }
+.rail-update > .rail-button:hover,
+.rail-update > .rail-button[aria-expanded="true"] { background: color-mix(in srgb, var(--rail-tint), #fff 15%); }
+.rail-update .app-update-menu {
+  inset: auto auto 0 calc(100% + 8px);
+  width: max-content;
+  --menu-x: -6px;
+  --menu-y: 0px;
+}
+.app-update-menu button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .workspace-menu {
   left: 56px;
   top: 17px;
@@ -2577,6 +2595,7 @@ a {
   .side-open .rail {
     display: flex;
   }
+  .side-open .rail:has(.app-update-menu:not([hidden])) { z-index: 12; }
   .drawer {
     top: 44px;
   }

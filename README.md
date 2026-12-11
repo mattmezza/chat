@@ -421,6 +421,12 @@ The S3, SSO, and outbound webhook tests use disposable services in Docker. Set `
 
 With signed commits pushed to `main` and `gh` authenticated, run `make release name=vX.Y.Z`. It verifies the signed commit, signs and pushes the tag, and creates the GitHub release. The release workflow builds the Linux amd64 and arm64 executables, attaches SHA256 checksums, and publishes matching scratch images at `ghcr.io/mattmezza/supersimple.chat:<tag>`.
 
+For an in-app announcement, add the exact release tag to [release-notes.json](pwa/src/release-notes.json) with a `title`, an optional `summary`, and any of the `new`, `improved`, and `fixed` lists. Each entry has a `title` and can include a `description` and `media`. Leave the tag out for a small update with a single refresh action. Use `make VERSION=vX.Y.Z` to build the same announcement locally.
+
+The profile menu’s **What’s new** entry keeps the latest release notes available after refreshing. A release without an announcement carries forward the most recent notes.
+
+Put announcement assets in `pwa/public/` and refer to them as `/assets/chat/filename`. A release can include a `banner` with `src` and `alt`. An entry’s `media` can have `src`, `alt`, and `caption`. For a video, set `type` to `video` and optionally add a `poster` image and a `captions` WebVTT file.
+
 The public website is in [www](www/README.md). Run `make www-check` to build and verify it, and `make www-release` to deploy it to Cloudflare.
 
 [MIT license](LICENSE) · [Bundled dependency notices](licenses)
