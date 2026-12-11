@@ -3119,10 +3119,10 @@ button.mention:hover { text-decoration: underline; }
 .activity-snoozed { display: flex; gap: 9px; align-items: center; border-radius: 9px; padding: 9px 12px; margin-bottom: 14px; background: var(--brand-soft); color: var(--brand-ink); }
 .setting-note { margin: -4px 0 0; color: var(--muted); font-size: 12px; }
 
-:root { --message-scale: 0px; }
-:root[data-message-size="small"] { --message-scale: -1.5px; }
-:root[data-message-size="large"] { --message-scale: 2.5px; }
-:root[data-message-size="extra-large"] { --message-scale: 5px; }
+:root { --message-scale: -1.5px; }
+:root[data-message-size="small"] { --message-scale: -3px; }
+:root[data-message-size="large"] { --message-scale: 1px; }
+:root[data-message-size="extra-large"] { --message-scale: 3.5px; }
 .message .message-body, .scheduled-card .message-body, #drawer-body .message .message-body {
   font-size: calc(13.5px + var(--message-scale));
 }
@@ -3603,7 +3603,7 @@ button.mention:hover { text-decoration: underline; }
   font-size: calc(var(--chat-reading-size) + var(--message-scale));
 }
 .message-byline { flex-wrap: wrap; column-gap: 8px; row-gap: 1px; }
-.message-byline time { font-size: calc(var(--chat-time-size) - 2px + var(--message-scale)); font-weight: 400; color: var(--muted-2); }
+.message-byline time { font-size: max(10px, calc(var(--chat-time-size) - 2px + var(--message-scale))); font-weight: 400; color: var(--muted-2); }
 .composer textarea, .composer-input .cm-editor {
   font-size: max(var(--composer-font-floor, 0px), calc(var(--chat-reading-size) + var(--message-scale)));
 }

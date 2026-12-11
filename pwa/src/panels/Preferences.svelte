@@ -228,7 +228,7 @@
             {@render choices("font","Font",account.font === "default" ? "geist" : account.font,[["geist","Geist and Geist Mono"],["classic","Inter and Manrope"]])}
             {@render choices("corner_radius","Corner radius",account.corner_radius,[["square","Square"],["small","Small"],["medium","Medium"],["large","Large"],["full","Fully rounded"]])}
           {:else if tab === "messages"}
-            {@render choices("message_size","Message text size",account.message_size,[["standard","Standard"],["small","Small"],["large","Large"],["extra-large","Extra large"]])}
+            {@render choices("message_size","Message text size",account.message_size || "standard",[["small","Small"],["standard","Standard"],["large","Large"],["extra-large","Extra large"]])}
             {@render choices("message_time","Message timestamps",account.message_time,[["clock","Clock time"],["relative","Relative time"]])}
             {@render check("show_display","Prefer display names throughout Super Simple Chat",false)}
             <div class="preference-dependent">

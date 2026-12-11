@@ -1611,6 +1611,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobile.locator('#composer-context').getByText('Editing message',{exact:true}).waitFor(timeout);
     await mobile.locator('#composer-context').getByRole('button',{name:'Cancel',exact:true}).tap();
     const mobileRow=mobile.locator('#timeline .message:not(.system-message)').last();
+    assert.equal(await mobileRow.locator('.message-body').evaluate(el=>getComputedStyle(el).fontSize),'14.5px');
     const mobileMore=mobileRow.getByRole('button',{name:'More message actions',exact:true});
     const mobileMenu=mobileRow.locator('.message-menu');
     await mobileMore.click();
@@ -1802,7 +1803,9 @@ with sqlite3.connect(sys.argv[1]) as db:
         })
     ),true);
     await owner.locator('[data-preference-tab=messages]').click();
-    await owner.getByLabel('Message text size').selectOption('large');
+    const messageSize=owner.getByLabel('Message text size');
+    assert.equal(await messageSize.inputValue(),'standard');
+    await messageSize.selectOption('large');
     await owner.getByLabel('Message timestamps').selectOption('relative');
     const avatarPreference=owner.getByLabel('Show message avatars',{exact:true});
     const mobileAvatars=owner.getByLabel('Hide message avatars on mobile',{exact:true});
@@ -1844,11 +1847,14 @@ with sqlite3.connect(sys.argv[1]) as db:
     await openRole(owner,'Home').click();
     await timelineAvatar.waitFor(timeout);
     const messageRow=timelineAvatar.locator('..');
+    const readingSize=()=>messageRow.locator('.message-body').evaluate(el=>getComputedStyle(el).fontSize);
+    assert.equal(await readingSize(),'18px');
     assert.notEqual(await messageRow.evaluate(el=>getComputedStyle(el).paddingTop),'4px');
     const desktopViewport=owner.viewportSize();
     await owner.setViewportSize({width:390,height:780});
     assert.equal(await timelineAvatar.isVisible(),false);
     assert.equal(await messageRow.evaluate(el=>getComputedStyle(el).paddingTop),'4px');
+    assert.equal(await readingSize(),'17px');
     await owner.setViewportSize(desktopViewport);
     await owner.goto(base+`/app/${workspaceKey}/preferences/messages`);
     await mobileAvatars.uncheck();
