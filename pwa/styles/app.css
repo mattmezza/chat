@@ -3700,49 +3700,32 @@ button.mention:hover { text-decoration: underline; }
 }
 .message-byline .pending-status { color: var(--muted-2); white-space: nowrap; }
 .pending-recovery {
-  --delivery-accent: var(--muted);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 14px;
-  width: min(100%, 540px);
-  margin-block: 8px 3px;
-  padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-inline-start: 3px solid var(--delivery-accent);
-  border-radius: var(--control-radius, 8px);
-  background: color-mix(in srgb, var(--delivery-accent) 7%, var(--canvas));
-}
-[data-delivery=failed] .pending-recovery { --delivery-accent: var(--danger); }
-.pending-diagnostic {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  flex: 1 1 13rem;
-  min-width: 0;
-  font-size: 13px;
+  margin-block-start: 2px;
+  color: var(--muted);
+  font-size: 12px;
   line-height: 1.4;
-  overflow-wrap: anywhere;
 }
-.pending-diagnostic strong { color: var(--text); }
-.pending-diagnostic p { margin: 2px 0 0; color: var(--muted); }
-.pending-symbol {
-  display: grid;
-  place-items: center;
-  flex: 0 0 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--delivery-accent) 12%, var(--canvas));
-  color: var(--delivery-accent);
+.pending-recovery-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+.pending-diagnostic { display: flex; align-items: center; gap: 5px; font-weight: 650; }
+.pending-symbol { display: inline-flex; flex: none; }
+.pending-symbol svg { width: 14px; height: 14px; }
+.pending-symbol .icon { font-size: 14px; }
+[data-delivery=failed] .pending-symbol { color: var(--danger); }
+.pending-recovery p { margin: 0; margin-inline-start: 19px; overflow-wrap: anywhere; }
+.pending-actions { display: flex; }
+.pending-actions button {
+  min-width: 44px;
+  min-height: 26px;
+  padding-inline: 7px;
+  border-radius: var(--control-radius, 6px);
+  font-size: inherit;
 }
-.pending-symbol svg { width: 19px; height: 19px; }
-.pending-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
-.pending-recovery .pending-actions button { font-size: 13px; min-height: 34px; padding: 5px 10px; }
+.pending-actions [data-do="retry-message"] { color: var(--brand-ink); font-weight: 650; }
+.pending-actions button:hover, .pending-actions button:focus-visible { text-decoration: underline; }
+.pending-actions button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .pending-recovery .pending-actions [data-do="discard-message"]:hover { color: var(--danger); }
 @media (max-width: 620px), (pointer: coarse) {
-  .pending-diagnostic { flex-basis: 100%; }
-  .pending-actions { width: 100%; margin-inline-start: 0; }
-  .pending-recovery .pending-actions button { flex: 1; min-height: 44px; }
+  .pending-actions button { min-height: 44px; }
 }
 :is(#timeline,#thread-timeline,.meeting-chat-messages):has(.pending-message)
   :is(.empty-thread,.meeting-chat-empty) { display: none; }

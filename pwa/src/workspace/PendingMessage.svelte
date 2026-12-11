@@ -30,24 +30,24 @@
     <div class="message-body" data-pending-body use:previewMessageMarkup={job.message.body}></div>
     {#if $delivery.actions}
       <div class="pending-recovery">
-        <div class="pending-diagnostic" role="status">
-          <span class="pending-symbol" aria-hidden="true">
-            {#if $delivery.state === "failed"}
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
-                stroke-linecap="round" stroke-linejoin="round">
-                {#each icons["exclamation-circle"] as path}<path d={path}/>{/each}
-              </svg>
-            {:else}<i class="icon i-wifi-off"></i>{/if}
-          </span>
-          <div>
-            <strong>{labels[$delivery.state]}</strong>
-            {#if $delivery.failure}<p>{$delivery.failure}</p>{/if}
+        <div class="pending-recovery-line">
+          <div class="pending-diagnostic" role="status">
+            <span class="pending-symbol" aria-hidden="true">
+              {#if $delivery.state === "failed"}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  {#each icons["exclamation-circle"] as path}<path d={path}/>{/each}
+                </svg>
+              {:else}<i class="icon i-wifi-off"></i>{/if}
+            </span>
+            <span>{labels[$delivery.state]}</span>
+          </div>
+          <div class="pending-actions" role="group" aria-label="Message delivery actions">
+            <button type="button" data-do="retry-message">Retry</button>
+            <button type="button" data-do="discard-message">Discard</button>
           </div>
         </div>
-        <div class="pending-actions" role="group" aria-label="Message delivery actions">
-          <button type="button" class="primary" data-do="retry-message"><i class="icon i-rotate-ccw" aria-hidden="true"></i> Retry</button>
-          <button type="button" class="secondary" data-do="discard-message"><i class="icon i-trash" aria-hidden="true"></i> Discard</button>
-        </div>
+        {#if $delivery.failure}<p>{$delivery.failure}</p>{/if}
       </div>
     {/if}
   </div>
