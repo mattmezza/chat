@@ -18,12 +18,13 @@
   function escape(event) {
     if (!open || event.key !== "Escape") return;
     event.preventDefault();
+    event.stopPropagation();
     open = false;
     trigger.focus();
   }
 </script>
 
-<svelte:window onpointerdown={dismiss} onfocusin={dismiss} onkeydown={escape} />
+<svelte:window onpointerdown={dismiss} onfocusin={dismiss} onkeydowncapture={escape} />
 
 <div class="call-split" role="group" aria-label="Start a call" bind:this={group}>
   <button class="call-button call-main" type="button" data-do="start-call" data-mode={mode}
