@@ -8,7 +8,7 @@ import {
 } from "/assets/chat/markup.js";
 import { dismissReadNotifications, observeActivity } from "./read-activity.js";
 import { createReactions } from "./reactions.js";
-import { canPost } from "./presentation.js";
+import { canPost, clockOptions } from "./presentation.js";
 import { loadAttachmentImages } from "../timeline/image-preview.js";
 import { bindSlashCommands, isSlashCommand, watchSlashReplies } from "./slash-commands.js";
 
@@ -148,11 +148,6 @@ function toast(text) {
 function showError(error) {
   toast(error.message || "Something went wrong.");
 }
-function clockOptions() {
-  const clock = state.data?.me?.clock;
-  return clock === "12" || clock === "24" ? { hour12: clock === "12" } : {};
-}
-
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "long" });
 const compactRelativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
 const englishCompactTime = /^en(?:-|$)/.test(compactRelativeTime.resolvedOptions().locale);
@@ -191,6 +186,7 @@ function applyPreferences(me = {}) {
   root.dataset.accent = me.accent && me.accent !== "workspace" ? me.accent : workspace()?.color || "harbor";
   root.dataset.font = me.font || "default";
   root.dataset.radius = me.corner_radius || "medium";
+  root.dataset.clock = me.clock || "locale";
   root.dataset.messageSize = me.message_size || "standard";
   const displayNames = String(Boolean(me.show_display));
   if (root.dataset.displayNames !== displayNames) {
@@ -1754,6 +1750,7 @@ function bindReplyComposer(form, scope, { scroll, refresh, author, placeholder }
   bindComposer(form, scope, refresh);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if ($(".send-button", form).disabled) return;
     const field = form.elements.body, target = scope();
     const body = mentionPayload(field).trim();
     if (!body || !target.thread) return;
@@ -2188,36 +2185,53 @@ resources.addEventListener("drop", async (event) => {
   } catch (reason) { showError(reason); }
 });
 
-function schedule(field) {
-  const target = composerInfo(field.form), thread = target.thread;
+function schedule(form, due) {
+  const field = form.elements.body, send = $(".send-button", form), trigger = $(".schedule-trigger", form);
+  if (send.disabled) return;
+  const target = composerInfo(form), thread = target.thread;
   const draft = field === composer ? dmSession?.draft : undefined;
   if (field !== composer && !thread) return;
   if (state.editing && !thread) return toast("Finish editing before scheduling a message.");
   const body = mentionPayload(field).trim();
   if (!body) return toast("Write a message first.");
   const quote = thread ? 0 : state.quote?.id || 0;
-  const fields = mountScheduleFields({ clockOptions: clockOptions() });
+  const generation = selectedGeneration, source = field.value;
   const key = nonce();
-  return modalForm("Schedule message", fields, "Schedule send", async (data) => {
-    const due = Math.round(new Date(data.get("send_at")).getTime() / 1000);
-    if (draft) target.channel = await dmTarget(draft, target.workspace);
-    if (!target.channel) throw Error("Choose a recipient again.");
-    const route = path(target.channel, target.workspace);
-    await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
-    if (field.isConnected && (field !== composer || path() === route)) {
-      field.value = "";
-      syncMarkup(field);
-      forgetMentions(field);
-      if (!thread) {
-        local.remove(draftKey());
-        clearContext();
+  const submit = async (due) => {
+    if (send.disabled) return false;
+    buttonPending(send, true);
+    trigger.disabled = true;
+    try {
+      if (draft) target.channel = await dmTarget(draft, target.workspace);
+      if (!target.channel) throw Error("Choose a recipient again.");
+      const route = path(target.channel, target.workspace);
+      await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
+      const current = field.isConnected && (field !== composer ||
+        (generation === selectedGeneration && path() === route && (!draft || dmSession?.draft === draft)));
+      if (current) {
+        if (field.value === source && (thread || (!state.editing && quote === (state.quote?.id || 0)))) {
+          field.value = "";
+          syncMarkup(field);
+          forgetMentions(field);
+          if (!thread) {
+            local.remove(draftKey());
+            clearContext();
+          }
+        }
+        if (path() === route) await loadScheduled({ force: true, threadOnly: !!thread });
+        await composerScopes.get(form)?.refresh?.();
       }
-      if (path() === route) await loadScheduled({ force: true, threadOnly: !!thread });
-      await composerScopes.get(field.form)?.refresh?.();
+      await finishDM(draft, target.channel);
+      toast("Message scheduled.");
+    } finally {
+      buttonPending(send, false);
+      trigger.disabled = false;
     }
-    await finishDM(draft, target.channel);
-    toast("Message scheduled.");
-  });
+  };
+  if (due !== undefined) return submit(Number(due));
+  const fields = mountScheduleFields({ clockOptions: clockOptions() });
+  return modalForm("Schedule message", fields, "Schedule send", (data) =>
+    submit(Math.round(new Date(data.get("send_at")).getTime() / 1000)));
 }
 
 async function refreshScheduledView() {
@@ -2298,8 +2312,7 @@ const operations = {
   "own-profile": () => panels.profile(state.data.me.id),
   "toggle-format": (target) => toggleAdvanced(target, "format_toolbar"),
   "toggle-send-enter": (target) => toggleAdvanced(target, "send_enter"),
-  schedule: (target) => schedule(target.form.elements.body),
-  "schedule-reply": (target) => schedule(target.form.elements.body),
+  schedule: (target) => schedule(target.form, target.dataset.due),
   "edit-scheduled": editScheduled,
   "cancel-scheduled": cancelScheduled,
   "mark-read": async () => {

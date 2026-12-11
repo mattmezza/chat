@@ -1,5 +1,9 @@
 export const unreadLabel = (count) => count > 99 ? "99+" : String(count);
 
+export function clockOptions(clock = document.documentElement.dataset.clock) {
+  return clock === "12" || clock === "24" ? { hour12: clock === "12" } : {};
+}
+
 export function canPost(channel) {
   return Boolean(channel && (channel.can_post ?? (channel.joined && !channel.archived)));
 }

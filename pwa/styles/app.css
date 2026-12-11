@@ -1404,27 +1404,39 @@ a {
 .attach-button {
   color: inherit;
 }
-.send-button {
+.send-options {
+  --send-fill: var(--brand-dark);
+  --send-hover: var(--brand);
+  --send-ink: white;
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+[data-theme="dark"] .send-options { --send-ink: #21162e; }
+.send-options > button {
   display: grid;
   place-items: center;
-  width: 36px;
   height: 31px;
+  padding: 0;
   border: 0;
-  border-radius: 7px;
-  background: var(--brand-dark);
-  color: white;
+  background: var(--send-fill);
+  color: var(--send-ink);
 }
-[data-theme="dark"] .send-button,
-[data-theme="dark"] .primary {
-  color: #21162e;
+[data-theme="dark"] .primary { color: #21162e; }
+.send-options .send-button {
+  width: 36px;
+  border-radius: var(--control-radius, 7px) 0 0 var(--control-radius, 7px);
 }
-.send-button:hover {
-  background: var(--brand);
-  transform: translateY(-1px);
+.send-options .schedule-trigger {
+  width: 28px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--send-ink) 32%, transparent);
+  border-radius: 0 var(--control-radius, 7px) var(--control-radius, 7px) 0;
 }
-.send-button .icon {
-  font-size: 16px;
-}
+.send-options > button:enabled:hover, .schedule-trigger[aria-expanded="true"] { background: var(--send-hover); }
+.send-options > button:focus-visible { position: relative; z-index: 1; }
+.send-button .icon { font-size: 16px; }
+.schedule-trigger .icon { font-size: 13px; }
 .composer-hint {
   display: block;
   width: max-content;
@@ -2366,7 +2378,7 @@ a {
 .meeting-chat .message { padding: 6px 12px; }
 .meeting-chat .message-actions { display: none; }
 .meeting-chat-form { margin: 10px; }
-.meeting-chat-form .send-button { background: #99e1d7; color: #142c32; }
+.meeting-chat-form .send-options { --send-fill: #99e1d7; --send-hover: #b2eee5; --send-ink: #142c32; }
 .meeting-chat-form .composer-format { border-bottom-color: var(--line); }
 .meeting-thread-link { display: flex; justify-content: center; align-items: center; gap: 6px; color: #a7e4dc; font-size: 13px; padding: 6px 12px 12px; }
 .meeting-thread-link:hover > span { text-decoration: underline; }
@@ -2841,8 +2853,8 @@ button.mention:hover { text-decoration: underline; }
 .mention-menu button { display: flex; width: 100%; gap: 10px; justify-content: space-between; text-align: left; padding: 8px; border-radius: 6px; }
 .mention-menu button:is(:hover,.selected) { background: var(--brand-soft); }
 .mention-menu button span { color: var(--muted); font-size: 12px; }
-.send-options { display: flex; gap: 3px; align-items: center; }
-.schedule-button .icon, .formatting-toggle .icon { font-size: 15px; }
+.schedule-options { inset: auto 0 calc(100% + 6px) auto; min-width: max-content; }
+.formatting-toggle .icon { font-size: 15px; }
 .schedule-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .schedule-presets button[aria-pressed="true"] { background: var(--brand-soft); color: var(--brand-ink); border-color: var(--brand); }
 .scheduled-inline { flex: none; max-height: min(25dvh, 180px); padding: 2px 14px 8px; overflow: auto; }
@@ -3472,7 +3484,7 @@ button.mention:hover { text-decoration: underline; }
 :root[data-radius="full"] { --control-radius: 999px; --panel-radius: 26px; }
 :root[data-radius]:not([data-radius="medium"]) :is(.primary,.secondary,.danger-button,.icon-button,.resource-button,.rail-button,.side-link,.people-row,.dialog-search,
   input:not([type=checkbox],[type=radio]),select,textarea,.avatar,.channel-badge,.bookmark-item > a,.bookmark-folder > summary,
-  .top-search,.profile-toggle,.send-button) { border-radius: var(--control-radius); }
+.top-search,.profile-toggle) { border-radius: var(--control-radius); }
 :root[data-radius]:not([data-radius="medium"]) :is(dialog,.preference-card,.directory-card,.profile-card,.scheduled-card,.feature-row,
   .link-preview,.bookmark-folder-content,.file-card,.data-box,.pop-menu) { border-radius: var(--panel-radius); }
 :root[data-radius="full"] .avatar { border-radius: 50%; }
@@ -3883,14 +3895,13 @@ button:is(.attach-button,.send-button)[aria-busy="true"] > .icon { display: none
   .composer-format { gap: 0; padding: 2px 3px; }
   .composer-format .icon-button { flex: 1 0 36px; width: auto; min-height: 44px; max-width: 44px; }
   .composer-format > span { display: none; }
-  .composer-options .icon-button, .send-options .icon-button,
-  .composer-options .attach-button, .send-button, .composer-context .icon-button {
+  .composer-options .icon-button, .send-options > button, .composer-context .icon-button {
     min-width: 44px;
     min-height: 44px;
   }
   .composer-options .attach-button { margin-right: 0; }
   .composer-actions { padding: 3px 4px 5px; gap: 0; }
-  .composer-options, .send-options { gap: 0; }
+  .composer-options { gap: 0; }
   :is(.shell, .dialog) :is(.primary, .secondary, .danger-button, .rail-button, .top-profile,
     .call-button, .new-chat, .dialog-head .icon-button, .drawer-head .icon-button) { min-height: 44px; }
   :is(.call-button, .new-chat, .dialog-head .icon-button, .drawer-head .icon-button) { min-width: 44px; }
