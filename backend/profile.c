@@ -62,6 +62,8 @@ Json *account_profile(sqlite3 *db, Id user, Id workspace)
         "coalesce(p.gradient,0) gradient,p.unread_only,p.rail_labels,p.clock,"
         "p.reduced_motion,p.high_contrast,p.mark_read,p.call_mode,p.send_enter,p.timezone_warning,"
         "coalesce(p.call_status,'In a call') call_status,coalesce(p.call_emoji,'📞') call_emoji,"
+        "coalesce(p.call_sound,'orbit') call_sound,coalesce(p.message_sound,'off') message_sound,"
+        "coalesce(p.incoming_calls,1) incoming_calls,"
         "(SELECT cs.status_text FROM active_call_status cs WHERE cs.workspace_id=?2 AND cs.user_id=u.id) live_call_status,"
         "(SELECT cs.status_emoji FROM active_call_status cs WHERE cs.workspace_id=?2 AND cs.user_id=u.id) live_call_emoji,"
         "p.message_size,p.message_time,p.quick_reactions,p.reaction_1,p.reaction_2,p.reaction_3,"
@@ -166,12 +168,16 @@ static bool update_settings(Context *c, const account_input *p, const char *tab)
     if (!strcmp(tab, "calls")) {
         const char *mode = request_string(c->req,p->call_mode);
         const char *status=request_string(c->req,p->call_status), *emoji=request_string(c->req,p->call_emoji);
+        const char *sound=request_string(c->req,p->call_sound);
         return (!p->has_call_mode || one_of(mode, (const char *const[]){"video","voice",NULL})) && strlen(status)<=120 && strlen(emoji)<=32 &&
+            (!p->has_call_sound || one_of(sound,(const char *const[]){"off","orbit","relay","tandem",NULL})) &&
             run_sql(c->db,"UPDATE user_preferences SET call_mode=coalesce(?1,call_mode),"
                           "call_status=CASE WHEN ?2 IS NULL THEN call_status ELSE coalesce(nullif(trim(?2),''),'In a call') END,"
-                          "call_emoji=CASE WHEN ?3 IS NULL THEN call_emoji ELSE coalesce(nullif(trim(?3),''),'📞') END "
-                          "WHERE user_id=?4 AND workspace_id=?5",
-                    "sssii",p->has_call_mode ? mode : NULL,p->has_call_status ? status : NULL,p->has_call_emoji ? emoji : NULL,me,workspace) &&
+                          "call_emoji=CASE WHEN ?3 IS NULL THEN call_emoji ELSE coalesce(nullif(trim(?3),''),'📞') END,"
+                          "call_sound=coalesce(?4,call_sound),incoming_calls=coalesce(nullif(?5,-1),incoming_calls) "
+                          "WHERE user_id=?6 AND workspace_id=?7",
+                    "ssssiii",p->has_call_mode ? mode : NULL,p->has_call_status ? status : NULL,p->has_call_emoji ? emoji : NULL,
+                    p->has_call_sound ? sound : NULL,p->has_incoming_calls ? (Id)p->incoming_calls : (Id)-1,me,workspace) &&
             run_sql(c->db,"INSERT INTO workspace_profile_versions VALUES(?,1) ON CONFLICT(workspace_id) "
                           "DO UPDATE SET version=version+1","i",workspace) &&
             run_sql(c->db,"INSERT INTO live_workspace_versions VALUES(?,1) ON CONFLICT(id) "
@@ -193,14 +199,15 @@ static bool update_settings(Context *c, const account_input *p, const char *tab)
     }
     if (!strcmp(tab, "notifications")) {
         const char *notify = request_string(c->req,p->notify), *clock = request_string(c->req,p->digest_time),
-                   *zone = request_string(c->req,p->timezone);
+                   *zone = request_string(c->req,p->timezone), *sound=request_string(c->req,p->message_sound);
         Id now = time(NULL), pause = p->paused_until;
         int offset;
         return one_of(notify, (const char *const[]){"mentions","all","nothing",NULL}) &&
+            (!p->has_message_sound || one_of(sound,(const char *const[]){"off","drop","glass","pop","marimba",NULL})) &&
             digest_clock(clock) && zone_offset(zone, now, &offset) && pause >= 0 && pause <= now+366*86400LL &&
             run_sql(c->db, "UPDATE user_preferences SET notify=?,push=?,email_digest=?,digest_time=?,digest_timezone=?,"
-                "paused_until=?,show_preview=? WHERE user_id=? AND workspace_id=?", "siissiiii",
-                notify, (Id)p->push, (Id)p->email_digest, clock,zone,pause,(Id)p->show_preview,me,workspace);
+                "paused_until=?,show_preview=?,message_sound=coalesce(?,message_sound) WHERE user_id=? AND workspace_id=?", "siissiisii",
+                notify,(Id)p->push,(Id)p->email_digest,clock,zone,pause,(Id)p->show_preview,p->has_message_sound ? sound : NULL,me,workspace);
     }
     return false;
 }
@@ -405,7 +412,7 @@ static const PreferenceTab tabs[] = {
     {"region","Language & region","Set your local time and how Super Simple Chat displays timestamps."},
     {"accessibility","Accessibility","Adjust the interface for readability and comfort."},
     {"reading","Mark as read","Control when conversations are marked as read."},
-    {"calls","Audio & video","Choose the default for new calls."},
+    {"calls","Audio & video","Choose how you receive calls and what your teammates see while you’re in one."},
     {"advanced","Advanced","Adjust keyboard behavior and the message composer."}
 };
 

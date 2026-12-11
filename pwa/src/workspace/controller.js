@@ -1,6 +1,9 @@
 import { bindMentions, configurePush, forgetMentions, mentionPayload, preparePush, restoreMentionPayload } from "../panels/account.js";
 import { resizePanels } from "./layout.js";
 import { liveUpdates } from "./live.js";
+import { messageSoundsInBackground } from "./message-sound.js";
+import { unlockNotificationAudio } from "../media/notification-sounds.js";
+import { incomingCalls } from "./incoming-calls.js";
 import { readLocation, returnLocation, screenLocation } from "../navigation.js";
 import { afterExit } from "../motion.js";
 import {
@@ -68,6 +71,8 @@ const local = {
     } catch {}
   },
 };
+unlockNotificationAudio();
+const notifyMessage = messageSoundsInBackground(local);
 const state = {
   workspace: 0,
   channel: 0,
@@ -89,6 +94,15 @@ const selected = () =>
 const path = (channel = state.channel, ws = state.workspace) =>
   `/w/${ws}/c/${channel}`;
 const workspacePath = () => `/w/${state.workspace}`;
+const callInvites = incomingCalls({
+  update, toast,
+  join: (call) => runMeeting("join", call.room, call),
+  decline: (call) => api(path(call.channel, call.workspace) + "/meeting/decline", { room: call.room }),
+});
+function syncIncomingCalls() {
+  if (!navigator.onLine || !state.workspace || state.data.me.incoming_calls === 0) return callInvites.clear();
+  callInvites.sync(state.workspace, state.data.incoming_calls, state.data.me.call_sound);
+}
 const recentLimit = 12;
 const recentKey = () => `chat-recent-${state.data.me.id}`;
 let toastTimer, installPrompt, focused, refreshTask, viewEpoch = 0;
@@ -1134,6 +1148,7 @@ async function switchWorkspace(id, target = 0, push = true, initial = {}) {
   if (navigation !== workspaceNavigation) return;
   state.data = dataset;
   state.workspace = id;
+  syncIncomingCalls();
   if (target && !dataset.channels.some((row) => row.id === target)) {
     try {
       const [channel] = await api(`/w/${id}/state?conversation=${target}`);
@@ -1170,6 +1185,7 @@ let accountWrites = 0;
 function setAccount(me) {
   state.data.me = me;
   accountWrites++;
+  syncIncomingCalls();
 }
 async function refreshWorkspace(ws) {
   const writes = accountWrites;
@@ -1189,6 +1205,7 @@ async function refreshWorkspace(ws) {
     (key) => state.data.me[key] !== fresh.me[key])) invalidateTimeline();
   if (writes !== accountWrites) fresh.me = state.data.me;
   state.data = fresh;
+  syncIncomingCalls();
   await syncSidebar();
   if (ws !== state.workspace) return;
   if (dmSession?.draft && state.channel && !selected()) {
@@ -1361,6 +1378,7 @@ async function handleLiveUpdate(ws, channel, update) {
     if (root.workspaces.length) await switchWorkspace(root.workspaces[0].id, 0, false);
     else {
       state.workspace = state.channel = state.thread = 0;
+      syncIncomingCalls();
       await syncSidebar();
       showEmptyWorkspace("no-workspaces");
       history.replaceState(null, "", "/");
@@ -1399,6 +1417,7 @@ async function handleLiveUpdate(ws, channel, update) {
 
 async function queueUpdate(ws, channel, update) {
   if (!currentScope(ws, channel)) return;
+  notifyMessage(state.data.me.id, update.sound_activity, update.message_sound);
   pendingUpdate = { ws, channel, update };
   if (applyingUpdate) return;
   applyingUpdate = true;
@@ -2052,8 +2071,11 @@ async function recordMessage(mode, form) {
 }
 
 let meeting;
-async function runMeeting(action, value) {
-  if (!navigator.onLine) return;
+async function runMeeting(action, value, target) {
+  if (!navigator.onLine) {
+    if (target) throw Error("Calls are unavailable offline.");
+    return;
+  }
   const version = selectedGeneration;
   meeting ??= import("/assets/chat/meeting.js").then(({ createMeeting }) =>
     createMeeting({ api, path, upload, toast, updateMini, getState: () => state, refresh: refreshState,
@@ -2067,7 +2089,8 @@ async function runMeeting(action, value) {
     throw reason;
   });
   const controller = await meeting;
-  if (navigator.onLine && version === selectedGeneration) await controller[action](value);
+  if (target && target.workspace !== state.workspace) throw Error("Open the call’s workspace and try again.");
+  if (navigator.onLine && (target || version === selectedGeneration)) await controller[action](value, target);
 }
 
 const advancedWrites = new Set();
@@ -2755,6 +2778,7 @@ async function retryOfflineQueue() {
 }
 function connectivity(event) {
   update({ online: navigator.onLine });
+  syncIncomingCalls();
   syncCallHistoryButtons(document);
   watchLive();
   if (navigator.onLine && (!document.hidden || event?.type === "online" || event?.type === "resume")) {
@@ -2770,6 +2794,7 @@ function connectivity(event) {
 window.addEventListener("online", connectivity);
 window.addEventListener("offline", connectivity);
 window.addEventListener("pagehide", () => {
+  callInvites.clear();
   live.stop();
   secondaryTyping?.connection.stop();
 });

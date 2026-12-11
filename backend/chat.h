@@ -160,6 +160,7 @@ bool mail_job_active(sqlite3 *, const bare_job *);
 bare_response *push_settings(bare_request *);
 bare_response *push_test(bare_request *);
 bare_response *push_reply(bare_request *);
+Json *meeting_invitations(const Context *);
 void chat_schedule(void *, const bare_worker_control *);
 extern const bare_job_handler chat_job_handlers[];
 extern const size_t chat_job_handler_count;
@@ -170,8 +171,8 @@ void live_stop(app_state *);
 bare_response *live_connect(bare_request *);
 /* One live or /changes update; workspace is the sidebar stamp /state reports as sync_stamp. */
 typedef struct {
-    char workspace[17], counts[17], cursor[17], room[65];
-    Id channel, revision, unread, activity;
+    char workspace[17], counts[17], cursor[17], room[65], message_sound[17];
+    Id channel, revision, unread, activity, sound_activity;
     uint64_t scheduled;
     bool available;
 } WorkspaceUpdate;
@@ -193,6 +194,7 @@ bool activity_message(sqlite3 *, Id, Id, bool);
 Id activity_count(sqlite3 *, Id);
 Id digest_activity_count(sqlite3 *, Id user, Id workspace, bool all);
 Id activity_latest(sqlite3 *, Id);
+Id activity_sound(sqlite3 *, Id, char sound[17]);
 Json *activity_unread_workspaces(sqlite3 *, Id);
 Json *activity_rows(sqlite3 *, Id, Id, Id, Id, bool, Id);
 Json *push_activity_rows(sqlite3 *, Id, Id, Id);

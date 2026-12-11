@@ -459,6 +459,7 @@ void workspace_personal(const Context *c, WorkspaceUpdate *u)
     snprintf(u->counts,sizeof(u->counts),"%s",str(counts,"activity_counts_version"));
     json_object_put(counts);
     u->activity=activity_latest(c->db,c->actor->id);
+    u->sound_activity=activity_sound(c->db,c->actor->id,u->message_sound);
 }
 
 void workspace_cursor(WorkspaceUpdate *u)
@@ -467,6 +468,7 @@ void workspace_cursor(WorkspaceUpdate *u)
     stamp=change_number(change_number(change_number(change_number(stamp,u->channel),u->revision),u->unread),u->available);
     stamp=change_number(stamp,u->activity);
     stamp=change_text(stamp,u->counts);
+    stamp=change_text(change_number(stamp,u->sound_activity),u->message_sound);
     snprintf(u->cursor,sizeof(u->cursor),"%016llx",(unsigned long long)stamp);
 }
 
@@ -485,6 +487,8 @@ Json *workspace_json(const WorkspaceUpdate *u)
     add_text(out,"scheduled",schedule);
     add_int(out,"unread",u->unread);
     add_int(out,"activity",u->activity);
+    add_int(out,"sound_activity",u->sound_activity);
+    add_text(out,"message_sound",u->message_sound);
     return out;
 }
 
@@ -570,6 +574,8 @@ bare_response *state_view(bare_request *r)
         if (!page_only && !fragment) {
             if (workspace_stamp(&c,stamp)) add_text(out,"sync_stamp",stamp);
             add_int(out,"message_edit_minutes",number(c.db,"SELECT message_edit_minutes FROM workspaces WHERE id=?","i",w));
+            const app_state *app=bare_request_app_context(r);
+            if (app->call_control) add(out,"incoming_calls",meeting_invitations(&c));
         }
         Id after = fragment ? 0 : integer(query(r, "after"));
         Json *channels = channel_rows(&c, after, 0, 251);

@@ -376,7 +376,8 @@ static void compose(LivePeer *peer, const Space *space, Id channel)
 
 static void advance_meeting(sqlite3 *db, LivePeer *peer, Id now)
 {
-    sqlite3_stmt *stmt=sql(db,"SELECT (SELECT coalesce(max(id),0) FROM signals WHERE room_id=r.id),s.expires,c.revision "
+    sqlite3_stmt *stmt=sql(db,"SELECT (SELECT coalesce(max(id),0) FROM signals WHERE room_id=r.id "
+        "AND (kind<>'declined' OR target='u'||?1)),s.expires,c.revision "
         "FROM rooms r JOIN channels c ON c.id=r.channel_id "
         "JOIN channel_members cm ON cm.channel_id=c.id AND cm.user_id=?1 "
         "JOIN members m ON m.workspace_id=c.workspace_id AND m.user_id=cm.user_id "

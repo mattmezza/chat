@@ -7,6 +7,7 @@
   import ConversationBadge from "./ConversationBadge.svelte";
   import EmptyState from "../panels/EmptyState.svelte";
   import Loading from "./Loading.svelte";
+  import IncomingCall from "./IncomingCall.svelte";
   import SidebarGroups from "./SidebarGroups.svelte";
   import WorkspaceIcon from "./WorkspaceIcon.svelte";
   import { avatarStatus, canPost, displayName, presence, unreadLabel } from "./presentation.js";
@@ -299,4 +300,5 @@
         <button type="button" class="icon-button meeting-mini-leave" data-call="leave" aria-label="Leave call"><i class="icon i-phone-off" aria-hidden="true"></i></button>
     </div>
 </section>
+{#if $ui.incomingCall}{#key $ui.incomingCall.room}<IncomingCall call={$ui.incomingCall} />{/key}{/if}
 <div id="toast" class="toast" role="status" hidden={!$ui.toastVisible} inert={!$ui.toastVisible}>{$ui.toast || ""}</div>

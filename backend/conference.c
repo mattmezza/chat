@@ -166,6 +166,38 @@ static bool publish_call(Context *c, const char *room)
     return published && context_commit(c);
 }
 
+Json *meeting_invitations(const Context *c)
+{
+    return rows(c->db,"SELECT r.id room,r.channel_id channel,r.mode,m.created+45 expires,"
+        CHAT_USER_NAME("u","p.show_display") " name,u.initials,u.color,u.id avatar_user,u.avatar_version,"
+        "u.workspace_id profile_ws," CHAT_GROUP_DM("ch") " group_dm "
+        "FROM rooms r JOIN channels ch ON ch.id=r.channel_id JOIN messages m ON m.id=r.message_id "
+        "JOIN channel_members cm ON cm.channel_id=ch.id AND cm.user_id=?1 "
+        "JOIN workspace_people u ON u.workspace_id=ch.workspace_id AND u.id=r.host "
+        "LEFT JOIN user_preferences p ON p.workspace_id=ch.workspace_id AND p.user_id=cm.user_id "
+        "WHERE ch.workspace_id=?2 AND ch.kind='dm' AND ch.archived IS NULL "
+        "AND r.ready=1 AND r.ended IS NULL AND r.host<>?1 AND m.created>unixepoch()-45 "
+        "AND coalesce(p.incoming_calls,1)=1 AND NOT EXISTS(SELECT 1 FROM participants mine "
+        "WHERE mine.room_id=r.id AND mine.peer='u'||?1) "
+        "AND NOT EXISTS(SELECT 1 FROM signals s WHERE s.room_id=r.id AND s.sender='u'||?1 AND s.kind='declined') "
+        "ORDER BY m.id DESC LIMIT 12","ii",c->actor->id,c->workspace);
+}
+
+static bool decline_call(Context *c, const char *room, Id host)
+{
+    if (host==c->actor->id ||
+        !number(c->db,"SELECT 1 FROM channels WHERE id=? AND kind='dm'","i",c->channel)) return false;
+    if (!run_sql(c->db,"INSERT OR IGNORE INTO signals(room_id,sender,target,kind,payload) "
+        "SELECT r.id,'u'||?2,'u'||r.host,'declined',json_object('name',"
+        CHAT_USER_NAME("u","p.show_display") ") FROM rooms r JOIN messages m ON m.id=r.message_id "
+        "JOIN workspace_people u ON u.workspace_id=?3 AND u.id=?2 "
+        "LEFT JOIN user_preferences p ON p.workspace_id=u.workspace_id AND p.user_id=r.host "
+        "WHERE r.id=?1 AND m.created>unixepoch()-45 AND NOT EXISTS(SELECT 1 FROM participants p "
+        "WHERE p.room_id=r.id AND p.peer='u'||?2)","sii",room,c->actor->id,c->workspace)) return false;
+    return (!sqlite3_changes(c->db) ||
+        run_sql(c->db,"UPDATE channels SET revision=revision+1 WHERE id=?","i",c->channel)) && context_commit(c);
+}
+
 static bare_response *start_call(Context *c, const app_state *app, Json *input)
 {
     const char *requested=!strcmp(str(input,"mode"),"voice") ? "voice" : "video";
@@ -262,8 +294,9 @@ static bare_response *call_events(Context *c, const char *room)
         "JOIN workspace_people u ON u.id=p.user_id AND u.workspace_id=c.workspace_id "
         "WHERE p.room_id=?1 AND p.left_at IS NULL ORDER BY p.joined LIMIT 24",
         "si",room,(Id)prefers_display_names(c)));
-    add(out,"events",rows(c->db,"SELECT id,kind,sender,payload FROM signals WHERE room_id=? AND id>? ORDER BY id LIMIT 200",
-        "si",room,integer(query(c->req,"after"))));
+    add(out,"events",rows(c->db,"SELECT id,kind,sender,payload FROM signals WHERE room_id=? AND id>? "
+        "AND (kind<>'declined' OR target='u'||?) ORDER BY id LIMIT 200",
+        "sii",room,integer(query(c->req,"after")),c->actor->id));
     return reply(c->req,out,200);
 }
 
@@ -355,8 +388,9 @@ bare_response *room_action(bare_request *r)
     bool start=!read && !strcmp(action,"start"), event=!read && !strcmp(action,"event");
     bool claim=!read && !strcmp(action,"record"), release=!read && !strcmp(action,"record-release");
     bool leave=!read && !strcmp(action,"leave");
+    bool decline=!read && !strcmp(action,"decline");
     Context c;
-    if (!context_open(&c,r,start || event || claim || release || leave)) return problem(r,404,"Meeting unavailable.");
+    if (!context_open(&c,r,start || event || claim || release || leave || decline)) return problem(r,404,"Meeting unavailable.");
     bare_response *response;
     Json *input=read ? NULL : read_json(bare_request_body(r));
     const char *room=read ? query(r,"room") : str(input,"room");
@@ -391,6 +425,8 @@ bare_response *room_action(bare_request *r)
             response=reply(r,info,200);
         } else if (!read && !strcmp(action,"join"))
             response=admit(&c,app,room,str(record,"mode"),moderate);
+        else if (decline)
+            response=decline_call(&c,room,val(record,"host")) ? ok(r) : problem(r,422,"Couldn’t decline this call.");
         else if (!read && (!strcmp(action,"end") || !strcmp(action,"remove"))) {
             bool remove=!strcmp(action,"remove");
             Id user=val(input,"user");

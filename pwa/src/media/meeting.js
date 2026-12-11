@@ -256,15 +256,17 @@ export function createMeeting(ui) {
         render({ playPrompt: true });
     });
   }
-  async function connect(intent, mode, roomId) {
+  async function connect(intent, mode, roomId, target) {
     if (call) {
-      if (roomId === call.room || call.channel === getState().channel && call.ws === getState().workspace) restore(call);
+      if (roomId === call.room || !roomId && call.channel === getState().channel && call.ws === getState().workspace)
+        restore(call);
+      else if (target) throw Error("You’re already in a call. Leave it before joining another.");
       else toast("You’re already in a call. Leave it before joining another.");
       return;
     }
     if (!preflight().webrtc) throw Error("This browser does not support WebRTC calls.");
     const state = getState();
-    const channel = state.channel, ws = state.workspace;
+    const channel = target?.channel ?? state.channel, ws = target?.workspace ?? state.workspace;
     const conversation = state.data.channels.find((entry) => entry.id === channel);
     const savedBackground = callPreference("background");
     const current = {
@@ -278,7 +280,7 @@ export function createMeeting(ui) {
       profile: state.data.me,
       origin: path(channel, ws) + "/meeting/",
       mode,
-      title: conversation ? (conversation.kind === "dm" ? "" : "#") + conversation.name : "Call",
+      title: conversation ? (conversation.kind === "dm" ? "" : "#") + conversation.name : target?.name || "Call",
       uploadLimit: getState().data.upload_max || 32 * 1024 * 1024,
       canEnd: false,
       abort: new AbortController(),
@@ -448,6 +450,7 @@ export function createMeeting(ui) {
           if (event.sender === current.peer || event.kind === "recording") continue;
           const payload = JSON.parse(event.payload);
           if (event.kind === "stroke") retainStroke(current, payload.screen, payload.points);
+          else if (event.kind === "declined") notice(`${payload.name} declined your call.`);
           else if (event.kind === "clear") {
             current.strokes.set(payload.screen, []);
             redraw(current);
@@ -1058,6 +1061,6 @@ export function createMeeting(ui) {
   });
   return {
     start: (mode) => connect("start", mode, ""),
-    join: (room) => connect("join", "", room),
+    join: (room, target) => connect("join", "", room, target),
   };
 }

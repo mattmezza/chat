@@ -1,6 +1,7 @@
 <script>
   import { onMount, tick, untrack } from "svelte";
   import Avatar from "../workspace/Avatar.svelte";
+  import { callSounds, messageSounds, previewSound } from "../media/notification-sounds.js";
   import { bindMentions, configurePush, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "./account.js";
   import { modified, presence } from "./presentation.js";
 
@@ -18,6 +19,9 @@
   let activeStatus = $derived(!account.status_until || account.status_until > Date.now() / 1000);
   let device = $state.raw(null);
   let pushStatus = $state("Checking push availability…");
+  let messageSound = $state(untrack(() => account.message_sound || "off"));
+  let callSound = $state(untrack(() => account.call_sound || "orbit"));
+  let stopPreview;
   let jobs = $state(untrack(() => data.tab === "advanced" ? queued().filter(job => job.workspace === workspaceId && !job.sent) : []));
   const dateValue = stamp => stamp ? localDateTime(stamp) : "";
   const sections = {
@@ -52,8 +56,16 @@
       pushStatus = current.bytes ? (current.subscription ? "Push is enabled on this device." : "Push is available on this device.")
         : "Web Push needs to be configured by your administrator.";
     }).catch(error => { if (alive) pushStatus = error.message; });
-    return () => { alive = false; releaseMentions?.(); };
+    return () => { alive = false; releaseMentions?.(); stopPreview?.(); };
   });
+
+  async function playPreview(sound) {
+    stopPreview?.();
+    try {
+      stopPreview = await previewSound(sound);
+      if (!stopPreview) toast("Audio is unavailable in this browser.");
+    } catch { toast("Couldn’t play the sound."); }
+  }
 
   async function updatePush(enable) {
     busy = true;
@@ -240,6 +252,12 @@
         <section class="preference-card"><form class="form-stack" data-account={tab} onsubmit={submit}>
           {#if tab === "notifications"}
             {@render choices("notify","Notify me about",account.notify,[["mentions","Direct messages, mentions, and followed threads"],["all","All messages in conversations I’ve joined"],["nothing","Nothing"]])}
+            <div class="sound-preference">
+              <label>Message sound when chat is in the background<select name="message_sound" bind:value={messageSound}>
+                {#each messageSounds as [id, label]}<option value={id}>{label}</option>{/each}
+              </select></label>
+              <button type="button" class="secondary" disabled={messageSound === "off"} onclick={() => playPreview(messageSound)}>Play preview</button>
+            </div>
             {@render check("push","Send push notifications to subscribed devices",true)}
             {@render check("show_preview","Include message previews in push notifications",false)}
             {@render check("email_digest","Send a daily email digest of unread activity",true)}
@@ -291,6 +309,13 @@
             <label class="preference-check"><input name="auto_timezone" type="checkbox" checked={!account.timezone_manual}><span>Detect time zone automatically</span></label>
             {@render choices("clock","Time format",account.clock,[["locale","Browser default"],["12","12-hour"],["24","24-hour"]])}
           {:else if tab === "calls"}
+            {@render check("incoming_calls","Allow incoming calls from direct messages and group chats",true)}
+            <div class="sound-preference">
+              <label>Incoming call sound<select name="call_sound" bind:value={callSound}>
+                {#each callSounds as [id, label]}<option value={id}>{label}</option>{/each}
+              </select></label>
+              <button type="button" class="secondary" disabled={callSound === "off"} onclick={() => playPreview(callSound)}>Play preview</button>
+            </div>
             {@render field("Status during calls","call_status",account.call_status,120,{placeholder:"In a call"})}
             {@render field("Emoji during calls","call_emoji",account.call_emoji,32,{placeholder:"📞"})}
             <p class="form-caption">Your regular status returns when you leave the call.</p>

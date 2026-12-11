@@ -144,6 +144,14 @@ const setBackground=(page,hidden)=>page.evaluate(value=>{
     }
     document.dispatchEvent(new Event('visibilitychange'));
 },hidden);
+const trackNotificationAudio=page=>page.evaluate(()=>{
+    const start=OscillatorNode.prototype.start;
+    window.fixtureSoundStarts=0;
+    OscillatorNode.prototype.start=function (...args) {
+        window.fixtureSoundStarts++;
+        return start.apply(this,args);
+    };
+});
 async function writeEditor(field,text) {
     await field.press('ControlOrMeta+a');
     if (text) await field.page().keyboard.insertText(text);
@@ -254,6 +262,7 @@ workflows: try {
         assert.ok(videocalls, 'Set SSC_TEST_VIDEOCALLS to the Videocalls executable');
         const guestRoom=headerCall(guest,'Join call').waitFor({timeout:4000});
         await Promise.all([start(owner,'video','Enter'),guestRoom]);
+        assert.equal(await guest.locator('.incoming-call').count(),0);
         assert.equal(await headerCall(guest,'Join call').getAttribute('title'),'Join video call');
         assert.equal(await headerCall(guest,'Start audio call').count(),0);
         const callPath=`/w/${ws}/c/${channel}/meeting/`;
@@ -445,17 +454,24 @@ workflows: try {
         const memberId=(await json(member,'/state')).me.id;
         const dm=(await json(owner,endpoint+'/dm',{user:memberId})).id;
         await owner.goto(base+`/?w=${ws}&c=${dm}`);
-        await member.goto(base+`/?w=${ws}&c=${dm}`);
+        await member.goto(base+`/?w=${ws}&c=${channel}`);
         await owner.getByRole('heading',{name:'Browser Member',level:1,exact:true}).waitFor(timeout);
-        await member.getByRole('heading',{name:'Browser Owner',level:1,exact:true}).waitFor(timeout);
+        await member.getByRole('heading',{name:'general',level:1,exact:true}).waitFor(timeout);
+        await trackNotificationAudio(member);
+        await editor(member).click();
         await owner.setViewportSize({width:390,height:844});
         const details=owner.getByRole('button',{name:'Close details',exact:true});
         if (await details.isVisible()) await details.click();
         await start(owner,'voice');
         await owner.setViewportSize({width:1440,height:900});
-        assert.equal(await headerCall(member,'Join call').getAttribute('title'),'Join audio call');
-        await joinCall(member);
+        const invitePopup=member.locator('.incoming-call');
+        await invitePopup.getByRole('heading',{name:'Browser Owner'}).waitFor(timeout);
+        await invitePopup.getByText('Incoming audio call').waitFor(timeout);
+        await member.waitForFunction(()=>window.fixtureSoundStarts>=4,null,timeout);
+        await invitePopup.getByRole('button',{name:'Accept'}).click();
         await Promise.all([connected(owner,1),connected(member,1)]);
+        assert.equal(await invitePopup.count(),0);
+        assert.equal(new URL(member.url()).pathname.endsWith('/channel/'+channel+'-general'),true);
         await member.waitForFunction(()=>[...document.querySelectorAll('.meeting-tile[data-connection=connected] video')]
             .some(video=>video.srcObject?.getAudioTracks().some(track=>!track.muted)),null,timeout);
         const releaseDeviceList=await owner.evaluateHandle(()=>{
@@ -519,6 +535,38 @@ workflows: try {
         assert.equal(await background.inputValue(),'standard');
         await ownerCall.getByRole('button',{name:'End for everyone',exact:true}).click();
         await memberCall.waitFor({state:'hidden',...timeout});
+        const teammate=await pageFor({width:390,height:844},true);
+        const teammateInvite=await json(owner,endpoint+'/invite',{email:'teammate@example.test',role:'member'});
+        await register(teammate,'Browser Teammate','teammate@example.test',teammateInvite.url);
+        const teammateId=(await json(teammate,'/state')).me.id;
+        const group=(await json(owner,`/w/${ws}/direct-messages/send`,{
+            users:[memberId,teammateId],body:'Call me from the group chat',nonce:'call-popup-group',
+        })).id;
+        await owner.goto(base+`/?w=${ws}&c=${group}`);
+        await message(owner,'Call me from the group chat');
+        await start(owner,'voice');
+        await invitePopup.getByText('Group chat',{exact:true}).waitFor(timeout);
+        const teammatePopup=teammate.locator('.incoming-call');
+        await teammatePopup.getByRole('heading',{name:'Browser Owner'}).waitFor(timeout);
+        await teammatePopup.getByRole('button',{name:'Ignore'}).click();
+        await teammatePopup.waitFor({state:'detached',...timeout});
+        await invitePopup.getByRole('button',{name:'Reject'}).click();
+        await ownerCall.getByText('Browser Member declined your call.').waitFor(timeout);
+        assert.equal((await json(member,`/w/${ws}/state`)).incoming_calls.length,0);
+        assert.equal((await json(teammate,`/w/${ws}/state`)).incoming_calls.length,1);
+        assert.equal(await teammatePopup.count(),0);
+        await ownerCall.getByRole('button',{name:'End for everyone',exact:true}).click();
+        await ownerCall.waitFor({state:'hidden',...timeout});
+        const account=(await json(member,`/w/${ws}/state`)).me;
+        assert.equal(account.incoming_calls,1);
+        assert.equal(account.call_sound,'orbit');
+        await json(member,`/w/${ws}/account/calls`,{incoming_calls:false,call_sound:'relay'});
+        await start(owner,'voice');
+        await teammatePopup.getByRole('heading',{name:'Browser Owner'}).waitFor(timeout);
+        assert.equal((await json(member,`/w/${ws}/state`)).incoming_calls.length,0);
+        assert.equal(await invitePopup.count(),0);
+        await ownerCall.getByRole('button',{name:'End for everyone',exact:true}).click();
+        await teammatePopup.waitFor({state:'detached',...timeout});
         console.log('Videocalls authorization, three-person video, minimized call, chat history, space controls, annotation, recording policy, removal, and one-to-one audio passed');
         assert.deepEqual(errors, []);
         break workflows;
@@ -2106,6 +2154,24 @@ with sqlite3.connect(sys.argv[1]) as db:
     });
     const inlineThread=await json(owner,dmRoute+`/timeline?data=1&thread=${replyRoot}`);
     assert.ok(inlineThread.messages.some(row=>row.body==='Sent from a push' && row.user_id===memberId));
+    await member.goto(base+`/app/${workspaceKey}/preferences/notifications`);
+    const sound=member.getByLabel('Message sound when chat is in the background');
+    await sound.selectOption('glass');
+    await trackNotificationAudio(member);
+    await openRole(member,'Play preview').click();
+    await member.waitForFunction(()=>window.fixtureSoundStarts===2,null,timeout);
+    await openRole(member,'Save preferences').click();
+    await member.getByText('Preferences saved.',{exact:true}).waitFor(timeout);
+    assert.equal((await json(member,`/w/${ws}/state`)).me.message_sound,'glass');
+    await member.bringToFront();
+    await json(owner,dmRoute+'/messages/send',{body:'The app has focus for this message'});
+    await member.locator('#activity-button').click();
+    await member.locator('#panel-page').getByText('The app has focus for this message').waitFor(timeout);
+    assert.equal(await member.evaluate(()=>window.fixtureSoundStarts),2);
+    await setBackground(member,true);
+    await json(owner,dmRoute+'/messages/send',{body:'A DM plays Sea Glass in the background'});
+    await member.waitForFunction(()=>window.fixtureSoundStarts===4,null,timeout);
+    await setBackground(member,false);
     await json(member,'/account/profile',{first_name:'Browser',last_name:'Member',display_name:'Member alias'});
     await owner.goto(base+`/app/${workspaceKey}/preferences/messages`);
     await owner.getByLabel('Prefer display names throughout Super Simple Chat').check();

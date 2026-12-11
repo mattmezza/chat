@@ -401,6 +401,27 @@ Id activity_latest(sqlite3 *db, Id user)
     return latest;
 }
 
+Id activity_sound(sqlite3 *db, Id user, char sound[17])
+{
+    Buffer b={0};
+    buf(&b,"SELECT a.id,p.message_sound %s AND p.message_sound<>'off' AND p.notify<>'nothing' "
+        "AND (a.reason>1 OR p.notify='all') AND p.paused_until<=unixepoch() AND c.archived IS NULL "
+        "AND (coalesce(recipient.status_snooze,recipient_user.status_snooze,0)=0 OR "
+        "coalesce(CASE WHEN recipient.status_text IS NULL THEN recipient_user.status_until ELSE recipient.status_until END,0)<=unixepoch()) "
+        "AND msg.user_id IS NOT a.user_id AND msg.system_event='' AND msg.deleted_at IS NULL "
+        "AND a.read_at IS NULL AND a.created>unixepoch()-60 ORDER BY a.id DESC LIMIT 1",activity_join);
+    sqlite3_stmt *s=b.failed ? NULL : sql(db,b.data,"i",user);
+    Id latest=0;
+    *sound=0;
+    if (s && sqlite3_step(s)==SQLITE_ROW) {
+        latest=sqlite3_column_int64(s,0);
+        snprintf(sound,17,"%s",col(s,1));
+    }
+    sqlite3_finalize(s);
+    clear(&b);
+    return latest;
+}
+
 Json *activity_unread_workspaces(sqlite3 *db, Id user)
 {
     Buffer b={0};
