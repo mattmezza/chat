@@ -2051,6 +2051,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal(await tomorrowPreset.getAttribute('aria-pressed'),'false');
     await scheduling.getByRole('button',{name:'Schedule send'}).click();
     await owner.getByText('Message scheduled.',{exact:true}).waitFor(timeout);
+    await scheduling.waitFor({state:'hidden',...timeout});
     await inline.locator('.message-body strong').filter({hasText:'formatted'}).waitFor(timeout);
     await inline.locator('pre code').filter({hasText:'{"ready":true}'}).waitFor(timeout);
     await inline.getByText('Scheduled',{exact:true}).waitFor(timeout);
@@ -2060,8 +2061,8 @@ with sqlite3.connect(sys.argv[1]) as db:
     await writeEditor(editor(owner),'Keep this unsent draft');
     await inline.getByRole('button',{name:'Edit',exact:true}).click();
     await saveScheduled.waitFor(timeout);
-    assert.equal(await owner.locator('#dialog').isVisible(),false);
-    assert.equal(await editor(owner).evaluate(el=>el===document.activeElement),true);
+    await owner.locator('#dialog').waitFor({state:'hidden',...timeout});
+    await owner.waitForFunction(()=>document.querySelector('#composer .cm-content')===document.activeElement,null,timeout);
     assert.match(await owner.locator('#message-body').inputValue(),/\*\*formatted\*\*/);
     await writeEditor(editor(owner),'Abandoned changes');
     await composerForm.getByRole('button',{name:'Discard scheduled edits'}).click();
@@ -2072,6 +2073,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await writeEditor(editor(owner),'Updated scheduled text');
     await saveScheduled.click();
     await inline.getByText('Updated scheduled text',{exact:true}).waitFor(timeout);
+    await saveScheduled.waitFor({state:'hidden',...timeout});
     assert.equal(await inline.locator('time').getAttribute('data-local-time'),scheduledTime);
     assert.equal(await owner.locator('#message-body').inputValue(),'Keep this unsent draft');
 
@@ -2086,7 +2088,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await scheduledPanel.locator('.scheduled-message').filter({hasText:'Scheduled reply fixture'}).getByRole('button',{name:'Edit',exact:true}).click();
     const saveReply=thread.getByRole('button',{name:'Save scheduled message',exact:true});
     await saveReply.waitFor(timeout);
-    assert.equal(await owner.locator('#dialog').isVisible(),false);
+    await owner.locator('#dialog').waitFor({state:'hidden',...timeout});
     assert.equal(await thread.locator('textarea[name=body]').inputValue(),'Scheduled reply fixture');
     await writeEditor(replyField,'Updated scheduled reply');
     await thread.getByRole('button',{name:'Change time',exact:true}).click();
@@ -2095,6 +2097,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal(await changeTime.getByLabel('Time',{exact:true}).inputValue(),'11:30');
     await changeTime.getByLabel('Time',{exact:true}).fill('12:30');
     await changeTime.getByRole('button',{name:'Use this time',exact:true}).click();
+    await changeTime.waitFor({state:'hidden',...timeout});
     await saveReply.click();
     await owner.locator('#thread-scheduled').getByText('Updated scheduled reply',{exact:true}).waitFor(timeout);
     const updatedReply=await json(owner,`/w/${ws}/scheduled/${scheduledReply}?data=1`);
