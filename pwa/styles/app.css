@@ -3686,8 +3686,51 @@ button.mention:hover { text-decoration: underline; }
   overflow: auto;
 }
 .message-byline .pending-status { color: var(--muted-2); white-space: nowrap; }
-.message[data-delivery=failed] .pending-status { color: var(--danger); }
-.pending-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; margin-top: 6px; color: var(--muted); }
+.pending-recovery {
+  --delivery-accent: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  width: min(100%, 540px);
+  margin-block: 8px 3px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--delivery-accent);
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--delivery-accent) 7%, var(--canvas));
+}
+[data-delivery=failed] .pending-recovery { --delivery-accent: var(--danger); }
+.pending-diagnostic {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  flex: 1 1 13rem;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.pending-diagnostic strong { color: var(--text); }
+.pending-diagnostic p { margin: 2px 0 0; color: var(--muted); }
+.pending-symbol {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--delivery-accent) 12%, var(--canvas));
+  color: var(--delivery-accent);
+}
+.pending-symbol svg { width: 19px; height: 19px; }
+.pending-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+.pending-recovery .pending-actions button { font-size: 13px; min-height: 34px; padding: 5px 10px; }
+.pending-recovery .pending-actions [data-do="discard-message"]:hover { color: var(--danger); }
+@media (max-width: 620px), (pointer: coarse) {
+  .pending-diagnostic { flex-basis: 100%; }
+  .pending-actions { width: 100%; margin-inline-start: 0; }
+  .pending-recovery .pending-actions button { flex: 1; min-height: 44px; }
+}
 :is(#timeline,#thread-timeline,.meeting-chat-messages):has(.pending-message)
   :is(.empty-thread,.meeting-chat-empty) { display: none; }
 .composer[data-file-drop] { outline: 2px dashed var(--brand); outline-offset: -2px; background: var(--brand-soft); }

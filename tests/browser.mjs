@@ -649,11 +649,13 @@ workflows: try {
     await pending.getByText('Failed to send').waitFor(timeout);
     await owner.reload();
     await pending.getByText('Failed to send').waitFor(timeout);
+    const recovery=pending.getByRole('group',{name:'Message delivery actions'});
+    assert.equal(await recovery.getByRole('button',{name:'Discard'}).isVisible(),true);
     await owner.route(sendRoute,async route=>{
         await new Promise(resolve=>{ allowRetry=resolve; });
         await route.continue();
     },{times:1});
-    await pending.getByRole('button',{name:'Retry'}).click();
+    await recovery.getByRole('button',{name:'Retry'}).click();
     await pending.getByText('Sending…').waitFor(timeout);
     while (!allowRetry) await new Promise(resolve=>setTimeout(resolve,10));
     allowRetry();
@@ -1698,6 +1700,18 @@ with sqlite3.connect(sys.argv[1]) as db:
     const devtools=await mobile.context().newCDPSession(mobile);
     const manifest=await devtools.send('Page.getAppManifest');
     assert.equal(JSON.parse(manifest.data).display,'standalone');
+    await mobile.route('**/messages/send',route=>route.abort('failed'),{times:1});
+    await post(mobile,'Discard this failed mobile send');
+    const mobileFailed=mobile.locator('#timeline [data-delivery=failed]').filter({hasText:'Discard this failed mobile send'});
+    const mobileRecovery=mobileFailed.getByRole('group',{name:'Message delivery actions'});
+    for (const name of ['Retry','Discard']) {
+        const button=mobileRecovery.getByRole('button',{name,exact:true});
+        await button.waitFor(timeout);
+        const {width,height}=await button.boundingBox();
+        assert.ok(width>=44 && height>=44);
+    }
+    await mobileRecovery.getByRole('button',{name:'Discard'}).tap();
+    await mobileFailed.waitFor({state:'detached',...timeout});
     await mobile.context().setOffline(true);
     await mobile.reload();
     await mobile.getByRole('heading',{name:'You’re offline.'}).waitFor(timeout);

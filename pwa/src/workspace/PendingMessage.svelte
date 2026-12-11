@@ -1,5 +1,6 @@
 <script>
   import { previewMessageMarkup } from "/assets/chat/markup.js";
+  import { icons } from "../panels/empty-state-icons.js";
   import Avatar from "./Avatar.svelte";
   import { displayName } from "./presentation.js";
 
@@ -23,14 +24,31 @@
       <button type="button" class="author-name" data-pending-author data-do="mention-profile"
         data-user={person.id} aria-haspopup="dialog">{name}</button>
       <time data-time={created}></time>
-      <small class="pending-status" data-pending-status>{labels[$delivery.state]}</small>
+      {#if !$delivery.actions}<small class="pending-status">{labels[$delivery.state]}</small>{/if}
     </div>
     {#if job.preview}<blockquote data-pending-quote><b>{job.quoteAuthor || ""}</b><span>{job.preview}</span></blockquote>{/if}
     <div class="message-body" data-pending-body use:previewMessageMarkup={job.message.body}></div>
-    <div class="pending-actions" hidden={!$delivery.actions}>
-      <span data-pending-error>{$delivery.failure || ""}</span>
-      <button type="button" class="secondary" data-do="retry-message">Retry</button>
-      <button type="button" class="secondary" data-do="discard-message">Discard</button>
-    </div>
+    {#if $delivery.actions}
+      <div class="pending-recovery">
+        <div class="pending-diagnostic" role="status">
+          <span class="pending-symbol" aria-hidden="true">
+            {#if $delivery.state === "failed"}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                stroke-linecap="round" stroke-linejoin="round">
+                {#each icons["exclamation-circle"] as path}<path d={path}/>{/each}
+              </svg>
+            {:else}<i class="icon i-wifi-off"></i>{/if}
+          </span>
+          <div>
+            <strong>{labels[$delivery.state]}</strong>
+            {#if $delivery.failure}<p>{$delivery.failure}</p>{/if}
+          </div>
+        </div>
+        <div class="pending-actions" role="group" aria-label="Message delivery actions">
+          <button type="button" class="primary" data-do="retry-message"><i class="icon i-rotate-ccw" aria-hidden="true"></i> Retry</button>
+          <button type="button" class="secondary" data-do="discard-message"><i class="icon i-trash" aria-hidden="true"></i> Discard</button>
+        </div>
+      </div>
+    {/if}
   </div>
 </article>
