@@ -30,8 +30,8 @@ static const char *push_origin(const char *endpoint, char origin[128])
     const char *host=origin+8;
     if (strspn(host,"abcdefghijklmnopqrstuvwxyz0123456789.-")!=strlen(host)) return NULL;
     return !strcmp(host,"fcm.googleapis.com") || !strcmp(host,"android.googleapis.com") ||
-        !strcmp(host,"updates.push.services.mozilla.com") || suffix(host,".push.apple.com") ||
-        suffix(host,".notify.windows.com") ? path : NULL;
+        !strcmp(host,"updates.push.services.mozilla.com") || !strcmp(host,"push.helium.computer") ||
+        suffix(host,".push.apple.com") || suffix(host,".notify.windows.com") ? path : NULL;
 }
 
 static size_t b64url(const unsigned char *input, size_t len, char *out)

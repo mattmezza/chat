@@ -157,6 +157,10 @@ def run(temp):
             member.call("/notifications/push/test", test, code=429)
             member.call("/notifications/push", {"remove": True, "endpoint": record["endpoint"]})
             member.call("/notifications/push/test", test, code=404)
+            helium_endpoint = "https://push.helium.computer/wpush/v2/fixture"
+            member.call("/notifications/push", dict(record, endpoint="https://push.helium.computer.attacker.invalid/"), code=422)
+            member.call("/notifications/push", dict(record, endpoint=helium_endpoint))
+            member.call("/notifications/push", {"remove": True, "endpoint": helium_endpoint})
             member.call("/account/notifications", {"notify":"mentions","email_digest":True,"push":True,
                 "digest_time":"00:00","timezone":"UTC","paused_until":0})
             until = int(time.time()) + 35
