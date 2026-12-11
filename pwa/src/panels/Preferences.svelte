@@ -1,10 +1,10 @@
 <script>
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import Avatar from "../workspace/Avatar.svelte";
   import { bindMentions, configurePush, localDateTime, mentionPayload, preparePush, restoreMentionPayload } from "./account.js";
   import { modified, presence } from "./presentation.js";
 
-  let { data, base, api, onTab, onSave, onUpload, toast, queued, discardJob, workspaceId } = $props();
+  let { data, base, api, onTab, onSave, onUpload, toast, queued, discardJob, workspaceId, tabScroll } = $props();
   const tab = $derived(data.tab);
   const section = $derived(data.sections.find(s => s.id === tab));
   let account = $state(untrack(() => data.account));
@@ -29,8 +29,15 @@
   };
 
   onMount(() => {
-    const selected = nav.querySelector("[aria-current]");
-    if (selected) nav.scrollLeft = Math.max(0, selected.offsetLeft - nav.offsetLeft + selected.offsetWidth - nav.clientWidth + 8);
+    tick().then(() => {
+      if (!nav?.isConnected) return;
+      if (tabScroll !== undefined) {
+        nav.scrollLeft = tabScroll;
+        return;
+      }
+      const selected = nav.querySelector("[aria-current]");
+      if (selected) nav.scrollLeft = Math.max(0, selected.getBoundingClientRect().right - nav.getBoundingClientRect().right + 8);
+    });
     let releaseMentions;
     if (bio) {
       restoreMentionPayload(bio, account.bio || "");

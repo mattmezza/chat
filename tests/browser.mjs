@@ -1658,11 +1658,19 @@ with sqlite3.connect(sys.argv[1]) as db:
         el.querySelector('p').getBoundingClientRect().top >= el.querySelector('h1').getBoundingClientRect().bottom));
     const tabRequest=mobile.waitForRequest(request=>
         new URL(request.url()).pathname===`/w/${ws}/preferences/appearance` && request.method()==='GET');
-    await mobile.locator('[data-preference-tab=appearance]').click();
+    const appearanceTab=mobile.locator('[data-preference-tab=appearance]');
+    const preferenceScroll=await appearanceTab.evaluate(el=>{
+        el.scrollIntoView({block:'nearest',inline:'center'});
+        return el.parentElement.scrollLeft;
+    });
+    assert.ok(preferenceScroll>0);
+    await appearanceTab.click();
     await tabRequest;
     await mobile.waitForURL(prefsURL+'appearance');
+    assert.equal(await appearanceTab.evaluate(el=>el.parentElement.scrollLeft),preferenceScroll);
     await mobile.goBack();
     await mobile.getByLabel('Display name',{exact:true}).waitFor(timeout);
+    assert.equal(await appearanceTab.evaluate(el=>el.parentElement.scrollLeft),preferenceScroll);
     await mobile.goForward();
     await mobile.getByLabel('Color scheme').selectOption('dark');
     await openRole(mobile,'Save preferences').click();

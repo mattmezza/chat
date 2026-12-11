@@ -80,9 +80,10 @@ export function createPanels(ui) {
     try {
       const [screen, data] = await Promise.all([component, request ? request(controller.signal) : {}]);
       if (controller.signal.aborted || version !== viewVersion()) return;
+      const componentProps = typeof props === "function" ? props(data) : props;
       panelContent?.();
       const target = slot();
-      panelContent = render(screen.default || screen, target, { ...props, ...(typeof props === "function" ? props(data) : {}), data });
+      panelContent = render(screen.default || screen, target, { ...componentProps, data });
       const params = nav === "profile" ? { profile: data.profile_key }
         : nav === "preferences" ? { tab: data.tab } : options?.params;
       showPanel(nav, target, { ...options, params });
@@ -252,9 +253,10 @@ export function createPanels(ui) {
       toast("Preferences saved.");
       return account;
     };
-    return page("preferences", import("./Preferences.svelte"), signal => read(route, {}, signal), options, {
+    return page("preferences", import("./Preferences.svelte"), signal => read(route, {}, signal), options, () => ({
       api, base, onTab: preferences, onSave, onUpload, toast, queued, discardJob, workspaceId,
-    });
+      tabScroll: panel.querySelector(".preference-tabs")?.scrollLeft,
+    }));
   }
 
   function files(filters = {}, options) {
