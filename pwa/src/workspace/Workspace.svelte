@@ -1,6 +1,7 @@
 <script>
   import Avatar from "./Avatar.svelte";
   import CallIcon from "./CallIcon.svelte";
+  import CallSplitButton from "./CallSplitButton.svelte";
   import ComposerActions from "./ComposerActions.svelte";
   import ComposerFormat from "./ComposerFormat.svelte";
   import ConversationBadge from "./ConversationBadge.svelte";
@@ -162,11 +163,12 @@
                         <span class="header-divider"></span>
                         <div class="call-tools">
                             {#if canJoinCall}
-                                <button class="call-button join-call-button" type="button" data-do="join-call" aria-label="Join call"
-                                  title={channel.room_mode === "voice" ? "Join audio call" : "Join video call"}><CallIcon mode={channel.room_mode} /><span>Join call</span></button>
+                                <button class="call-button join-call-button" type="button" data-do="join-call" aria-label="Join call" disabled={!$ui.online}
+                                  title={!$ui.online ? "Calls are unavailable offline" : channel.room_mode === "voice" ? "Join audio call" : "Join video call"}><CallIcon mode={channel.room_mode} /><span>Join call</span></button>
                             {:else}
-                                <button class="call-button" type="button" data-do="start-call" data-mode="voice" aria-label="Start audio call" title="Start audio call"><CallIcon mode="voice" /></button>
-                                <button class="call-button" type="button" data-do="start-call" data-mode="video" aria-label="Start video call" title="Start video call"><CallIcon mode="video" /></button>
+                                {#key channel.id}
+                                    <CallSplitButton mode={me?.call_mode === "voice" ? "voice" : "video"} online={$ui.online} />
+                                {/key}
                             {/if}
                         </div>
                     {/if}
@@ -200,7 +202,7 @@
                 <div class="channel-resources resource-skeleton loading-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
             {/if}
             <div id="channel-resources"></div>
-            <div id="call-banner" class="call-banner" hidden={!channel?.joined || !channel?.room}><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button data-do="join-call">Join call</button></div>
+            <div id="call-banner" class="call-banner" hidden={!channel?.joined || !channel?.room}><i class="icon i-video" aria-hidden="true"></i><span>There’s a meeting in this conversation.</span><button type="button" data-do="join-call" disabled={!$ui.online}>Join call</button></div>
             <div class="timeline-window">
                 <div class="chat-scroll" id="chat-scroll" tabindex="0" aria-label="Conversation messages"><div id="timeline" aria-live="polite"></div></div>
                 {#if compose?.pending || $ui.timelineLoading}

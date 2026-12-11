@@ -883,11 +883,6 @@ a {
   height: 25px;
   background: var(--line);
 }
-.call-tools {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
 .call-button {
   width: 36px;
   height: 36px;
@@ -902,11 +897,29 @@ a {
   font-weight: 750;
   white-space: nowrap;
 }
-.call-button:hover {
-  border-color: var(--brand);
-  box-shadow: 0 0 0 2px var(--brand-soft);
+.call-button:enabled:hover, .call-options-trigger[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--brand) 14%, var(--brand-soft));
 }
 .call-button > svg { width: 19px; height: 19px; flex: none; }
+.call-split { position: relative; display: flex; }
+.call-split .call-main {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.call-split .call-options-trigger {
+  width: 27px;
+  border-inline-start: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.call-split .call-button:focus-visible { z-index: 1; }
+.call-options-trigger .icon { font-size: 13px; }
+.pop-menu.call-options { top: calc(100% + 6px); min-width: max-content; }
+.call-options svg { width: 18px; height: 18px; flex: none; }
+.call-button:disabled, .call-banner button:disabled, .call-history-join:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
 .join-call-button {
   width: auto;
   gap: 6px;

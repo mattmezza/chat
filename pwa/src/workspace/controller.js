@@ -257,12 +257,18 @@ function scheduleEditExpiry(target) {
   }, Math.min(next - now, 2147483647));
 }
 
+function syncCallHistoryButtons(target) {
+  for (const button of target.querySelectorAll("[data-do=join-history-call]"))
+    button.disabled = !navigator.onLine;
+}
+
 function prepareTimeline(target) {
   reactions.prepare(target);
   messageTimes(target);
   loadAttachmentImages(target);
   highlightBlocks(target);
   scheduleEditExpiry(target);
+  syncCallHistoryButtons(target);
 }
 
 // Timeline rows are static snapshots, including older pages held in the scroll window.
@@ -2009,6 +2015,7 @@ async function recordMessage(mode, form) {
 
 let meeting;
 async function runMeeting(action, value) {
+  if (!navigator.onLine) return;
   const version = selectedGeneration;
   meeting ??= import("/assets/chat/meeting.js").then(({ createMeeting }) =>
     createMeeting({ api, path, upload, toast, updateMini, getState: () => state, refresh: refreshState,
@@ -2022,7 +2029,7 @@ async function runMeeting(action, value) {
     throw reason;
   });
   const controller = await meeting;
-  if (version === selectedGeneration) await controller[action](value);
+  if (navigator.onLine && version === selectedGeneration) await controller[action](value);
 }
 
 const advancedWrites = new Set();
@@ -2366,7 +2373,7 @@ const operations = {
   "record-video": (target) => recordMessage("video", target.form),
   "start-call": (target) => {
     const channel = selected();
-    if (!canPost(channel)) return;
+    if (!navigator.onLine || !canPost(channel)) return;
     if (!state.data.calls) return popup("Calls aren’t configured", mountNotice("calls-unavailable"));
     return channel.room ? runMeeting("join", channel.room) : runMeeting("start", target.dataset.mode);
   },
@@ -2677,6 +2684,7 @@ async function retryOfflineQueue() {
 }
 function connectivity(event) {
   update({ online: navigator.onLine });
+  syncCallHistoryButtons(document);
   watchLive();
   if (navigator.onLine && (!document.hidden || event?.type === "online" || event?.type === "resume")) {
     live.wake();

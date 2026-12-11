@@ -161,6 +161,7 @@ async function message(page,value) {
 const headerCall=(page,name)=>page.locator('.channel-header').getByRole('button',{name,exact:true});
 async function start(page,mode='video',key) {
     const button=headerCall(page,mode==='voice'?'Start audio call':'Start video call');
+    if (!await button.isVisible()) await headerCall(page,'Call options').click();
     if (key) await button.press(key);
     else await button.click();
     await page.locator('#meeting[open]').waitFor(timeout);
@@ -1286,10 +1287,23 @@ with sqlite3.connect(sys.argv[1]) as db:
         const avatar=document.querySelector('#channel-badge .avatar').getBoundingClientRect();
         return badge.x===avatar.x && badge.y===avatar.y && badge.width===avatar.width && badge.height===avatar.height;
     }),true);
-    for (const name of ['Start audio call','Start video call']) {
+    for (const name of ['Start video call','Call options']) {
         const {width,height}=await headerCall(mobile,name).boundingBox();
         assert.ok(width>=44 && height>=44);
     }
+    const callOptions=headerCall(mobile,'Call options');
+    await callOptions.press('Enter');
+    await headerCall(mobile,'Start audio call').waitFor(timeout);
+    await headerCall(mobile,'Start audio call').press('Escape');
+    assert.equal(await callOptions.getAttribute('aria-expanded'),'false');
+    assert.equal(await callOptions.evaluate(el=>el===document.activeElement),true);
+    await callOptions.click();
+    await mobile.context().setOffline(true);
+    await mobile.waitForFunction(()=>document.querySelector('.call-options-trigger').disabled);
+    assert.equal(await headerCall(mobile,'Start video call').isDisabled(),true);
+    assert.equal(await callOptions.getAttribute('aria-expanded'),'false');
+    await mobile.context().setOffline(false);
+    await mobile.waitForFunction(()=>!document.querySelector('.call-options-trigger').disabled);
     const expires=Math.floor(Date.now()/1000)+5;
     await json(member,`/w/${ws}/account/status`,{status:'Reading on mobile',emoji:'📖',until:expires});
     const dmStatus=mobile.locator('#channel-badge .avatar-status-badge[title="Reading on mobile"]');
@@ -2240,6 +2254,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await member.getByText('Posting is restricted in this channel.',{exact:true}).first().waitFor(timeout);
     assert.equal(await headerCall(member,'Start audio call').count(),0);
     assert.equal(await headerCall(member,'Start video call').count(),0);
+    assert.equal(await headerCall(member,'Call options').count(),0);
     await member.locator('#timeline').getByText('Renamed #browser-moderation to #browser-announcements.',{exact:true}).waitFor(timeout);
     await member.locator('#timeline').getByText('Changed the channel description to “Announcements for the workspace”.',{exact:true}).waitFor(timeout);
     await owner.getByRole('button',{name:'Manage members',exact:true}).click();
