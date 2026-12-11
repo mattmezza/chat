@@ -1,5 +1,6 @@
 <script>
   import DayDivider from './DayDivider.svelte';
+  import EmptyState from '../panels/EmptyState.svelte';
   import Message from './Message.svelte';
   let { page, thread, showEmpty, preview = false } = $props();
 </script>
@@ -18,10 +19,9 @@
     <Message {message} {page} {preview} />
   {:else}
     {#if showEmpty}
-      <div class="empty-thread"><span><i class="icon i-chat" aria-hidden="true"></i></span>
-        <h3>{thread ? 'This message is unavailable' : 'A new conversation'}</h3>
-        <p>{thread ? 'It may have been deleted or expired.' : 'Be the first to say hello.'}</p>
-      </div>
+      <EmptyState class="empty-thread" icon={thread ? 'exclamation-circle' : 'chat-bubble-left-right'}
+        title={thread ? 'This message is unavailable' : 'A new conversation'}
+        message={thread ? 'It may have been deleted or expired.' : 'Be the first to say hello.'} />
     {/if}
   {/each}
   {#if !preview && page.after}

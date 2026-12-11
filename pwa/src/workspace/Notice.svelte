@@ -1,4 +1,6 @@
 <script>
+  import EmptyState from "../panels/EmptyState.svelte";
+
   let { kind } = $props();
 </script>
 
@@ -13,8 +15,8 @@
 {:else}
   <div class="page-head"><h1 tabindex="-1">Your workspace</h1></div>
   {#if kind === "empty-workspace"}
-    <div class="empty-thread"><h3>No conversations yet</h3><p>Ask your workspace admin to add you to a channel.</p></div>
+    <EmptyState icon="chat-bubble-left-right" title="No conversations yet" message="Ask your workspace admin to add you to a channel." />
   {:else}
-    <p>You have not joined a workspace. Ask an administrator for an invitation.</p>
+    <EmptyState icon="user-group" title="No workspaces yet" message="Ask an administrator for an invitation." />
   {/if}
 {/if}

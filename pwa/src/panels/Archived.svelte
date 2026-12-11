@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import { untrack } from "svelte";
   let { initial, load, open, toast } = $props();
   let rows = $state(untrack(() => initial.rows));
@@ -22,7 +23,7 @@
       <article class="feature-row"><div><strong>{row.name}</strong><small>{dm ? "Closed direct message" : "Archived channel"}</small></div>
         <button type="button" class="secondary" data-archived-open={row.id} data-reopen-dm={dm ? "" : undefined}
           onclick={() => open(row)}>{dm ? "Reopen" : "Open"}</button></article>
-    {:else}<p class="feature-empty">No archived channels or closed direct messages.</p>{/each}
+    {:else}<EmptyState icon="archive-box" message="No archived channels or closed direct messages." />{/each}
     {#if next}<button type="button" class="secondary" data-archive-after={next} disabled={busy} onclick={more}>Load more</button>{/if}
   </div>
 </div>

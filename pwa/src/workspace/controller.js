@@ -1928,13 +1928,7 @@ function previewAttachment(target) {
       const replies = [...content.querySelectorAll("article[data-message]")].filter((message) => +message.dataset.message !== scope.thread);
       for (const reply of replies) reply.removeAttribute("id");
       prepareTimeline(content);
-      if (replies.length) host.replaceChildren(...replies);
-      else {
-        const empty = document.createElement("p");
-        empty.className = "attachment-thread-empty";
-        empty.textContent = "No replies yet.";
-        host.replaceChildren(empty);
-      }
+      host.replaceChildren(...replies);
       const page = content.querySelector(".message-page");
       const locked = page?.dataset.threadLocked === "1";
       form.hidden = locked || page?.dataset.canPost !== "1";

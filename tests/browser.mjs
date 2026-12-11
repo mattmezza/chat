@@ -1468,7 +1468,12 @@ with sqlite3.connect(sys.argv[1]) as db:
         const token=document.querySelector('meta[name=csrf-token]').content;
         return (await fetch(`/w/${workspace}/profile/avatar`,{method:'POST',headers:{'X-CSRF-Token':token},body})).status;
     },ws),200);
-    await owner.getByRole('searchbox',{name:'Search by name or display name'}).fill('Browser Third');
+    const peopleSearch=owner.getByRole('searchbox',{name:'Search by name or display name'});
+    await peopleSearch.fill('no such teammate in the fixture');
+    const emptyPeople=owner.locator('.people-directory .empty-state');
+    await emptyPeople.getByText('No teammates found.',{exact:true}).waitFor(timeout);
+    assert.equal(await emptyPeople.locator('svg').isVisible(),true);
+    await peopleSearch.fill('Browser Third');
     await owner.locator('[data-person]').getByText('Browser Third').waitFor(timeout);
     await owner.reload();
     const thirdRow=owner.locator('[data-person]').filter({hasText:'Browser Third'});

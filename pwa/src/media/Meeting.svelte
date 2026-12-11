@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "../panels/EmptyState.svelte";
   import ComposerActions from "../workspace/ComposerActions.svelte";
   import ComposerFormat from "../workspace/ComposerFormat.svelte";
   let { view } = $props();
@@ -38,7 +39,7 @@
     <aside class="meeting-chat" aria-labelledby="meeting-chat-title" hidden={$view.sidebar !== "chat"}>
         <div class="meeting-sidebar-head"><h3 id="meeting-chat-title">Call chat</h3><button type="button" class="icon-button" data-call="chat" aria-label="Close call chat"><i class="icon i-x" aria-hidden="true"></i></button></div>
         <div class="meeting-chat-messages">
-            <p class="meeting-chat-empty" role="status" hidden={!$view.chatEmpty}>Messages here stay in the conversation’s call thread.</p>
+            <EmptyState compact icon="chat-bubble-left-right" class="meeting-chat-empty" role="status" hidden={!$view.chatEmpty} title="No call messages yet" message="Messages here stay in the conversation’s call thread." />
             <div class="meeting-chat-feed" aria-live="polite"></div>
         </div>
         {#if $view.chatNotice}<p class="conversation-notice">{$view.chatNotice}</p>{/if}

@@ -1,6 +1,7 @@
 <script>
   import { onMount, untrack } from "svelte";
   import Icon from "./Icon.svelte";
+  import EmptyState from "./EmptyState.svelte";
   import { date } from "./presentation.js";
   let { read, base, view, initial = "", data, setUrl, jump, toast } = $props();
   let q = $state(untrack(() => initial));
@@ -60,10 +61,12 @@
       </button>
     {:else}
       {#if view === "saved"}
-        <div><span class="saved-empty-icon"><Icon name="bookmark"/></span><h2>No saved messages yet</h2>
-          <p>Choose “Save message” from a message’s menu to keep it here.</p></div>
+        <EmptyState icon="bookmark" title="No saved messages yet" message="Choose “Save message” from a message’s menu to keep it here." />
+      {:else if busy}
+        <p class="form-caption">Searching…</p>
       {:else}
-        <p class="form-caption">{busy ? "Searching…" : q.trim() ? "No matching messages." : "Enter a word or phrase to search conversations you can access."}</p>
+        <EmptyState icon="magnifying-glass" title={q.trim() ? "No matching messages." : undefined}
+          message={q.trim() ? "Try different words or remove a filter." : "Enter a word or phrase to search conversations you can access."} />
       {/if}
     {/each}
     {#if next}<button type="button" class="secondary" data-more={next} disabled={busy} onclick={() => load(next)}>{search ? "More results" : "Load more"}</button>{/if}

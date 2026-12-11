@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   let { data, key, after, show, action } = $props();
 </script>
@@ -20,7 +21,7 @@
           </div>
         {/if}
       </article>
-    {:else}<p class="form-caption">No user groups on this page.</p>{/each}
+    {:else}<EmptyState icon="user-group" message="No user groups on this page." />{/each}
   </div>
   {#if after || data.next}<nav class="directory-pagination" aria-label="User group pages">
     {#if after}<button type="button" class="secondary" data-group-page="0" onclick={() => show(0)}>First page</button>{/if}

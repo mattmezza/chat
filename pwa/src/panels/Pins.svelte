@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import DialogFrame from "./DialogFrame.svelte";
@@ -38,7 +39,7 @@
             disabled={busy} onclick={() => remove(pin.message_id)}><Icon name="x"/></button>
         </div>
       </article>
-    {:else}<p class="feature-empty">No pinned messages yet.</p>{/each}
+    {:else}<EmptyState icon="bookmark-square" message="No pinned messages yet." />{/each}
     {#if next}<button type="button" class="secondary" data-more-pins={next} disabled={busy} onclick={more}>Load more pins</button>{/if}
   </div>
 </DialogFrame>

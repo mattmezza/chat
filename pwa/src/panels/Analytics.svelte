@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import DataBox from "./DataBox.svelte";
   import DataTable from "./DataTable.svelte";
@@ -38,7 +39,7 @@
           </tr>
         {/each}
       </DataTable>
-    {:else}<p class="form-caption">No activity during this period.</p>{/if}
+    {:else}<EmptyState compact icon="chart-bar" message="No activity during this period." />{/if}
   </DataBox>
 {/snippet}
 <div class="page-head"><h1 tabindex="-1">{org ? "Organization" : ws ? "Workspace" : "Channel"} insights</h1>
@@ -59,7 +60,7 @@
 <DataBox title={org ? "Organization message activity" : "Message activity"}>
   {#if activity.length}<div class="chart">
     {#each activity as row (row.day)}<div class="chart-row"><span>{row.day}</span><span><i style:--bar-width={Math.floor(100 * row.messages / high) + '%'}></i></span><b>{row.messages}</b></div>{/each}
-  </div>{:else}<p class="form-caption">No messages in this time range.</p>{/if}
+  </div>{:else}<EmptyState compact icon="chat-bubble-left-right" message="No messages in this time range." />{/if}
 </DataBox>
 {#if ws}
   <DataBox title="Storage by seat"><MemberBrowser {read} {base} {key} view="storage" label="Find a teammate"/></DataBox>

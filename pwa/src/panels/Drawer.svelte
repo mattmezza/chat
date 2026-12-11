@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import Avatar from "../workspace/Avatar.svelte";
   import { alternate, name, presence } from "./presentation.js";
@@ -43,7 +44,7 @@
       <small>{person.manager ? "Manager" : person.role === "guest" ? "Guest" : ""}</small>
     </a>
   {:else}
-    <p class="form-caption">No members yet.</p>
+    <EmptyState compact icon="users" message="No members yet." />
   {/each}
   {#if manage && !dm}
     {@render link("users", "Manage members", "channel-members")}

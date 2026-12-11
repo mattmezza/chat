@@ -1,6 +1,7 @@
 <script>
   import { onMount, tick, untrack } from "svelte";
   import Avatar from "../workspace/Avatar.svelte";
+  import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { alternate, conversation, date, name, presence, size } from "./presentation.js";
 
@@ -211,7 +212,11 @@
     <div data-member-page data-next={data.next || 0}>
       {#if recipients}
         {#if message || !availableRecipients.length}
-          <p class="caption" data-pending-placeholder={pending ? "" : undefined}>{pending ? "Loading results…" : message || (q.trim() ? "No matching teammates to add." : "No teammates to add.")}</p>
+          {#if pending || message}
+            <p class="caption" data-pending-placeholder={pending ? "" : undefined}>{pending ? "Loading results…" : message}</p>
+          {:else}
+            <EmptyState icon="users" compact message={q.trim() ? "No matching teammates to add." : "No teammates to add."} />
+          {/if}
         {/if}
         <div id={pickerId} role="listbox" aria-label="Teammates">
           {#each availableRecipients as row (row.id)}
@@ -226,7 +231,15 @@
       {:else if message}
         <p class="caption">{message}</p>
       {:else if !rows.length}
-        <p class="caption" data-pending-placeholder={pending ? "" : undefined}>{pending ? "Loading results…" : missing()}</p>
+        {#if pending}
+          <p class="caption" data-pending-placeholder>Loading results…</p>
+        {:else}
+          {@const directory = channels || view === "people"}
+          <EmptyState icon={channels || groupChannels ? "hashtag" : view === "invites" ? "envelope" : "users"}
+            compact={!directory} title={directory ? missing() : undefined}
+            message={directory ? q.trim() ? (channels ? "Try a different channel name or topic." : "Try a different name or display name.")
+              : channels ? "Try changing the channel filter." : "Teammates will appear here when they join the workspace." : missing()} />
+        {/if}
       {:else if group}
         <ul class="group-rows">
           {#each rows as row (row.id)}

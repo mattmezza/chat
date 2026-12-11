@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { date } from "./presentation.js";
   let { rows, inline = false } = $props();
@@ -22,7 +23,7 @@
         </div>
       </article>
     {:else}
-      {#if !inline}<p class="feature-empty">No messages are scheduled.</p>{/if}
+      {#if !inline}<EmptyState icon="calendar-days" message="No messages are scheduled." />{/if}
     {/each}
   </div>
 {/snippet}

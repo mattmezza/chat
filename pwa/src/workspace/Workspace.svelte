@@ -5,6 +5,7 @@
   import ComposerActions from "./ComposerActions.svelte";
   import ComposerFormat from "./ComposerFormat.svelte";
   import ConversationBadge from "./ConversationBadge.svelte";
+  import EmptyState from "../panels/EmptyState.svelte";
   import Loading from "./Loading.svelte";
   import SidebarGroups from "./SidebarGroups.svelte";
   import WorkspaceIcon from "./WorkspaceIcon.svelte";
@@ -208,9 +209,10 @@
                 {#if compose?.pending || $ui.timelineLoading}
                     <div class="timeline-loading"><Loading label={compose?.pending ? "Looking up conversation…" : "Loading messages…"} /></div>
                 {:else if compose?.error}
-                    <div class="timeline-placeholder"><p class="dm-empty" role="alert">{compose.error}</p></div>
+                    <div class="timeline-placeholder"><EmptyState compact icon="exclamation-circle" role="alert" message={compose.error} /></div>
                 {:else if compose && !channel}
-                    <div class="timeline-placeholder"><p class="dm-empty" role="status">{compose.ready ? 'This will start a new conversation.' : 'Choose a recipient to write a message.'}</p></div>
+                    <div class="timeline-placeholder"><EmptyState compact role="status" icon={compose.ready ? "chat-bubble-left-right" : "users"}
+                      message={compose.ready ? "This will start a new conversation." : "Choose a recipient to write a message."} /></div>
                 {/if}
                 <button class="secondary timeline-latest" type="button" id="timeline-latest" data-do="latest" hidden={!$ui.anchored}>Jump to newest <i class="icon i-arrow-down" aria-hidden="true"></i></button>
             </div>

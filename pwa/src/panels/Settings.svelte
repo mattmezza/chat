@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
   import DataBox from "./DataBox.svelte";
@@ -132,7 +133,7 @@
           </tr>
         {/each}
       </DataTable>
-    {:else}<p class="form-caption">No integrations yet.</p>{/if}
+    {:else}<EmptyState compact icon="puzzle-piece" message="No integrations yet." />{/if}
   </DataBox>
 {:else if tab === "data"}
   <DataBox title="Message editing">
@@ -173,7 +174,7 @@
         <DataTable headers={["When","Actor","Action","Details"]}>
           {#each audit as row (row.id)}<tr><td><time>{date(row.created, true)}</time></td><td>{row.actor}</td><td>{row.action}</td><td>{row.detail}</td></tr>{/each}
         </DataTable>
-      {:else if !auditBusy}<p class="form-caption">No events.</p>{/if}
+      {:else if !auditBusy}<EmptyState compact icon="clock" message="No events." />{/if}
       {#if page || next}
         <div class="member-pagination">
           <button type="button" class="secondary" disabled={auditBusy || !page} onclick={() => loadAudit(page - 1)}>Newer events</button>

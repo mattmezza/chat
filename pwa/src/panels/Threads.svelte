@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { conversation, date, modified } from "./presentation.js";
 
@@ -45,7 +46,7 @@
             aria-label="Mark thread as read" title="Mark thread as read" onclick={() => markRead(row)}><Icon name="check"/></button>{/if}
         </article>
       {:else}
-        <p class="feature-empty">{filters.filter === "unread" ? "No unread threads." : filters.filter === "read" ? "No read threads." : "Threads appear here after someone replies."}</p>
+        <EmptyState icon="chat-bubble-left-right" message={filters.filter === "unread" ? "No unread threads." : filters.filter === "read" ? "No read threads." : "Threads appear here after someone replies."} />
       {/each}
     </div>
     {#if data.previous || data.next || ((filters.before || filters.after) && !data.messages.length)}

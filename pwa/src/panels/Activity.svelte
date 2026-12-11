@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import { onDestroy, tick, untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import Avatar from "../workspace/Avatar.svelte";
@@ -99,7 +100,7 @@
               <small>{row.workspace} · {row.conversation}</small><p>{row.preview}</p></div><time data-local-time={row.created} data-clock>{date(row.created, true)}</time>
           </a>
         </article>
-      {:else}<p class="feature-empty">{unread ? "You’re all caught up." : "New activity will appear here."}</p>
+      {:else}<EmptyState icon="bell" message={unread ? "You’re all caught up." : "New activity will appear here."} />
       {/each}
     </div>
     {#if moreCursor}<nav class="directory-pagination" aria-label="Activity pages"><button type="button" class="secondary"

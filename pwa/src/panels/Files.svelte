@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import { conversation, date, modified, size } from "./presentation.js";
@@ -36,7 +37,7 @@
             <a class="icon-button" href={'/files/' + file.public_id + '?download=1'} download aria-label="Download" title="Download"><Icon name="download"/></a>
           </div>
         </article>
-      {:else}<p class="feature-empty">No matching files.</p>{/each}
+      {:else}<EmptyState icon="paper-clip" message="No matching files." />{/each}
     </div>
     <nav class="directory-pagination" aria-label="Files pages">
       {#if filters.before}<button type="button" class="secondary" data-file-before="0" onclick={() => load({ ...filters, before: 0 })}>First page</button>{/if}

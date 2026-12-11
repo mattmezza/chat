@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "../panels/EmptyState.svelte";
   import ComposerActions from "./ComposerActions.svelte";
   import ComposerFormat from "./ComposerFormat.svelte";
   import { loadPreview, previewColor } from "../timeline/image-preview.js";
@@ -45,7 +46,10 @@
         </div>
         <aside class="attachment-discussion" aria-labelledby="attachment-thread-title">
             <header><h3 id="attachment-thread-title">Attachment thread</h3></header>
-            <div class="attachment-thread-scroll"><div class="attachment-thread-feed" aria-live="polite"></div></div>
+            <div class="attachment-thread-scroll" aria-live="polite">
+                <div class="attachment-thread-feed"></div>
+                <EmptyState class="attachment-thread-empty" compact icon="chat-bubble-left-right" message="No replies yet." />
+            </div>
             <p class="attachment-posting-notice conversation-notice" hidden></p>
             <form class="composer attachment-reply">
                 <ComposerFormat />

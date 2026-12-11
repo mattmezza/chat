@@ -40,6 +40,7 @@
 </script>
 
 <script>
+  import EmptyState from "../panels/EmptyState.svelte";
   import { onMount } from "svelte";
 
   let { local, pick } = $props();
@@ -135,10 +136,14 @@
     <span class="emoji-count" aria-live="polite">{catalog && query ? results.length + (results.length === 1 ? " match" : " matches") : ""}</span>
   </div>
   <div class="emoji-results" bind:this={scroller}>
-    <p class="emoji-empty" role="status" hidden={visible.length > 0}>
-      {failed ? "Emoji could not be loaded. Reopen the picker to retry." : !catalog ? "Loading emoji…" :
-        query ? "No emoji match your search." : "Emoji you use will appear here."}
-    </p>
+    {#if !visible.length}
+      {#if failed || !catalog}
+        <p class="emoji-empty" role="status">{failed ? "Emoji could not be loaded. Reopen the picker to retry." : "Loading emoji…"}</p>
+      {:else}
+        <EmptyState icon={query ? "magnifying-glass" : "face-smile"} compact role="status"
+          message={query ? "No emoji match your search." : "Emoji you use will appear here."} />
+      {/if}
+    {/if}
     <div class="emoji-grid" role="group" aria-label="Emoji" bind:this={grid}>
       {#each visible as entry, index (entry[0])}
         <button type="button" title={entry[1]} aria-label={entry[1]} data-index={index} tabindex={index === focused ? 0 : -1}

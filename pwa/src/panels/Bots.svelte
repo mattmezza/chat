@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { modified } from "./presentation.js";
   let { data, key, id, after, show, action } = $props();
@@ -29,7 +30,7 @@
           <a class="secondary" href={'/app/' + key + '/settings/bots?bot=' + bot.id + (after ? '&after=' + after : '')}
             data-bot-select={bot.id} onclick={(event) => navigate(event, bot.id)}>Manage</a>
         </article>
-      {:else}<p class="feature-empty">No bots on this page.</p>{/each}
+      {:else}<EmptyState icon="cpu-chip" message="No bots on this page." />{/each}
       {#if after}<button type="button" class="secondary" data-bot-after="0" onclick={() => show(0, 0)}>First page</button>{/if}
       {#if data.bots.length === 100}<button type="button" class="secondary" data-bot-after={data.bots[99].id} onclick={() => show(0, data.bots[99].id)}>Next page</button>{/if}
     </div>
@@ -51,13 +52,13 @@
             {#each data.channels as channel (channel.id)}<option value={channel.id}>#{channel.name}</option>{/each}
           </select></label><button class="primary" disabled={busy}>Grant access</button>
         </form>
-      {:else}<p>No additional channels available to grant.</p>{/if}
+      {:else}<EmptyState compact icon="hashtag" message="No additional channels available to grant." />{/if}
       <div class="feature-list">
         {#each data.grants as channel (channel.channel)}
           <article class="feature-row"><strong>#{channel.name}</strong>
             <button type="button" class="secondary" data-bot-action="revoke" data-bot-id={id} data-bot-channel={channel.channel}
               onclick={() => action("revoke", id, channel.channel)}>Revoke</button></article>
-        {:else}<p class="feature-empty">No channels granted.</p>{/each}
+        {:else}<EmptyState compact icon="hashtag" message="No channels granted." />{/each}
       </div>
     </section>
   {/if}

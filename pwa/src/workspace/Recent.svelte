@@ -1,4 +1,5 @@
 <script>
+  import EmptyState from "../panels/EmptyState.svelte";
   import ConversationBadge from "./ConversationBadge.svelte";
   import Loading from "./Loading.svelte";
   import { screenLocation } from "../navigation.js";
@@ -18,8 +19,10 @@
       </a></li>
     {/each}
   </ul>
-{:else if $recent.items || $recent.error}
-  <p class="recent-status">{$recent.error || "Other conversations you open will appear here."}</p>
+{:else if $recent.error}
+  <p class="recent-status">{$recent.error}</p>
+{:else if $recent.items}
+  <EmptyState icon="clock" compact title="No recent chats" message="Other conversations you open will appear here." />
 {:else}
   <Loading label="Loading recent chats…" />
 {/if}
