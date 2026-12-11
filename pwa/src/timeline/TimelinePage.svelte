@@ -19,7 +19,7 @@
     <Message {message} {page} {preview} />
   {:else}
     {#if showEmpty}
-      <EmptyState class="empty-thread" icon={thread ? 'exclamation-circle' : 'chat-bubble-left-right'}
+      <EmptyState class="empty-thread" heading="h3" icon={thread ? 'exclamation-circle' : 'chat-bubble-left-right'}
         title={thread ? 'This message is unavailable' : 'A new conversation'}
         message={thread ? 'It may have been deleted or expired.' : 'Be the first to say hello.'} />
     {/if}

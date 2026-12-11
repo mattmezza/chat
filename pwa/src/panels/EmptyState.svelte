@@ -1,7 +1,7 @@
 <script>
   import { icons } from "./empty-state-icons.js";
 
-  let { icon, title, message, compact = false, class: extra = "", hidden = false, role } = $props();
+  let { icon, title, message, heading = "h2", compact = false, class: extra = "", hidden = false, role } = $props();
 </script>
 
 <div class="empty-state {extra}" class:compact {hidden} {role}>
@@ -11,6 +11,6 @@
       {#each icons[icon] as path}<path d={path}/>{/each}
     </svg>
   </span>
-  {#if title}<p class="empty-state-title">{title}</p>{/if}
+  {#if title}<svelte:element this={heading} class="empty-state-title">{title}</svelte:element>{/if}
   {#if message}<p>{message}</p>{/if}
 </div>

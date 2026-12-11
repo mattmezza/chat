@@ -1047,9 +1047,9 @@ static bare_response *timeline_html(Context *context, Json *pages[2], Json *pref
          latest,revision,anchored ? around : (Id)0,first_unread,flag(prefs,"can_post"),flag(prefs,"thread_locked"));
     if (more[0] && count[0]) timeline_cursor(&b,json_object_array_get_idx(pages[0],count[0]-1),false);
     if (!count[0] && !count[1] && !before && !after) {
-        bare_html_format(&b,"<div class=\"empty-thread\"><span>");
+        bare_html_format(&b,"<div class=\"empty-state empty-thread\"><span class=\"empty-state-icon\" aria-hidden=\"true\">");
         icon(&b,"chat");
-        bare_html_format(&b,"</span><h3>%s</h3><p>%s</p></div>",thread ? "This message is unavailable" : "A new conversation",
+        bare_html_format(&b,"</span><h3 class=\"empty-state-title\">%s</h3><p>%s</p></div>",thread ? "This message is unavailable" : "A new conversation",
             thread ? "It may have been deleted or expired." : "Be the first to say hello.");
     }
     for (size_t side=0;side<2;side++) {

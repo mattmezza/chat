@@ -1308,12 +1308,14 @@ a {
   color: var(--brand-ink);
 }
 .empty-state-icon svg { width: 53%; height: 53%; }
+.empty-state-icon .icon { font-size: 28px; }
 .empty-state p {
   max-width: 38ch;
   margin: 0;
   line-height: 1.5;
 }
-.empty-state p.empty-state-title {
+.empty-state .empty-state-title {
+  margin: 0;
   font-family: var(--display-font);
   font-weight: 720;
   color: var(--text);
@@ -1328,7 +1330,7 @@ a {
   box-shadow: none;
   margin-block-end: 3px;
 }
-.empty-state.compact p.empty-state-title { font-size: 14px; }
+.empty-state.compact .empty-state-title { font-size: 14px; }
 .composer-area {
   padding: 0 22px 11px;
   flex: none;

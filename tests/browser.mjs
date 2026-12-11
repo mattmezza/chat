@@ -262,6 +262,13 @@ workflows: try {
         assert.ok(info.thread>0);
         await guest.locator('.call-history').getByText('Video call started',{exact:true}).waitFor(timeout);
         assert.equal(await guest.locator('.call-history [data-room="'+room+'"]').count(),1);
+        await guest.context().setOffline(true);
+        await guest.waitForFunction(()=>document.querySelector('#call-banner button').disabled);
+        assert.equal(await headerCall(guest,'Join call').isDisabled(),true);
+        assert.equal(await guest.locator('.call-history-join').isDisabled(),true);
+        await guest.context().setOffline(false);
+        await guest.waitForFunction(()=>!document.querySelector('#call-banner button').disabled);
+        assert.equal(await guest.locator('.call-history-join').isEnabled(),true);
         assert.equal((await json(member,callPath+'start',{mode:'voice'})).room,room);
         await assert.rejects(()=>json(member,callPath+'end',{room}),/403/);
         const privateId=(await json(owner,endpoint+"/channel",{name:"call-private",private:true})).id;
@@ -649,13 +656,13 @@ workflows: try {
     await pending.getByText('Failed to send').waitFor(timeout);
     await owner.reload();
     await pending.getByText('Failed to send').waitFor(timeout);
-    const recovery=pending.getByRole('group',{name:'Message delivery actions'});
-    assert.equal(await recovery.getByRole('button',{name:'Discard'}).isVisible(),true);
+    const sendRecovery=pending.getByRole('group',{name:'Message delivery actions'});
+    assert.equal(await sendRecovery.getByRole('button',{name:'Discard'}).isVisible(),true);
     await owner.route(sendRoute,async route=>{
         await new Promise(resolve=>{ allowRetry=resolve; });
         await route.continue();
     },{times:1});
-    await recovery.getByRole('button',{name:'Retry'}).click();
+    await sendRecovery.getByRole('button',{name:'Retry'}).click();
     await pending.getByText('Sending…').waitFor(timeout);
     while (!allowRetry) await new Promise(resolve=>setTimeout(resolve,10));
     allowRetry();
