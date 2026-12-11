@@ -12,13 +12,13 @@ bare_status chat_seed(const app_state *app)
         return BARE_OK;
     }
     const char *fixture =
-        "INSERT INTO users(id,email,name,initials,color) VALUES"
-        "(1,'maya@studio.example','Maya Chen','MC','lavender'),"
-        "(2,'olivia@studio.example','Olivia Rhye','OR','pink'),"
-        "(3,'phoenix@studio.example','Phoenix Baker','PB','peach'),"
-        "(4,'lana@studio.example','Lana Steiner','LS','teal'),"
-        "(5,'demi@studio.example','Demi Wilkinson','DW','blue'),"
-        "(6,'drew@studio.example','Drew Cano','DC','peach');"
+        "INSERT INTO users(id,email,name,initials,color,display_name) VALUES"
+        "(1,'maya@studio.example','Maya Chen','MC','lavender','maya'),"
+        "(2,'olivia@studio.example','Olivia Rhye','OR','pink','liv'),"
+        "(3,'phoenix@studio.example','Phoenix Baker','PB','peach','phoenix'),"
+        "(4,'lana@studio.example','Lana Steiner','LS','teal','lana'),"
+        "(5,'demi@studio.example','Demi Wilkinson','DW','blue','demi'),"
+        "(6,'drew@studio.example','Drew Cano','DC','peach','');"
         "INSERT INTO organizations VALUES(1,'Studio North');"
         "INSERT INTO workspaces(id,org_id,name,slug,color) VALUES(1,1,'Studio North','studio-north','harbor');"
         "INSERT INTO members(workspace_id,user_id,role,seen) SELECT 1,id,CASE WHEN id=1 THEN 'owner' ELSE "
@@ -64,9 +64,7 @@ bare_status chat_seed(const app_state *app)
         "North'),(1,1,'channel.created','design-team'),(1,1,'group.created','design');";
     const char profiles[] =
         "UPDATE users SET profile_key='maya' WHERE id=1;"
-        "UPDATE users SET display_name=CASE id WHEN 1 THEN 'maya' WHEN 2 THEN 'liv' WHEN 3 THEN 'phoenix' "
-        " WHEN 4 THEN 'lana' WHEN 5 THEN 'demi' ELSE '' END,"
-        "job_title=CASE id WHEN 1 THEN 'Founder' WHEN 2 THEN 'Design Lead' WHEN 3 THEN 'Product Designer' "
+        "UPDATE users SET job_title=CASE id WHEN 1 THEN 'Founder' WHEN 2 THEN 'Design Lead' WHEN 3 THEN 'Product Designer' "
         " WHEN 4 THEN 'Design Engineer' WHEN 5 THEN 'Product Manager' ELSE 'Software Engineer' END,"
         "pronouns=CASE WHEN id IN (1,2,4,5) THEN 'she/her' WHEN id=3 THEN 'they/them' ELSE 'he/him' END,"
         "location=CASE id WHEN 1 THEN 'Zurich, Switzerland' WHEN 2 THEN 'London, UK' WHEN 3 THEN 'Brooklyn, NY' "

@@ -249,6 +249,11 @@ bare_response *account_write(bare_request *r)
             optional_text(display,80) && optional_text(title,100) && optional_text(pronouns,48) &&
             optional_text(location,100) && strlen(bio)<=4096 && !strchr(bio,'\r') &&
             profile_bio_length(bio,NULL)<=PROFILE_BIO_LIMIT) {
+            if (number(c.db,"SELECT 1 FROM workspace_profiles WHERE workspace_id=?1 AND user_id<>?2 "
+                "AND display_name<>'' AND display_name=trim(?3) COLLATE NOCASE LIMIT 1","iis",c.workspace,me,display)) {
+                context_close(&c);
+                return problem(r,409,"This display name is already taken in this workspace. Choose a different name or ask the person using it to change theirs.");
+            }
             char initials[3] = {'?', 0, 0};
             Buffer resolved={0};
             bool bio_ready=resolve_mentions(c.db,c.workspace,me,bio,&resolved);

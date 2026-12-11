@@ -12,6 +12,7 @@
   let compact = $state(untrack(() => Boolean(account.compact)));
   let photo = $state(untrack(() => data.account));
   let busy = $state(false);
+  let displayNameInput, displayNameError = $state("");
   let nav, bio = $state(), bioCount = $state(0);
   let expiry = $state(untrack(() => (account.status_until > Date.now() / 1000 ? "custom" : "0")));
   let activeStatus = $derived(!account.status_until || account.status_until > Date.now() / 1000);
@@ -71,8 +72,17 @@
     try {
       const next = await onSave(action, payload);
       if (next) { account = next; photo = next; }
+      if (action === "profile") displayNameError = "";
       if (action === "status") expiry = next?.status_until > Date.now() / 1000 ? "custom" : "0";
-    } catch (error) { toast(error.message); }
+    } catch (error) {
+      if (action === "profile" && error.status === 409) {
+        if (displayNameInput?.value === payload.display_name) {
+          displayNameError = error.message;
+          await tick();
+          displayNameInput?.focus();
+        }
+      } else toast(error.message);
+    }
     finally { busy = false; }
   }
 
@@ -160,7 +170,15 @@
               {@render field("First name", "first_name", account.first_name || account.name, 80, { required: true })}
               {@render field("Last name", "last_name", account.last_name, 80)}
             </div>
-            {@render field("Display name", "display_name", account.display_name, 80)}
+            <div>
+              <label>Display name<input name="display_name" value={account.display_name || ""} maxlength="80"
+                bind:this={displayNameInput} oninput={() => displayNameError = ""}
+                aria-invalid={displayNameError ? "true" : undefined}
+                aria-describedby={displayNameError ? "display-name-error" : undefined}></label>
+              {#if displayNameError}
+                <p class="form-error" id="display-name-error" role="alert">{displayNameError}</p>
+              {/if}
+            </div>
             {@render field("Job title", "job_title", account.job_title, 100)}
             <div class="profile-name-fields">
               {@render field("Pronouns", "pronouns", account.pronouns, 48, { placeholder: "Optional" })}
