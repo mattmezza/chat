@@ -132,20 +132,24 @@ static void scheduled_card(Buffer *b,Json *row,const Context *c,bool prefer)
 {
     Id id=val(row,"id"), generation=val(row,"generation");
     bool failed=!strcmp(str(row,"state"),"failed");
-    bare_html_format(b,"<article class=\"scheduled-card%s\"><div class=\"scheduled-card-head\"><span class=\"scheduled-icon\" aria-hidden=\"true\">",
+    bare_html_format(b,"<article class=\"message scheduled-message%s\"><span class=\"scheduled-icon\" aria-hidden=\"true\">",
         failed?" schedule-failed":"");
     view_icon(b,failed?"circle-dot":"clock");
-    bare_html_format(b,"</span><div><strong>");
-    if (c->channel) {
-        bare_html_format(b,failed?"Failed to send":"Scheduled message");
-    } else {
+    bare_html_format(b,"</span><div class=\"message-content\"><div class=\"message-byline\">");
+    if (!c->channel) {
+        bare_html_format(b,"<b>");
         bare_html_text(b,str(row,"channel"));
         if (val(row,"thread_id")) bare_html_format(b," · Thread reply");
+        bare_html_format(b,"</b>");
     }
-    bare_html_format(b,"</strong>");
-    if (failed) bare_html_format(b,"<small>Could not send. Check that the conversation and parent message are still available.</small>");
-    else bare_html_format(b,"<small>Sends <time data-local-time=\"%lld\" data-clock></time></small>",val(row,"due"));
-    bare_html_format(b,"</div></div><div class=\"message-body scheduled-body\">");
+    bare_html_format(b,"<span class=\"scheduled-status\">%s</span>",failed?"Failed to send":"Scheduled");
+    if (!failed) bare_html_format(b,"<time data-local-time=\"%lld\" data-clock></time>",val(row,"due"));
+    bare_html_format(b,"<div class=\"scheduled-actions\">"
+        "<button type=\"button\" data-do=\"edit-scheduled\" data-schedule-id=\"%lld\">Edit</button>"
+        "<button type=\"button\" data-do=\"cancel-scheduled\" data-schedule-id=\"%lld\" data-generation=\"%lld\">Cancel</button></div></div>",
+        id,id,generation);
+    if (failed) bare_html_format(b,"<small class=\"scheduled-failure\">Check that the conversation and parent message are still available.</small>");
+    bare_html_format(b,"<div class=\"message-body\">");
     Buffer preview={0};
     message_markup(&preview,str(row,"body"),c,prefer);
     if (!preview.failed && preview.len<=3200 && !flag(row,"preview_cut")) {
@@ -155,10 +159,7 @@ static void scheduled_card(Buffer *b,Json *row,const Context *c,bool prefer)
         bare_html_format(b, "%s…", str(row,"snippet"));
     }
     clear(&preview);
-    bare_html_format(b,"</div><div class=\"scheduled-actions\">"
-        "<button type=\"button\" class=\"secondary\" data-do=\"edit-scheduled\" data-schedule-id=\"%lld\">Edit or reschedule</button>"
-        "<button type=\"button\" class=\"secondary\" data-do=\"cancel-scheduled\" data-schedule-id=\"%lld\" data-generation=\"%lld\">Cancel</button></div></article>",
-        id,id,generation);
+    bare_html_format(b,"</div></div></article>");
 }
 #endif
 
@@ -223,7 +224,7 @@ bare_response *scheduled_edit_fields(bare_request *r)
 {
     Context c;
     if (!context_open(&c,r,false)) return problem(r,404,"Scheduled message unavailable.");
-    Json *list=rows(c.db,"SELECT s.id,s.channel_id,s.generation,s.due,s.body FROM scheduled_messages s "
+    Json *list=rows(c.db,"SELECT s.id,s.channel_id,coalesce(s.thread_id,0) thread_id,s.generation,s.due,s.body FROM scheduled_messages s "
         "JOIN channels ch ON ch.id=s.channel_id WHERE ch.workspace_id=? AND s.user_id=? AND s.id=? AND s.state<>'sent'",
         "iii",c.workspace,c.actor->id,integer(param(r,"scheduled")));
     Json *row=view_row(list,0);

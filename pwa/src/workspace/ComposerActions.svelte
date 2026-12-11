@@ -51,6 +51,7 @@
     <div class="send-options" role="group" aria-label="Send message" bind:this={group}>
         <button class="send-button" type="submit" title="Send message" aria-label="Send message" onclick={() => open = false}>
             <i class="icon i-send" aria-hidden="true"></i>
+            <span class="scheduled-save-label">Save</span>
         </button>
         <button class="schedule-trigger" type="button" title="Schedule send options" aria-label="Schedule send options"
             aria-controls={optionsId} aria-expanded={open} bind:this={trigger} onclick={toggleSchedule}>

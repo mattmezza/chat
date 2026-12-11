@@ -2991,21 +2991,27 @@ button.mention:hover { text-decoration: underline; }
   .schedule-preset-time { grid-column: 2; font-size: 14px; }
   .schedule-preset-indicator { grid-column: 3; }
 }
-.scheduled-inline { flex: none; max-height: min(25dvh, 180px); padding: 2px 14px 8px; overflow: auto; }
-#thread-scheduled { padding-inline: 0; }
-.scheduled-list { display: grid; gap: 8px; }
-.scheduled-card {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
-  border: 1px dashed var(--line-strong); background: var(--soft); border-radius: 9px; padding: 10px 12px;
+.scheduled-inline { flex: none; max-height: min(25dvh, 180px); overflow: auto; }
+.scheduled-message { align-items: flex-start; border-block-start: 1px solid var(--line); }
+.scheduled-icon { display: grid; place-items: center; flex: none; width: 23px; height: 25px; color: var(--brand-ink); }
+.scheduled-status { color: var(--brand-ink); font-size: 12px; font-weight: 650; }
+.schedule-failed :is(.scheduled-status, .scheduled-icon) { color: var(--danger); }
+.scheduled-failure { color: var(--muted); }
+.scheduled-actions, .scheduled-edit-actions { display: inline-flex; align-items: center; gap: 2px; }
+.scheduled-actions button, .scheduled-edit-actions button:not(.icon-button) {
+  padding: 4px 6px; min-height: 25px; border: 0; border-radius: 5px;
+  color: var(--muted); background: transparent; font-size: 12px; white-space: nowrap;
 }
-.scheduled-card.schedule-failed { border-color: var(--danger); }
-.scheduled-card > div:first-child { flex: 1 1 175px; min-width: 0; }
-.scheduled-card strong { color: var(--brand-ink); font-size: 12px; }
-.scheduled-card small { display: block; color: var(--muted); }
-.scheduled-card p { margin: 4px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.scheduled-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.scheduled-actions .secondary { padding: 5px 9px; min-height: 29px; }
-.dialog-content form:has([data-schedule-edit]) { position: relative; }
+.scheduled-actions button:hover, .scheduled-edit-actions button:not(.icon-button):hover { color: var(--brand-ink); background: var(--brand-soft); }
+.scheduled-edit-actions { flex-wrap: wrap; justify-content: end; }
+.scheduled-save-label { display: none; }
+.composer[data-scheduled-edit] :is(.schedule-trigger, .schedule-options, .attach-button, [data-do="record-voice"], [data-do="record-video"], .send-button > .icon) { display: none; }
+.composer[data-scheduled-edit] .send-button { width: auto; border-radius: var(--control-radius, 7px); padding-inline: 12px; }
+.composer[data-scheduled-edit] .scheduled-save-label { display: inline; }
+.composer[data-scheduled-edit] .send-button[aria-busy="true"] .scheduled-save-label { visibility: hidden; }
+@media (pointer: coarse) {
+  .scheduled-actions button, .scheduled-edit-actions button:not(.icon-button) { min-height: 36px; }
+}
 .timezone-notice, .conversation-notice {
   margin: 0 0 7px; padding: 7px 10px; border-radius: 7px; color: var(--brand-ink); background: var(--brand-soft); font-size: 12px;
 }
@@ -3257,7 +3263,7 @@ button.mention:hover { text-decoration: underline; }
 :root[data-message-size="small"] { --message-scale: -3px; }
 :root[data-message-size="large"] { --message-scale: 1px; }
 :root[data-message-size="extra-large"] { --message-scale: 3.5px; }
-.message .message-body, .scheduled-card .message-body, #drawer-body .message .message-body {
+.message .message-body, #drawer-body .message .message-body {
   font-size: calc(13.5px + var(--message-scale));
 }
 .message-byline, .message blockquote, .result-body { font-size: calc(13px + var(--message-scale)); }
@@ -3348,7 +3354,7 @@ button.mention:hover { text-decoration: underline; }
   padding-block: 7px;
   color: var(--muted);
 }
-.system-message-icon, .scheduled-icon {
+.system-message-icon {
   display: grid;
   place-items: center;
   flex: none;
@@ -3484,31 +3490,6 @@ button.mention:hover { text-decoration: underline; }
 .header-contact { display: inline-flex; align-items: center; border-radius: 7px; }
 .channel-badge > .header-contact { width: 100%; height: 100%; border-radius: inherit; }
 
-.scheduled-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  border: 1px solid var(--line);
-  border-inline-start: 3px solid var(--brand-line);
-  border-radius: 11px;
-  gap: 8px;
-  padding: 10px 12px;
-}
-.scheduled-card-head { display: flex; gap: 9px; align-items: center; min-width: 0; }
-.scheduled-card-head strong { font-size: 13px; }
-.scheduled-card .scheduled-body {
-  padding: 8px 10px;
-  margin: 0;
-  border-radius: 7px;
-  background: var(--canvas);
-  min-width: 0;
-  max-height: 18rem;
-  overflow: auto;
-}
-.scheduled-actions { justify-content: flex-end; }
-.scheduled-inline { max-height: min(32dvh, 245px); }
-.schedule-failed .scheduled-icon { color: var(--danger); }
-
 .bots-page { max-width: 880px; }
 .bots-page h1:focus { outline: none; }
 .bot-actions, .group-row-actions, .directory-pagination { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -3517,11 +3498,6 @@ button.mention:hover { text-decoration: underline; }
 .group-directory .feature-row { gap: 10px; }
 .directory-pagination { margin-top: 12px; }
 
-@container (min-width: 850px) {
-  .scheduled-card { grid-template-columns: minmax(0,1fr) auto; gap: 8px 14px; }
-  .scheduled-card .scheduled-body { grid-column: 1 / -1; grid-row: 2; }
-  .scheduled-actions { grid-column: 2; grid-row: 1; align-self: center; }
-}
 @media (max-width: 590px) {
   .section-form > :is(.section-management, .dialog-buttons) { grid-column: 1 / -1; }
   .group-directory .feature-row { flex-wrap: wrap; }
@@ -3619,7 +3595,7 @@ button.mention:hover { text-decoration: underline; }
 :root[data-radius]:not([data-radius="medium"]) :is(.primary,.secondary,.danger-button,.icon-button,.resource-button,.rail-button,.side-link,.people-row,.dialog-search,
   input:not([type=checkbox],[type=radio]),select,textarea,.avatar,.channel-badge,.bookmark-item > a,.bookmark-folder > summary,
 .top-search,.profile-toggle) { border-radius: var(--control-radius); }
-:root[data-radius]:not([data-radius="medium"]) :is(dialog,.preference-card,.directory-card,.profile-card,.scheduled-card,.feature-row,
+:root[data-radius]:not([data-radius="medium"]) :is(dialog,.preference-card,.directory-card,.profile-card,.feature-row,
   .link-preview,.bookmark-folder-content,.file-card,.data-box,.pop-menu) { border-radius: var(--panel-radius); }
 :root[data-radius="full"] .avatar { border-radius: 50%; }
 
@@ -3732,7 +3708,7 @@ button.mention:hover { text-decoration: underline; }
   inset: auto calc(16px + var(--chat-inset-right)) calc(16px + var(--chat-inset-bottom)) auto;
   max-width: min(380px, calc(100vw - var(--chat-inset-left) - var(--chat-inset-right) - 32px));
 }
-.message .message-body, .scheduled-card .message-body, #drawer-body .message .message-body,
+.message .message-body, #drawer-body .message .message-body,
 .message-byline, .message blockquote, .result-body {
   font-size: calc(var(--chat-reading-size) + var(--message-scale));
 }

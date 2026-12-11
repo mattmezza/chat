@@ -2053,19 +2053,62 @@ with sqlite3.connect(sys.argv[1]) as db:
     await owner.getByText('Message scheduled.',{exact:true}).waitFor(timeout);
     await inline.locator('.message-body strong').filter({hasText:'formatted'}).waitFor(timeout);
     await inline.locator('pre code').filter({hasText:'{"ready":true}'}).waitFor(timeout);
-    await inline.getByRole('button',{name:'Edit or reschedule',exact:true}).click();
-    const scheduleEdit=owner.getByRole('dialog',{name:'Edit scheduled message'});
-    assert.equal(await scheduleEdit.getByLabel('Date',{exact:true}).inputValue(),plannedDate);
-    assert.equal(await scheduleEdit.getByLabel('Time',{exact:true}).inputValue(),'11:30');
-    await writeEditor(scheduleEdit.getByRole('textbox',{name:'Message',exact:true}),'Updated scheduled text');
-    await scheduleEdit.getByRole('button',{name:'Save scheduled message',exact:true}).click();
+    await inline.getByText('Scheduled',{exact:true}).waitFor(timeout);
+    const scheduledTime=await inline.locator('time').getAttribute('data-local-time');
+    const composerForm=owner.locator('#composer');
+    const saveScheduled=composerForm.getByRole('button',{name:'Save scheduled message',exact:true});
+    await writeEditor(editor(owner),'Keep this unsent draft');
+    await inline.getByRole('button',{name:'Edit',exact:true}).click();
+    await saveScheduled.waitFor(timeout);
+    assert.equal(await owner.locator('#dialog').isVisible(),false);
+    assert.equal(await editor(owner).evaluate(el=>el===document.activeElement),true);
+    assert.match(await owner.locator('#message-body').inputValue(),/\*\*formatted\*\*/);
+    await writeEditor(editor(owner),'Abandoned changes');
+    await composerForm.getByRole('button',{name:'Discard scheduled edits'}).click();
+    assert.equal(await owner.locator('#message-body').inputValue(),'Keep this unsent draft');
+    await inline.locator('.message-body strong').filter({hasText:'formatted'}).waitFor(timeout);
+    await inline.getByRole('button',{name:'Edit',exact:true}).click();
+    await saveScheduled.waitFor(timeout);
+    await writeEditor(editor(owner),'Updated scheduled text');
+    await saveScheduled.click();
     await inline.getByText('Updated scheduled text',{exact:true}).waitFor(timeout);
+    assert.equal(await inline.locator('time').getAttribute('data-local-time'),scheduledTime);
+    assert.equal(await owner.locator('#message-body').inputValue(),'Keep this unsent draft');
+
+    const scheduleRoute=`/w/${ws}/c/${channel}`;
+    const scheduledParent=(await json(owner,scheduleRoute+'/messages/send',{body:'Parent for scheduled reply'})).id;
+    const scheduledReply=(await json(owner,scheduleRoute+'/scheduled',{
+        body:'Scheduled reply fixture',thread:scheduledParent,due:Number(scheduledTime),nonce:'browser-scheduled-reply',
+    })).id;
     await openRole(owner,'Profile menu').click();
     await openRole(owner,'Scheduled messages').click();
-    await owner.locator('#panel-page').getByText('Updated scheduled text',{exact:true}).waitFor(timeout);
-    await owner.locator('#panel-page').getByRole('button',{name:'Cancel',exact:true}).click();
-    await owner.getByRole('dialog',{name:'Cancel scheduled message'}).getByRole('button',{name:'Cancel message',exact:true}).click();
-    await owner.locator('#panel-page').getByText('No messages are scheduled.',{exact:true}).waitFor(timeout);
+    const scheduledPanel=owner.locator('#panel-page');
+    await scheduledPanel.locator('.scheduled-message').filter({hasText:'Scheduled reply fixture'}).getByRole('button',{name:'Edit',exact:true}).click();
+    const saveReply=thread.getByRole('button',{name:'Save scheduled message',exact:true});
+    await saveReply.waitFor(timeout);
+    assert.equal(await owner.locator('#dialog').isVisible(),false);
+    assert.equal(await thread.locator('textarea[name=body]').inputValue(),'Scheduled reply fixture');
+    await writeEditor(replyField,'Updated scheduled reply');
+    await thread.getByRole('button',{name:'Change time',exact:true}).click();
+    const changeTime=owner.getByRole('dialog',{name:'Change send time'});
+    assert.equal(await changeTime.getByLabel('Date',{exact:true}).inputValue(),plannedDate);
+    assert.equal(await changeTime.getByLabel('Time',{exact:true}).inputValue(),'11:30');
+    await changeTime.getByLabel('Time',{exact:true}).fill('12:30');
+    await changeTime.getByRole('button',{name:'Use this time',exact:true}).click();
+    await saveReply.click();
+    await owner.locator('#thread-scheduled').getByText('Updated scheduled reply',{exact:true}).waitFor(timeout);
+    const updatedReply=await json(owner,`/w/${ws}/scheduled/${scheduledReply}?data=1`);
+    assert.equal(updatedReply.due,Number(scheduledTime)+3600);
+    assert.equal(updatedReply.thread_id,scheduledParent);
+
+    await openRole(owner,'Profile menu').click();
+    await openRole(owner,'Scheduled messages').click();
+    for (const body of ['Updated scheduled text','Updated scheduled reply']) {
+        await scheduledPanel.locator('.scheduled-message').filter({hasText:body}).getByRole('button',{name:'Cancel',exact:true}).click();
+        await owner.getByRole('dialog',{name:'Cancel scheduled message'}).getByRole('button',{name:'Cancel message',exact:true}).click();
+        await scheduledPanel.getByText(body,{exact:true}).waitFor({state:'hidden',...timeout});
+    }
+    await scheduledPanel.getByText('No messages are scheduled.',{exact:true}).waitFor(timeout);
 
     await owner.goto(base+'/?w='+ws+'&c='+channel);
     await post(owner,'Display preferences fixture');

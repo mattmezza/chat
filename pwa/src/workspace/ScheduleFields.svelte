@@ -1,7 +1,7 @@
 <script>
   import { untrack } from "svelte";
   import { localDateTime } from "../panels/account.js";
-  let { editor, clockOptions } = $props();
+  let { due, clockOptions } = $props();
 
   const now = new Date();
   const later = new Date(now.getTime() + 3600000);
@@ -17,7 +17,7 @@
     { key: "monday", label: new Intl.DateTimeFormat(undefined, { weekday: "long" }).format(monday), date: monday, visible: +monday !== +tomorrow },
   ].filter(choice => choice.visible);
 
-  const initial = untrack(() => editor?.due ? localDateTime(editor.due) : toInput(sameDay ? later : tomorrow));
+  const initial = untrack(() => due > now.getTime() / 1000 ? localDateTime(due) : toInput(sameDay ? later : tomorrow));
   const [firstDate, firstTime] = toInput(new Date(now.getTime() + 60000)).split("T");
   let sendDate = $state(initial.slice(0, 10));
   let sendTime = $state(initial.slice(11));
@@ -34,14 +34,6 @@
 </script>
 
 <div class="schedule-fields">
-  {#if editor}
-    <div class="form-stack" data-schedule-edit data-channel={editor.channel_id} data-generation={editor.generation} data-due={editor.due}>
-      <label for="scheduled-body">Message</label>
-      <div class="composer-input">
-        <textarea id="scheduled-body" name="body" rows="4" maxlength="32000" required data-focus value={editor.body}></textarea>
-      </div>
-    </div>
-  {/if}
   <div>
     <div class="schedule-section-heading">
       <h3 id="schedule-presets-label">Suggested times</h3>

@@ -1054,7 +1054,8 @@ def run(base, database):
     assert member.call(update_path+"&known="+member_change["cursor"],code=204)==b""
     assert owner.call(chat+"/scheduled",payload,code=201)["id"]==queued
     assert owner.call(endpoint+"/scheduled")[0]["id"]==queued
-    assert b"Edit or reschedule" in owner.call(chat+"/scheduled?fragment=1")
+    fragment=owner.call(chat+"/scheduled?fragment=1")
+    assert b'class="message scheduled-message"' in fragment and b'>Scheduled</span>' in fragment and b'>Edit</button>' in fragment
     assert b"Durable scheduled message" in owner.call(endpoint+f"/scheduled/{queued}")
     assert not member.call(chat+"/scheduled")
     member.call(endpoint+f"/scheduled/{queued}",code=404)

@@ -116,6 +116,7 @@ let dmSession;
 let closeSlashSuggestions;
 let collapsed = new Set();
 let scheduleVersion;
+const scheduledEdits = new WeakMap();
 let updateTarget, updateCursor, pendingUpdate, applyingUpdate = false, catchingUp = false;
 const live = liveUpdates(queueUpdate, checkUpdates, updateTyping);
 
@@ -865,6 +866,7 @@ function updateComposerContext() {
 const draftKey = () =>
   `chat-draft-${state.data?.me?.id}-${state.workspace}-${state.channel || "dm-" + (dmSession?.draft?.signature || "")}`;
 function clearContext(reset = false) {
+  clearScheduledEdit(composer.form, false);
   closeSlashSuggestions?.();
   state.quote = null;
   state.editing = 0;
@@ -1120,8 +1122,8 @@ async function selectChannel(
     destroyMarkup(detailsBody);
     detailsBody.replaceChildren();
   }
-  if (thread) openThread(thread, jump).catch(showError);
   await Promise.all([
+    thread && openThread(thread, jump).catch(showError),
     loadTimeline({ scroll: true, jump: jump ? thread || jump : 0, latest: !jump }),
     loadDetails(),
   ]);
@@ -1324,7 +1326,7 @@ function stopTyping(form = typingForm) {
   typingTime = 0;
 }
 function signalTyping(form) {
-  if (!form.elements.body.value.trim()) return stopTyping(form);
+  if (scheduledEdits.has(form) || !form.elements.body.value.trim()) return stopTyping(form);
   if (typingForm && typingForm !== form) stopTyping();
   const scope = composerInfo(form), now = Date.now();
   if (now - typingTime >= 1900) {
@@ -1690,6 +1692,8 @@ function recoverOutbox() {
 }
 $("#composer").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const form = event.currentTarget;
+  if (scheduledEdits.has(form)) return saveScheduledEdit(form);
   const body = mentionPayload(composer).trim();
   if (!body) return;
   const draft = dmSession?.draft;
@@ -1763,7 +1767,7 @@ function bindComposer(form, scope, refresh) {
   });
   const input = markupInput(field);
   if (field === composer) closeSlashSuggestions = bindSlashCommands(field, api,
-    () => state.channel && !state.editing && canPost(selected()) ? path() : null);
+    () => state.channel && !state.editing && !scheduledEdits.has(form) && canPost(selected()) ? path() : null);
   input.addEventListener("keydown", (event) => composerKey(event, field), true);
   input.addEventListener("paste", (event) => {
     const files = [...(event.clipboardData?.files || [])];
@@ -1775,7 +1779,7 @@ function bindComposer(form, scope, refresh) {
   form.addEventListener("dragover", (event) => {
     if (!hasFiles(event)) return;
     event.preventDefault();
-    const busy = $(".attach-button", form).disabled;
+    const busy = scheduledEdits.has(form) || $(".attach-button", form).disabled;
     event.dataTransfer.dropEffect = busy ? "none" : "copy";
     if (!busy) form.dataset.fileDrop = "";
   }, true);
@@ -1811,6 +1815,7 @@ function bindReplyComposer(form, scope, { scroll, refresh, author, placeholder }
   bindComposer(form, scope, refresh);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (scheduledEdits.has(form)) return saveScheduledEdit(form);
     if ($(".send-button", form).disabled) return;
     const field = form.elements.body, target = scope();
     const body = mentionPayload(field).trim();
@@ -1826,7 +1831,7 @@ function bindReplyComposer(form, scope, { scroll, refresh, author, placeholder }
 }
 bindComposer($("#composer"), () => ({ channel: state.channel, workspace: state.workspace, thread: 0 }));
 composer.addEventListener("input", () => {
-  if (!state.editing) local.set(draftKey(), composer.value);
+  if (!state.editing && !scheduledEdits.has(composer.form)) local.set(draftKey(), composer.value);
 });
 function composerKey(event, field) {
   if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.defaultPrevented || field.disabled) return;
@@ -1882,7 +1887,7 @@ fitComposerViewport();
 async function uploadAttachments(form, files) {
   const button = $(".attach-button", form);
   const uploads = files.filter((file) => file.size);
-  if (!uploads.length || button.disabled) return;
+  if (!uploads.length || button.disabled || scheduledEdits.has(form)) return;
   const target = composerInfo(form), field = form.elements.body;
   const reply = form.id !== "composer";
   const draft = !reply ? dmSession?.draft : undefined;
@@ -2256,16 +2261,16 @@ resources.addEventListener("drop", async (event) => {
 
 const scheduleAttempts = new WeakMap();
 
-function scheduleForm(title, fields, label, submit, focusHeading) {
+function scheduleForm(title, fields, label, submit) {
   return modalForm(title, fields, label, (data) => {
     const date = new Date(`${data.get("send_date")}T${data.get("send_time")}`);
     return submit(Math.round(date.getTime() / 1000));
-  }, { icon: "calendar", description: "Your message will send even if you’re offline.", focusHeading });
+  }, { icon: "calendar", description: "Your message will send even if you’re offline.", focusHeading: true });
 }
 
 function schedule(form, due) {
   const field = form.elements.body, send = $(".send-button", form), trigger = $(".schedule-trigger", form);
-  if (send.disabled) return;
+  if (send.disabled || scheduledEdits.has(form)) return;
   const target = composerInfo(form), thread = target.thread;
   const draft = field === composer ? dmSession?.draft : undefined;
   if (field !== composer && !thread) return;
@@ -2315,7 +2320,7 @@ function schedule(form, due) {
   };
   if (due !== undefined) return submit(Number(due));
   const fields = mountScheduleFields({ clockOptions: clockOptions() });
-  return scheduleForm("Schedule message", fields, "Schedule send", submit, true);
+  return scheduleForm("Schedule message", fields, "Schedule send", submit);
 }
 
 async function refreshScheduledView() {
@@ -2323,27 +2328,121 @@ async function refreshScheduledView() {
   else await loadScheduled({ force: true });
 }
 
+function updateScheduledEdit(form, edit) {
+  form.toggleAttribute("data-scheduled-edit", !!edit);
+  const context = $(".scheduled-edit", form);
+  context.hidden = !edit;
+  const send = $(".send-button", form);
+  send.title = edit ? "Save scheduled message" : "Send message";
+  send.setAttribute("aria-label", send.title);
+  $(".send-options", form).setAttribute("aria-label", send.title);
+  if (edit) {
+    const format = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", ...clockOptions() });
+    $("p", context).textContent = edit.due > Date.now() / 1000
+      ? `Sends ${format.format(edit.due * 1000)}` : "Choose a new send time.";
+  }
+}
+
+function clearScheduledEdit(form, restore = true) {
+  const edit = scheduledEdits.get(form);
+  if (!edit) return;
+  scheduledEdits.delete(form);
+  updateScheduledEdit(form);
+  if (!restore) return;
+  restoreMentionPayload(form.elements.body, edit.draft);
+  syncMarkup(form.elements.body);
+  if (form.elements.body === composer) {
+    state.quote = edit.quote;
+    state.editing = edit.editing;
+    updateComposerContext();
+  }
+}
+
+let scheduledEditRequest = 0;
 async function editScheduled(target) {
-  const base = workspacePath(), version = viewEpoch, id = +target.dataset.scheduleId;
-  const editor = await api(base + "/scheduled/" + id + "?data=1");
-  if (base !== workspacePath() || version !== viewEpoch) return;
-  const fields = mountScheduleFields({ editor, clockOptions: clockOptions() });
-  const field = $("textarea", fields.content);
-  const route = base + "/c/" + editor.channel_id;
-  restoreMentionPayload(field, field.value);
-  const box = scheduleForm("Edit scheduled message", fields, "Save scheduled message", async (due) => {
-    await api(route + "/scheduled", { id, generation: editor.generation, due, body: mentionPayload(field).trim() });
+  const workspace = state.workspace, version = viewEpoch, id = +target.dataset.scheduleId;
+  const request = ++scheduledEditRequest;
+  const message = await api(`/w/${workspace}/scheduled/${id}?data=1`);
+  if (version !== viewEpoch || request !== scheduledEditRequest) return;
+  const { channel_id: channel, thread_id: thread } = message;
+  if (state.view !== "chat" || channel !== state.channel || (thread ? thread !== state.thread : state.thread && mobileThread.matches))
+    await selectChannel(channel, { thread });
+  if (request !== scheduledEditRequest || state.view !== "chat" || workspace !== state.workspace ||
+      channel !== state.channel || (thread && thread !== state.thread)) return;
+  const form = thread ? $("#thread-form") : composer.form;
+  if (!form?.getClientRects().length || form.closest("[inert]")) throw Error("This conversation is unavailable for editing.");
+  if ($(".send-button", form).disabled || $(".attach-button", form).disabled) return;
+  const field = form.elements.body;
+  if (scheduledEdits.get(form)?.id !== id) {
+    clearScheduledEdit(form);
+    const edit = { ...message, route: path(channel, workspace) + "/scheduled", draft: mentionPayload(field) };
+    if (!thread) {
+      edit.quote = state.quote;
+      edit.editing = state.editing;
+      state.quote = null;
+      state.editing = 0;
+      closeSlashSuggestions?.();
+      updateComposerContext();
+    }
+    scheduledEdits.set(form, edit);
+    updateScheduledEdit(form, edit);
+    restoreMentionPayload(field, message.body);
+    syncMarkup(field);
+  }
+  markupInput(field).focus();
+}
+
+function rescheduleEdit(form) {
+  const edit = scheduledEdits.get(form);
+  if (!edit || $(".send-button", form).disabled) return;
+  const fields = mountScheduleFields({ due: edit.due, clockOptions: clockOptions() });
+  scheduleForm("Change send time", fields, "Use this time", (due) => {
+    if (due <= Date.now() / 1000 || due > Date.now() / 1000 + 366 * 86400)
+      throw Error("Choose a future send time within one year.");
+    if (scheduledEdits.get(form) !== edit || !form.isConnected) return;
+    edit.due = due;
+    updateScheduledEdit(form, edit);
+    focused = markupInput(form.elements.body);
+  });
+}
+
+async function saveScheduledEdit(form) {
+  const send = $(".send-button", form), field = form.elements.body;
+  if (send.disabled) return;
+  const body = mentionPayload(field).trim();
+  if (!body) return toast("Write a message first.");
+  const edit = scheduledEdits.get(form);
+  const { id, generation, due, route } = edit;
+  if (due <= Date.now() / 1000) return rescheduleEdit(form);
+  const controls = form.querySelectorAll(".scheduled-edit-actions button");
+  for (const control of controls) control.disabled = true;
+  buttonPending(send, true);
+  try {
+    await api(route, { id, generation, due, body });
+    if (form.isConnected && scheduledEdits.get(form) === edit) {
+      if (mentionPayload(field).trim() === body) {
+        clearScheduledEdit(form);
+        if (form.getClientRects().length) markupInput(field).focus();
+      } else edit.generation++;
+    }
     await refreshScheduledView();
     toast("Scheduled message updated.");
-  });
-  bindMarkup(field);
-  bindMentions(field, $("form", box), api, () => route);
+  } catch (error) {
+    showError(error);
+  } finally {
+    for (const control of controls) control.disabled = false;
+    buttonPending(send, false);
+  }
 }
 
 function cancelScheduled(target) {
   const route = workspacePath() + "/scheduled";
   return confirmAction("Cancel scheduled message", "The message will be removed from the queue.", "Cancel message", async () => {
-    await api(route, { id: +target.dataset.scheduleId, generation: +target.dataset.generation });
+    const id = +target.dataset.scheduleId;
+    await api(route, { id, generation: +target.dataset.generation });
+    for (const form of [composer.form, $("#thread-form")]) {
+      if (scheduledEdits.get(form)?.id === id) clearScheduledEdit(form);
+    }
     await refreshScheduledView();
     toast("Scheduled message canceled.");
   });
@@ -2397,6 +2496,11 @@ const operations = {
   "toggle-send-enter": (target) => toggleAdvanced(target, "send_enter"),
   schedule: (target) => schedule(target.form, target.dataset.due),
   "edit-scheduled": editScheduled,
+  "reschedule-edit": (target) => rescheduleEdit(target.form),
+  "dismiss-scheduled-edit": (target) => {
+    clearScheduledEdit(target.form);
+    markupInput(target.form.elements.body).focus();
+  },
   "cancel-scheduled": cancelScheduled,
   "mark-read": async () => {
     await api(path() + "/details/mark-read", {});
@@ -2642,6 +2746,7 @@ document.addEventListener("click", async (event) => {
         return;
       }
       if (data.action === "quote") {
+        clearScheduledEdit(composer.form);
         const text = ($(".message-body", article)?.innerText || $(".file-card strong", article)?.textContent || "Attachment")
           .trim().replace(/\s+/g, " ");
         const characters = Array.from(text);
@@ -2659,6 +2764,7 @@ document.addEventListener("click", async (event) => {
         }
         const body = $(".message-body", article);
         if (state.thread && mobileThread.matches) await selectChannel(state.channel, { push: false });
+        clearScheduledEdit(composer.form);
         state.editing = id;
         state.quote = null;
         restoreMentionPayload(composer, body.dataset.source ?? body.textContent);

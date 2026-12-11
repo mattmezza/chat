@@ -4,6 +4,7 @@
   import CallIcon from "./CallIcon.svelte";
   import CallSplitButton from "./CallSplitButton.svelte";
   import ComposerActions from "./ComposerActions.svelte";
+  import ScheduledEdit from "./ScheduledEdit.svelte";
   import ComposerFormat from "./ComposerFormat.svelte";
   import ConversationBadge from "./ConversationBadge.svelte";
   import EmptyState from "../panels/EmptyState.svelte";
@@ -296,6 +297,7 @@
                         <div><strong data-compose-context-title>{$ui.editing ? "Editing message" : $ui.quote ? "Quoting " + $ui.quote.author : ""}</strong><p data-compose-context-preview hidden={!$ui.quote?.snippet}>{$ui.quote?.snippet || ""}</p></div>
                         <button class="icon-button" type="button" data-do="cancel-context" aria-label="Cancel"><i class="icon i-x" aria-hidden="true"></i></button>
                     </div>
+                    <ScheduledEdit />
                     <ComposerFormat />
                     <div class="composer-input"><textarea id="message-body" name="body" rows="2" maxlength="32000" aria-label="Message" placeholder="Write a message"></textarea></div>
                     <ComposerActions />
