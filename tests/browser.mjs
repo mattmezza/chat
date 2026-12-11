@@ -1905,9 +1905,24 @@ with sqlite3.connect(sys.argv[1]) as db:
     await scheduleOptions.waitFor({state:'hidden',...timeout});
     assert.equal(await scheduleTrigger.evaluate(el=>el===document.activeElement),true);
     await scheduleTrigger.press('Enter');
+    const lostResponse='**/scheduled';
+    await owner.route(lostResponse,async route=>{
+        if (route.request().method()!=='POST') return route.fallback();
+        await route.fetch();
+        await route.abort();
+    });
     const presetRequest=owner.waitForRequest(request=>request.method()==='POST' && request.url().endsWith('/scheduled'));
     await quickSchedule.click();
-    const {due,body}=(await presetRequest).postDataJSON();
+    const firstSchedule=(await presetRequest).postDataJSON();
+    const {due,body}=firstSchedule;
+    await owner.getByText('Failed to fetch',{exact:true}).waitFor(timeout);
+    await owner.unroute(lostResponse);
+    assert.equal(await owner.locator('#message-body').inputValue(),body);
+    assert.equal(await scheduleTrigger.evaluate(el=>el===document.activeElement),true);
+    await scheduleTrigger.press('Enter');
+    const retryRequest=owner.waitForRequest(request=>request.method()==='POST' && request.url().endsWith('/scheduled'));
+    await quickSchedule.click();
+    assert.deepEqual((await retryRequest).postDataJSON(),firstSchedule);
     assert.equal(body,'Quick scheduling fixture');
     const expectedSendTime=await owner.evaluate(()=>{
         const date=new Date();
@@ -1917,7 +1932,9 @@ with sqlite3.connect(sys.argv[1]) as db:
     });
     assert.equal(due,expectedSendTime);
     const inline=owner.locator('#conversation-scheduled');
-    await inline.getByText('Quick scheduling fixture',{exact:true}).waitFor(timeout);
+    const quickScheduled=inline.getByText('Quick scheduling fixture',{exact:true});
+    await quickScheduled.waitFor(timeout);
+    assert.equal(await quickScheduled.count(),1);
     assert.equal(await owner.locator('#message-body').inputValue(),'');
     assert.equal(await owner.getByRole('dialog',{name:'Schedule message'}).isVisible(),false);
     await inline.getByRole('button',{name:'Cancel',exact:true}).click();

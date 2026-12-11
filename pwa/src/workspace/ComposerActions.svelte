@@ -7,6 +7,7 @@
     let group, trigger;
 
     function toggleSchedule() {
+        if (trigger.getAttribute("aria-disabled") === "true") return;
         if (open) {
             open = false;
             return;

@@ -1433,7 +1433,8 @@ a {
   border-inline-start: 1px solid color-mix(in srgb, var(--send-ink) 32%, transparent);
   border-radius: 0 var(--control-radius, 7px) var(--control-radius, 7px) 0;
 }
-.send-options > button:enabled:hover, .schedule-trigger[aria-expanded="true"] { background: var(--send-hover); }
+.send-options > button:enabled:not([aria-disabled="true"]):hover, .schedule-trigger[aria-expanded="true"] { background: var(--send-hover); }
+.schedule-trigger[aria-disabled="true"] { cursor: wait; }
 .send-options > button:focus-visible { position: relative; z-index: 1; }
 .send-button .icon { font-size: 16px; }
 .schedule-trigger .icon { font-size: 13px; }

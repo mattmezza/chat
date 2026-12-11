@@ -2185,6 +2185,8 @@ resources.addEventListener("drop", async (event) => {
   } catch (reason) { showError(reason); }
 });
 
+const scheduleAttempts = new WeakMap();
+
 function schedule(form, due) {
   const field = form.elements.body, send = $(".send-button", form), trigger = $(".schedule-trigger", form);
   if (send.disabled) return;
@@ -2196,16 +2198,23 @@ function schedule(form, due) {
   if (!body) return toast("Write a message first.");
   const quote = thread ? 0 : state.quote?.id || 0;
   const generation = selectedGeneration, source = field.value;
-  const key = nonce();
   const submit = async (due) => {
     if (send.disabled) return false;
     buttonPending(send, true);
-    trigger.disabled = true;
+    trigger.setAttribute("aria-disabled", "true");
     try {
       if (draft) target.channel = await dmTarget(draft, target.workspace);
       if (!target.channel) throw Error("Choose a recipient again.");
       const route = path(target.channel, target.workspace);
-      await api(route + "/scheduled", { body, quote, thread, nonce: key, due });
+      const message = { body, quote, thread, due };
+      const signature = JSON.stringify([route, message]);
+      let attempt = scheduleAttempts.get(form);
+      if (attempt?.signature !== signature) {
+        attempt = { signature, nonce: nonce() };
+        scheduleAttempts.set(form, attempt);
+      }
+      await api(route + "/scheduled", { ...message, nonce: attempt.nonce });
+      scheduleAttempts.delete(form);
       const current = field.isConnected && (field !== composer ||
         (generation === selectedGeneration && path() === route && (!draft || dmSession?.draft === draft)));
       if (current) {
@@ -2225,7 +2234,7 @@ function schedule(form, due) {
       toast("Message scheduled.");
     } finally {
       buttonPending(send, false);
-      trigger.disabled = false;
+      trigger.removeAttribute("aria-disabled");
     }
   };
   if (due !== undefined) return submit(Number(due));
