@@ -2178,23 +2178,34 @@ with sqlite3.connect(sys.argv[1]) as db:
         origin:base,registrationId:worker.registrationId,
         data:JSON.stringify({body:'Push reply source',count:1,workspace:workspaceKey,activity:replyActivity,reply:true}),
     });
-    await member.waitForFunction(async activity=>{
+    const replyData=await member.evaluate(async ({activity,deadlineMs})=>{
         const registration=await navigator.serviceWorker.ready;
-        const [notice]=await registration.getNotifications({tag:'chat-activity'});
-        return notice?.data?.activity===activity && notice.actions.some(action=>action.action==='reply' && action.type==='text');
-    },replyActivity,timeout);
+        const deadline=performance.now()+deadlineMs;
+        do {
+            const [notice]=await registration.getNotifications({tag:'chat-activity'});
+            const data=notice?.data;
+            if (data?.activity===activity && data.replyNonce &&
+                notice.actions.some(action=>action.action==='reply' && action.type==='text')) return data;
+            await new Promise(resolve=>setTimeout(resolve,50));
+        } while (performance.now()<deadline);
+        throw new Error('Timed out waiting for the reply notification');
+    },{activity:replyActivity,deadlineMs:timeout.timeout});
     const activeWorker=member.context().serviceWorkers().find(serviceWorker=>serviceWorker.url()===base+'/sw.js');
     assert.ok(activeWorker);
     // Headless Chromium can deliver the push but has no system notification UI to type into.
-    await activeWorker.evaluate(async()=>{
-        const [notification]=await self.registration.getNotifications({tag:'chat-activity'});
-        const click=new NotificationEvent('notificationclick',{notification,action:'reply'});
-        Object.defineProperty(click,'reply',{value:'Sent from a push'});
+    await activeWorker.evaluate(async data=>{
+        const notices=await self.registration.getNotifications({tag:'chat-activity'});
+        const notification=notices.find(notice=>notice.data?.replyNonce===data.replyNonce);
         let complete;
-        click.waitUntil=promise=>{ complete=promise; };
+        const click=Object.assign(new Event('notificationclick'),{
+            notification:{data,close() { notification?.close(); }},
+            action:'reply',
+            reply:'Sent from a push',
+            waitUntil(promise) { complete=promise; },
+        });
         self.dispatchEvent(click);
         await complete;
-    });
+    },replyData);
     const inlineThread=await json(owner,dmRoute+`/timeline?data=1&thread=${replyRoot}`);
     assert.ok(inlineThread.messages.some(row=>row.body==='Sent from a push' && row.user_id===memberId));
     await member.goto(base+`/app/${workspaceKey}/preferences/notifications`);
