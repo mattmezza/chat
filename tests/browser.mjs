@@ -1627,7 +1627,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     await mobile.waitForURL(/\?t=\d+$/);
     const backThread=mobile.getByRole('button',{name:'Back to conversation',exact:true});
     await backThread.waitFor(timeout);
-    assert.equal((await mobile.locator('#drawer').boundingBox()).width,390);
+    assert.equal(await mobile.locator('#drawer').evaluate(el=>el.offsetWidth),390);
     assert.equal(await mobile.locator('#content').evaluate(el=>el.inert),true);
     assert.equal(await mobile.locator('#thread-form .cm-content').getAttribute('aria-label'),'Reply in #general');
     assert.ok(await mobile.locator('#thread-form').evaluate(el=>innerHeight-el.getBoundingClientRect().bottom>=16));
